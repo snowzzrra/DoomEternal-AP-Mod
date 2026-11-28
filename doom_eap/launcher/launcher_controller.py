@@ -309,6 +309,13 @@ class LauncherController:
         if proton_changed and self.connected_room and self.setup.current_event:
             self._queue_room_readiness(self.setup.current_event)
 
+    def _write_client_preferences(self) -> None:
+        try:
+            LaunchWorkflow.write_client_config(self.client_dir, runtime_config=self.config)
+        except InstallationRecoveryRequired:
+            # the pending installation writes this file when it finishes, and Play must stay usable to resume it
+            pass
+
     def save_config(self, updates: dict[str, object]) -> None:
         proton_changed = any(key in updates and updates[key] != self.config.get(key)
             for key in ("proton_executable", "proton_compat_data_dir"))
@@ -316,7 +323,7 @@ class LauncherController:
             raise RuntimeError('Close DOOM Eternal before changing Proton.')
         self.config.update(updates)
         self._persist_config()
-        LaunchWorkflow.write_client_config(self.client_dir, runtime_config=self.config)
+        self._write_client_preferences()
         self._proton_config_changed(proton_changed)
         self.emit("configuration_saved", keys=tuple(updates))
 
@@ -426,11 +433,7 @@ class LauncherController:
         self._discover_steam_remote(found)
         self.config = {**self.config, **found}
         self._persist_config()
-        try:
-            LaunchWorkflow.write_client_config(self.client_dir, runtime_config=self.config)
-        except InstallationRecoveryRequired:
-            # the pending installation is recovered from Play, so the launcher must still open
-            pass
+        self._write_client_preferences()
         self.emit("discovery_changed", attempt_id=None, launcher_job_generation=None, setup_progress_room=None, **found)
         return found
 
