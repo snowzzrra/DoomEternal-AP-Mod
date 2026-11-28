@@ -33,7 +33,8 @@ template<class T> bool SentinelCommandClient::Read(uint16_t type, const g::Bytes
 }
 bool SentinelCommandClient::PollHealth() {
     if (!pid_) { ready_ = false; result_ = AP_RPC_PIPE_MISSING; return false; }
-    if (connection_.identity().pid != pid_) {
+    // a failed poll closes the pipe but keeps the cached pid, so reconnect until health succeeds
+    if (!ready_ || connection_.identity().pid != pid_) {
         if (connection_.connect(pid_, 500) != sentinel::ProbeResult::ok) {
             connection_.close(); ready_ = false; result_ = AP_RPC_PIPE_MISSING; return false;
         }
