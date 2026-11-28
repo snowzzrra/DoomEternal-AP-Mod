@@ -115,6 +115,13 @@ Format only what you changed: `python -m ruff format path/to/file.py` and
 `clang-format -i native/path/to/file.cpp`. `pre-commit install` sets that up as a
 hook if you want it.
 
+Before pushing, run `python -m tools.validation.ci_checks`. It runs the CI checks except
+the native build: generated files, the room resource bundle and its test pins, lint, and
+both pillar suites. `--fix` regenerates the projections and pins first, and `--fast` skips
+the pillar suites; the pre-commit hook uses `--fast`. A stale room resource bundle needs a
+rebuild, described in [Building a release](RELEASING.md). Push the APWorld branch before
+the mod branch, because mod CI checks out the pushed APWorld.
+
 ## How the pieces fit
 
 ```text

@@ -12,3 +12,9 @@ repos:
         language: system
         types: [python]
         pass_filenames: false
+      - id: ci-checks
+        name: CI checks without pillar suites
+        entry: python -m tools.validation.ci_checks --fast
+        language: system
+        pass_filenames: false
+        always_run: true
