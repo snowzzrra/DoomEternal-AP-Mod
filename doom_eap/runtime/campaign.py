@@ -272,7 +272,7 @@ class MissionPresentations:
 
     def challenge_snapshot(self, namespace, generation, stage_id, *, revealed,
                            facts, placements, aggregates):
-        runtime_map = self.maps.get(stage_id, "")
+        runtime_map = self.maps.get(stage_id, "") if revealed else ""
         if not revealed or not facts.checked_ready:
             return ChallengePresentation(namespace, generation, runtime_map, False, (), None)
         entries, authored = self._stage_challenge_entries(stage_id, facts)
@@ -298,7 +298,7 @@ class MissionPresentations:
 
     def snapshot(self, namespace, generation, stage_id, *, revealed, facts, pending):
         """Unknown and unrevealed fields have no denominator or challenge metadata."""
-        runtime_map = self.maps.get(stage_id, "")
+        runtime_map = self.maps.get(stage_id, "") if revealed else ""
         if not revealed or not facts.checked_ready or stage_id not in self.pickups:
             return MissionPresentation(namespace, generation, runtime_map, None, None, ())
         active = self.pickups[stage_id] & facts.server_locations
