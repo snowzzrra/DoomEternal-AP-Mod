@@ -26,7 +26,10 @@ _NATIVE_FIELDS = {
     "notifications.remote_item": ("utf-8", 512),
     "notifications.trap_sentence": ("utf-8", 512),
 }
-DUPLICATE_EXCEPTIONS: dict[frozenset[str], str] = {}
+DUPLICATE_EXCEPTIONS: dict[frozenset[str], str] = {
+    frozenset({"options.logic_difficulty.choice.relaxed", "options.mastery_logic.choice.relaxed"}):
+        "two options share the same choice label",
+}
 
 
 class CatalogError(ValueError):

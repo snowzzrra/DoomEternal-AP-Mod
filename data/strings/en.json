@@ -994,5 +994,12 @@
   "stage_restart.done": "{stage} restarted from the beginning.",
   "stage_restart.failed": "Could not restart {stage}. Close DOOM Eternal and reopen this room through the launcher to try again. If it fails again, create a support report.",
   "stage_restart.pending": "Restart pending for {stage}. The next load starts the mission from the beginning.",
-  "stage_restart.stage": "the current mission"
+  "stage_restart.stage": "the current mission",
+  "options.mastery_logic.name": "Mastery Logic",
+  "options.mastery_logic.description": "Weapon upgrade points cannot be refunded. Each mod needs three bundles of points.\n\nStrict waits until you have enough points for every active mastery.\nExcluded opens each mastery after three bundles. Its reward can only be a non-progression item.\nRelaxed opens each mastery after three bundles and allows progression rewards. Spending points on\nanother mod can block your progress until more points arrive.\nCompleting all masteries for victory requires enough points for every active mastery in all modes.",
+  "options.mastery_logic.choice.strict": "Strict",
+  "options.mastery_logic.choice.excluded": "Excluded",
+  "options.mastery_logic.choice.relaxed": "Relaxed",
+  "options.skip_cutscenes.name": "Skip Cutscenes",
+  "options.skip_cutscenes.description": "Skip the opening cutscenes of Hell on Earth, UAC Atlantica and The World Spear.\nAlso skip the ending cutscenes and credits of Final Sin, The Dark Lord (Davoth) and The Holt."
 }
