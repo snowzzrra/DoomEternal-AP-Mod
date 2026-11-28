@@ -426,7 +426,11 @@ class LauncherController:
         self._discover_steam_remote(found)
         self.config = {**self.config, **found}
         self._persist_config()
-        LaunchWorkflow.write_client_config(self.client_dir, runtime_config=self.config)
+        try:
+            LaunchWorkflow.write_client_config(self.client_dir, runtime_config=self.config)
+        except InstallationRecoveryRequired:
+            # the pending installation is recovered from Play, so the launcher must still open
+            pass
         self.emit("discovery_changed", attempt_id=None, launcher_job_generation=None, setup_progress_room=None, **found)
         return found
 
