@@ -325,7 +325,7 @@ class DoomEternalContext(CommonContext):
         return self.state_key
 
     def persist_session_state(self):
-        if getattr(self, "_item_state_error", None):
+        if self._item_state_error:
             raise RuntimeError(self._item_state_error)
         if not self.item_state_ready:
             return
@@ -535,7 +535,15 @@ class DoomEternalContext(CommonContext):
             self.delivery_coordinator = None
         pending, self._pending_slot_packages = self._pending_slot_packages, []
         self._slot_validation_task = None
-        self._handle_connected(args, dict(slot_data), admission)
+        try:
+            self._handle_connected(args, dict(slot_data), admission)
+        except Exception as error:
+            bridge_config.logger.exception("[Connect] Connected handling failed")
+            self._report_launcher_connection_failure(
+                player_text("launcher.connection_errors", "retry_then_report"),
+                technical_message=f"Connected handling failed: {error!r}",
+            )
+            return
         if self.item_state_ready:
             for cmd, packet, received_count in pending:
                 self._handle_package(cmd, packet, received_count=received_count)
@@ -808,6 +816,7 @@ class DoomEternalContext(CommonContext):
         self.last_tracker_error = None
         self.last_heartbeat_timestamp = None
         self.item_state_ready = False
+        self._item_state_error: str | None = None
         self._slot_validation_task = None
         self._pending_slot_packages = []
         self.reconnect_resync_attempted = False

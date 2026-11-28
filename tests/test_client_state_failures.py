@@ -26,6 +26,7 @@ def test_state_load_failure_blocks_receipts_and_reconnect_for_session(bridge, tm
         context.state_key = "room"
         context.room_delivery = None
         context.item_state_ready = True
+        context._item_state_error = None
         context._item_delivery_lock = asyncio.Lock()
         context.items_received = [SimpleNamespace(item=7770024, location=1, player=1, flags=0)]
         monkeypatch.setattr(context, "reset_room_session_authority", lambda reason: None)
@@ -55,6 +56,7 @@ def test_receipt_observation_failure_retains_original_state_and_blocks(bridge, t
     context.checks = bridge.bridge_checks.CheckRuntime(context)
     context.receipt_session = bridge.ReceiptSession(processed_boundary=7)
     context.item_state_ready = True
+    context._item_state_error = None
     context.session_state = {"processed_items": 7, "receipt_history": {"processed_boundary": 7}}
     context.client_state = {"version": 2, "sessions": {"room": context.session_state}}
     context.goals = SimpleNamespace(cultist_path=None)

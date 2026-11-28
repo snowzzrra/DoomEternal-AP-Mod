@@ -410,7 +410,7 @@ class ItemRuntime:
 
     def initialize_item_state(self, slot_data):
         self.ctx.reset_room_session_authority("initialize_item_state")
-        if getattr(self.ctx, "_item_state_error", None):
+        if self.ctx._item_state_error:
             self._block_item_state(self.ctx._item_state_error)
             return
         self.ctx.item_state_ready = False
