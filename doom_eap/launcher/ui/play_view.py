@@ -122,7 +122,8 @@ class PlayView(QWidget):
         self._render_details(model)
         self.guidance.setText(PlayPresenter.guidance(model))
         self._render_actions(model)
-        self.next_step.setVisible(self.progress.isHidden())
+        self.guidance.setVisible(self.progress.isHidden())
+        self.next_step.setVisible(self.progress.isHidden() or not self.install_action.isHidden())
         self.launch_option_box.setVisible(self.launch_option_enabled and bool(model.launch_option))
         self.launch_option_field.setText(model.launch_option)
 

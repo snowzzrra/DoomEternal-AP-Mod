@@ -1665,6 +1665,11 @@ class LauncherUI(QMainWindow):
     def _room_install_activity(self, event):
         kind = str(event.get("type", ""))
         if kind == "room_install_state":
+            if event.get("state") == "update_required" and str(event.get("readiness")) != "blocked":
+                return (
+                    player_text('launcher.support', 'activity_installation'), self.COLORS['warn'],
+                    player_text('launcher.ui', 'this_room_s_installed_mod_needs_an_update'),
+                )
             if self._is_room_package_failure(event) or str(event.get("readiness")) == "blocked":
                 return (
                     player_text('launcher.support', 'activity_installation'), self.COLORS['bad'],
