@@ -14,7 +14,7 @@
     "sha256": "17175ca35b78a559f8250ec67838c59914de51fed7cfb72ea4017f3b93c9f0b5",
     "size": 18713969
   },
-  "room_resource_input_fingerprint": "e5a9f2c2034bc16800114ff6c066f513779a7fa830ef8fcf0c521ac1fc3e3068",
+  "room_resource_input_fingerprint": "26ab42e2a664eb0f9096ce4d2e32c41cf6184ceb730fc355d75004e97c72120d",
   "schema_version": 1,
   "source_hashes": {
     "content/catalog/actorpopulation/default_iconofsin-282d6be564ae.decl": "77c53e5b6b92d5f242bc219957fab4860f6d7e57ddba35e0d202350859ad1903",
@@ -435,7 +435,7 @@
     "tools/maps/encounter_catalog.py": "78b579e2e1d762487a1db59779bcc249ebad18e133f1d03891482129ddeb0d4a",
     "tools/maps/enemy_attribute_baselines.py": "a3ace575efbddc5e93493e59010ef451071549452984f083c7cbee475582dd60",
     "tools/maps/enemy_attributes.py": "8b8ed29ec81f01319752cd671354bfc11a7d753df6fe94d1b24eed1f03e410f3",
-    "tools/maps/final_credits.py": "279b45d685db81f0251d22baf521a8e544bfbcbb5bae59847ff9ae1d5632fa8a",
+    "tools/maps/final_credits.py": "284c1cf4322b032a0f70b2a90fe251795f965b8d6542ac425f03264364d933ce",
     "tools/maps/fortress_campaign.py": "1d19d56bdea6e477446e161e2a4bdda5b9f8c0764c1e1dd4d07a1cc1c9bdbf7f",
     "tools/maps/hub_diff_guard.py": "9e340ea2080707228a4ee872a98762d9f64a3cf687633e8b73071e675cfde80a",
     "tools/maps/intro_skip.py": "68c84327cb9b811e5aeb06c9adfbd9506e5de505c356e9926b6619acdf32261c",
@@ -460,15 +460,15 @@
       "base_commit_sha": "c2d20192",
       "source_state": {
         "byte_contract": "exact_file_bytes",
-        "fingerprint": "538ed911fcd50e98c0e66332f6a283a33e840bfbf10c5e4b53aaf5ac2e997b20",
+        "fingerprint": "603c554d12a99c52c9185efc38ae5ba786a2f7a3f382cb7b150da831c000d7e2",
         "kind": "working_tree_snapshot"
       }
     },
     "mod": {
-      "base_commit_sha": "2f586d9",
+      "base_commit_sha": "3a7181e",
       "source_state": {
         "byte_contract": "exact_file_bytes",
-        "fingerprint": "dca9da42bf637f4b1fea6b31085c147f279888063ef9533c1712484ca86bd513",
+        "fingerprint": "e0cfcda3327fd96b1b49df462923328896d1c664fa7bcd2a9bf866fe41e252d2",
         "kind": "working_tree_snapshot"
       }
     }

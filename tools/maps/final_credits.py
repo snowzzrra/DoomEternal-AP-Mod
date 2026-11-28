@@ -5,9 +5,11 @@ import json
 from pathlib import Path
 
 if __package__:
-    from .intro_skip import ROUTES as INTRO_ROUTES, patch, sha
+    from .intro_skip import ROUTES as INTRO_ROUTES
+    from .intro_skip import patch, sha
 else:
-    from intro_skip import ROUTES as INTRO_ROUTES, patch, sha
+    from intro_skip import ROUTES as INTRO_ROUTES
+    from intro_skip import patch, sha
 
 ROOT = Path(__file__).resolve().parents[2]
 DECL = "generated/decls/logicentity/maps/game/"
