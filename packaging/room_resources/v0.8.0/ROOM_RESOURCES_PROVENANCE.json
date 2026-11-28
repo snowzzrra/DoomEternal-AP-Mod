@@ -14,7 +14,7 @@
     "sha256": "17175ca35b78a559f8250ec67838c59914de51fed7cfb72ea4017f3b93c9f0b5",
     "size": 18713969
   },
-  "room_resource_input_fingerprint": "4c5c35b1acb45a478a714824bedc188774466588d8fae3867580408360ea3b5d",
+  "room_resource_input_fingerprint": "e5a9f2c2034bc16800114ff6c066f513779a7fa830ef8fcf0c521ac1fc3e3068",
   "schema_version": 1,
   "source_hashes": {
     "content/catalog/actorpopulation/default_iconofsin-282d6be564ae.decl": "77c53e5b6b92d5f242bc219957fab4860f6d7e57ddba35e0d202350859ad1903",
@@ -222,9 +222,9 @@
     "data/scripted_location_contracts.json": "9c29f77d5267fd9be3718b05acc7078ec8f7f55019cf5f38c6f4b5f01c791ef2",
     "data/snapshots/ice_logic_decl_patch.json": "930096474b7e67c4011575c4e04d47ee8607adb09c8f7dc99113b4df69db5fb8",
     "data/start_inventory_catalog.json": "3feb6d6c4706c34d4309f0fcaf6edcac53d691cebed65ec3338aab64287049bb",
-    "data/strings/en.json": "f69960433f18caa1826cbb4db56c6a232595d5bff96b8208969bd656c1bfba9d",
+    "data/strings/en.json": "9a4e2405822d876ddd00501a3818b83f1975398d04e2bc3c6bedb802c2c2fd36",
     "data/strings/languages.json": "554056781083fe115c1d914862a460a0504e2c38063e6ecbc62d99eee709bbca",
-    "data/strings/pt-BR.json": "3c5b7f12c02146229aeb394ebed428292fd5a65bb34c85977cec83649ba45219",
+    "data/strings/pt-BR.json": "4cfbe5cf604b90ede86e97618ba04b0bc99ac926281f0f2680b98869beeaa54c",
     "doom_eap/content/__init__.py": "b8dbf0cbfa7f820a23cbfb4f86902a7bacf21ed8ec714ccafd76391caff5c77a",
     "doom_eap/content/arena_checks.py": "b3150faa20f9eb6870488915d25cfcbb8221235994648ccb06ad69836482f20a",
     "doom_eap/content/automap_visual_registry.py": "2aa7167dab3502763f45dbeb3a4ac0fb242fa43561f422535ac45388695865e1",
@@ -268,7 +268,7 @@
     "doom_eap/launcher/launcher_core.py": "bb5490398086b649167479c7df46b67dda0c46bcb512db1cba8aa4414adf39d9",
     "doom_eap/runtime/bridge_saves.py": "69e808c68d7299294b00e9cfda275767d1328d74fd7cad32d8ca18a6d5289ad7",
     "doom_eap/runtime/observers.py": "a6f6280d6c6713e214d6feef6d8aca5cc7398c0a268ef67d646ab307173d499c",
-    "doom_eap/strings.py": "61f961d3608e2225d1dcc679932bf4e97b28fdf82a79adbd512b5e344977766a",
+    "doom_eap/strings.py": "3519ad447927ad1cfde111f222e5cc6be33ad9e996fdba1a0b0b74938239c575",
     "manifests/e1m1_intro.json": "016345ba0c46a82102201755528e5f20b3eab33013bc08958cae1e8b71bbda81",
     "manifests/e1m2_war.json": "5e45fe4cd5b1eb87e316fdd93a240b7028270f6ba1998292b48131d496ad2294",
     "manifests/e1m3_cult.json": "baa89ca24e959fbcd67e8e6c37a9d998519880ff917176d2342a86ccffb6b571",
@@ -457,18 +457,18 @@
   },
   "source_state": {
     "apworld": {
-      "base_commit_sha": "4c1b3757c80c9f910e695aeb39f6261abd5780e4",
+      "base_commit_sha": "c2d20192",
       "source_state": {
         "byte_contract": "exact_file_bytes",
-        "fingerprint": "cd83c58e3b9f7b9828b3f9b794f107d69b1d120320dd5ccaa426a94db27fbc50",
+        "fingerprint": "538ed911fcd50e98c0e66332f6a283a33e840bfbf10c5e4b53aaf5ac2e997b20",
         "kind": "working_tree_snapshot"
       }
     },
     "mod": {
-      "base_commit_sha": "1f1824ac54ff855a235ed44432d4be4bb990948a",
+      "base_commit_sha": "2f586d9",
       "source_state": {
         "byte_contract": "exact_file_bytes",
-        "fingerprint": "fb0f3260a62f3c8538899f7d528c22500940a2970d5c30811ae72ef58469a2c6",
+        "fingerprint": "dca9da42bf637f4b1fea6b31085c147f279888063ef9533c1712484ca86bd513",
         "kind": "working_tree_snapshot"
       }
     }
