@@ -79,6 +79,24 @@ from doom_eap.runtime.ledger import CommandState, NetworkReceipt, Resolution
 from doom_eap.runtime.native_transport import NativeTransport, TransportError, WireError
 from doom_eap.runtime.observers import CONTEXT_BY_IDENTITY
 
+# Sentinel-Core reason_name order (src/inspection_names.cpp)
+NATIVE_REASON_NAMES = (
+    "none", "not_sampled", "stopped", "invalid_pe", "read_failed", "partial_read", "out_of_range",
+    "signature_missing", "signature_ambiguous", "profile_unrecognized", "parent_unavailable", "parent_null",
+    "invalid_value", "transition", "cancelled", "budget", "internal_error", "stale",
+)
+
+
+def _native_snapshot_names(value, scope):
+    value['availability'] = 'enabled' if value['availability'] == 1 else 'unavailable'
+    value['lifecycle'] = 'active' if value['lifecycle'] == 2 else 'inactive'
+    # the v2 connection only opens when the pipe server is the target process
+    value['server_pid'] = scope['pid']
+    reason = value.get('context_reason')
+    if type(reason) is int:
+        value['context_reason'] = NATIVE_REASON_NAMES[reason] if reason < len(NATIVE_REASON_NAMES) else 'invalid_reason'
+
+
 REPLAY_IDEMPOTENT = "replay_idempotent"
 REPLAY_MANUAL_ONLY = "replay_manual_only"
 SPECIAL_PROGRESSIVE = "special_progressive"
@@ -1323,8 +1341,7 @@ class SentinelWeaponPoints:
         if 'current_map' in value:
             value['current_map'] = wire_text(value['current_map']['bytes'])
         if command_type == 4:
-            value['availability'] = 'enabled' if value['availability'] == 1 else 'unavailable'
-            value['lifecycle'] = 'active' if value['lifecycle'] == 2 else 'inactive'
+            _native_snapshot_names(value, scope)
         value.setdefault('build_id', getattr(self, '_build_id', ''))
         if command_type == 1:
             value['build_id'] = self._build_id = wire_text(value['build_id'])

@@ -761,24 +761,45 @@ class RoomDelivery:
                                                    mode=DeliveryMode.OWNER, is_current=self.current)
         await self.ingest()
 
-    async def ready(self, evidence):
-        if self.closed:
-            return False
+    def _blocked(self, gate):
+        if getattr(self, "_blocked_gate", None) != gate:
+            from doom_eap.runtime.bridge_config import logger
+            self._blocked_gate = gate
+            logger.info("[Delivery] READY_BLOCKED gate=%s", gate)
+        return False
+
+    async def _ready_gate(self, evidence):
         bridge = self.bridge
-        if not bridge.delivery_actions_ready() or not await bridge.saves.checkpoint_recovery_ready() or not await bridge.items.runtime_effects_ready(evidence):
-            return False
+        if self.closed:
+            return "closed"
+        if not bridge.delivery_actions_ready():
+            return "delivery_actions"
+        if not await bridge.saves.checkpoint_recovery_ready():
+            return "checkpoint_recovery"
+        if not await bridge.items.runtime_effects_ready(evidence):
+            return "runtime_effects"
+        return None
+
+    async def ready(self, evidence):
+        gate = await self._ready_gate(evidence)
+        if gate:
+            return self._blocked(gate)
+        bridge = self.bridge
         link = await bridge.items._native_game_link_async()
         scope = await bridge.items._native_materialization_scope(evidence, link=link)
         if scope is None:
-            return False
+            return self._blocked("native_scope")
         identity = dict(pid=link.pid, process_created=int(scope[3]), instance_id=list(UUID(scope[4]).bytes), generation=scope[6])
         if self.transport is None or self.transport.scope != identity:
             await self._transport(link, identity)
         else:
             await self.transport.connect()
         admission = await self.transport.observe(12, b"0" * 64, bytes(16))
-        if admission is None or not any(admission["save_binding"]):
-            return False
+        if admission is None:
+            return self._blocked("admission_missing")
+        if not any(admission["save_binding"]):
+            return self._blocked("save_binding_zero")
+        self._blocked_gate = None
         await self._open()
         await self._context(link, scope, identity, admission)
         return True
