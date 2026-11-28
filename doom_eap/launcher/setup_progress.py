@@ -84,6 +84,7 @@ class SetupProgress:
         self.clock = clock
         self.scope = None
         self.step = None
+        self.step_before_update_check = None
         self.last_completed = None
         self.started = clock()
         self.build_progress = None
@@ -128,11 +129,22 @@ class SetupProgress:
             step = SetupStep.SAVE
         elif kind in {"ap_session_status", "integration_status"}:
             self._session(event.get("session", event))
+        elif kind == "core_update_status" and self._finish_update_check(step):
+            return
         if step is not None and step is not self.step:
             self.step = step
             self.started = self.clock()
             self.build_progress = None
             self.build_detail = ""
+
+    def _finish_update_check(self, step) -> bool:
+        if step is SetupStep.CONNECTION and self.step is not SetupStep.CONNECTION:
+            self.step_before_update_check = self.step
+        if step is not None or self.step is not SetupStep.CONNECTION:
+            return False
+        # an update check outside setup must not leave the progress strip up
+        self.step = self.step_before_update_check
+        return True
 
     def _observe_build(self, event):
         stage = event.get("build_stage")
