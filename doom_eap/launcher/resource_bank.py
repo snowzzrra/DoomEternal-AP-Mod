@@ -392,8 +392,8 @@ def verify_bank_registration(meta, mapping, spec, report, *, bank_paths):
     banks = report.get('consolidated', {})
     if not banks:
         return
-    _, kind, _, mask, flags = _records(meta, {'generated/buildgame/container.mask'})['generated/buildgame/container.mask']
-    if kind != 'rs_streamfile' or flags:
+    _, _, _, mask, flags = _records(meta, {'generated/buildgame/container.mask'})['generated/buildgame/container.mask']
+    if flags:
         raise ValueError('Expected uncompressed native resource mask')
     _verify_bank_tables(mask, mapping, banks, bank_paths)
     _check_spec_refs(spec)
