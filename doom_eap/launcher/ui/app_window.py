@@ -1665,6 +1665,11 @@ class LauncherUI(QMainWindow):
     def _room_install_activity(self, event):
         kind = str(event.get("type", ""))
         if kind == "room_install_state":
+            if event.get("reason_code") == "installation_pending":
+                return (
+                    player_text('launcher.support', 'activity_installation'), self.COLORS['warn'],
+                    player_text('launcher.setup', 'installation_pending'),
+                )
             if event.get("state") == "update_required" and str(event.get("readiness")) != "blocked":
                 return (
                     player_text('launcher.support', 'activity_installation'), self.COLORS['warn'],
@@ -2871,7 +2876,9 @@ class LauncherUI(QMainWindow):
             if event.get("reason_code") == "room_changed"
             else player_text("launcher.ui", "this_room_s_installed_mod_needs_an_update")
         )
-        if readiness == "blocked":
+        if event.get("reason_code") == "installation_pending":
+            self._set_setup_state("update_required", player_text("launcher.setup", "installation_pending"))
+        elif readiness == "blocked":
             self._set_setup_state(self._room_package_issue_state(event))
         else:
             self._set_setup_state(

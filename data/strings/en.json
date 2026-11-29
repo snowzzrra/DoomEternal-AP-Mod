@@ -1000,5 +1000,6 @@
   "options.mastery_logic.choice.excluded": "Excluded",
   "options.mastery_logic.choice.relaxed": "Relaxed",
   "options.skip_cutscenes.name": "Skip Cutscenes",
-  "options.skip_cutscenes.description": "Skip the opening cutscenes of Hell on Earth, UAC Atlantica and The World Spear.\nAlso skip the ending cutscenes and credits of Final Sin, The Dark Lord (Davoth) and The Holt."
+  "options.skip_cutscenes.description": "Skip the opening cutscenes of Hell on Earth, UAC Atlantica and The World Spear.\nAlso skip the ending cutscenes and credits of Final Sin, The Dark Lord (Davoth) and The Holt.",
+  "launcher.setup.installation_pending": "The room mod installation was interrupted. Select UPDATE ROOM MOD to continue it."
 }

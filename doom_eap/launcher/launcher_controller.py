@@ -687,7 +687,7 @@ class LauncherController:
             emit(
                 'room_install_state', state=state.state, manifest_hash=state.manifest_hash, staged_mod=state.staged_mod,
                 steam_launch_option=state.steam_launch_option, reason=state.reason, readiness=state.readiness,
-                readiness_reason=state.readiness_reason,
+                readiness_reason=state.readiness_reason, reason_code=state.reason_code,
                 **installed_package_issue_payload(state.reason) if state.state == 'update_required' else {},
             )
 

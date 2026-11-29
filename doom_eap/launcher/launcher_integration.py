@@ -627,9 +627,9 @@ class IntegratedLaunchWorkflow:
         """Resolve current room identity against verified launcher ownership."""
         manifest = self._manifest_for(snapshot)
         if self._installation_pending():
-            reason = player_text('launcher.setup', 'protection_stopped')
+            reason = player_text('launcher.setup', 'installation_pending')
             return InstallState("update_required", manifest.manifest_hash, reason=reason,
-                                readiness="blocked", readiness_reason=reason)
+                                readiness="blocked", readiness_reason=reason, reason_code="installation_pending")
         receipt_path = self.state_dir / "launcher_setup.json"
         if not receipt_path.is_file():
             return InstallState("install_needed", manifest.manifest_hash, reason='no launcher install record')
@@ -1148,8 +1148,10 @@ class IntegratedLaunchWorkflow:
 
     def _installation_session(self, plan, journal, snapshot, endpoint):
         config = self._config()
-        if self._installation_configuration(config) != plan.identity["configuration"]:
-            raise InstallationRecoveryRequired('installation configuration changed')
+        current, recorded = self._installation_configuration(config), plan.identity["configuration"]
+        if current != recorded:
+            changed = sorted(key for key in current.keys() | recorded.keys() if current.get(key) != recorded.get(key))
+            raise InstallationRecoveryRequired('installation configuration changed: ' + ", ".join(changed))
         runtime = journal.document["evidence"].get("selected_core_runtime_manifest")
         if runtime:
             config["selected_core_runtime_manifest"] = runtime

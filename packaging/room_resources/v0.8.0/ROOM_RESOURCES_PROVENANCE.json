@@ -14,7 +14,7 @@
     "sha256": "17175ca35b78a559f8250ec67838c59914de51fed7cfb72ea4017f3b93c9f0b5",
     "size": 18713969
   },
-  "room_resource_input_fingerprint": "62465232e26d585d8e826686717a145187e2695a47df29ae744a0c90a3e42d79",
+  "room_resource_input_fingerprint": "76ee441e948017373da6dbb743c4ff11a6b97209541c404e091750f7e0d33367",
   "schema_version": 1,
   "source_hashes": {
     "content/catalog/actorpopulation/default_iconofsin-282d6be564ae.decl": "77c53e5b6b92d5f242bc219957fab4860f6d7e57ddba35e0d202350859ad1903",
@@ -222,9 +222,9 @@
     "data/scripted_location_contracts.json": "9c29f77d5267fd9be3718b05acc7078ec8f7f55019cf5f38c6f4b5f01c791ef2",
     "data/snapshots/ice_logic_decl_patch.json": "930096474b7e67c4011575c4e04d47ee8607adb09c8f7dc99113b4df69db5fb8",
     "data/start_inventory_catalog.json": "3feb6d6c4706c34d4309f0fcaf6edcac53d691cebed65ec3338aab64287049bb",
-    "data/strings/en.json": "73fc3b42c2d70b8ac6c8f6228ae70c68ef653b9b67bac3295f3897a93dcd4393",
+    "data/strings/en.json": "b9e611ae461043a4e5776a04c92914c4509be0b97c6c3254e4b3de6cd0ace6e8",
     "data/strings/languages.json": "554056781083fe115c1d914862a460a0504e2c38063e6ecbc62d99eee709bbca",
-    "data/strings/pt-BR.json": "5f9530d9133e5e9f325d9346303b47083afa56bd704f225c7fb2815d6eae1837",
+    "data/strings/pt-BR.json": "fa2c146cd17f482ea966c299ce2a8f6d42f9d29aca621f90afe73f63b0e3d91f",
     "doom_eap/content/__init__.py": "b8dbf0cbfa7f820a23cbfb4f86902a7bacf21ed8ec714ccafd76391caff5c77a",
     "doom_eap/content/arena_checks.py": "b3150faa20f9eb6870488915d25cfcbb8221235994648ccb06ad69836482f20a",
     "doom_eap/content/automap_visual_registry.py": "2aa7167dab3502763f45dbeb3a4ac0fb242fa43561f422535ac45388695865e1",
@@ -465,10 +465,10 @@
       }
     },
     "mod": {
-      "base_commit_sha": "29565fa",
+      "base_commit_sha": "6ce0d73",
       "source_state": {
         "byte_contract": "exact_file_bytes",
-        "fingerprint": "4dd07aa6b16f50d4f5a4bf9ae4a9ed4df6c8b03a3b0f0c53173f224b633b4fa1",
+        "fingerprint": "735ce7bb0560757b612f19d02c0b237a8e514070e9925b670e6d5a522774ef99",
         "kind": "working_tree_snapshot"
       }
     }
