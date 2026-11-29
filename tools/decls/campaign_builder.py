@@ -58,23 +58,23 @@ def _build_campaign_overrides_progress(manifest, result, skip_cutscenes):
         result[PREFIX + f"campaign/campaign/{key}.decl"] = source.encode("utf-8")
 
 
+def _active_layers(entry, extra, key="devMenuActiveLayers"):
+    layers = re.search(r"devMenuActiveLayers = \{.*?\n\t\t\t\t\}", entry, re.DOTALL)[0]
+    values = re.findall(r'item\[\d+\] = "([^"]+)";', layers) + extra
+    return (f'{key} = {{\n\t\t\t\t\tnum = ' + str(len(values)) + ';\n' +
+            ''.join(f'\t\t\t\t\titem[{i}] = "{value}";\n' for i, value in enumerate(values)) + '\t\t\t\t}')
+
+
 def _unified_replay_entries(content_layers, hub_entries, manifest, stages):
     authored = {}
     for key in ("missionlist", "missionlist_dlc1", "missionlist_dlc2"):
         for entry in _entries(_source(key, manifest)):
             authored[re.search(r'mapName = "([^"]+)";', entry)[1]] = entry
     rows = [authored[stage["map"]] for stage in stages]
-    # The first two Hub visits use the authored first-visit layers. Later visits
-    # select their own native layer sets; no inventory or completion is imported.
     for phase in range(8):
-        entry = hub_entries[max(0, phase - 1)]
-        layers = re.search(r"devMenuActiveLayers = \{.*?\n\t\t\t\t\}", entry, re.DOTALL)[0]
-        values = re.findall(r'item\[\d+\] = "([^"]+)";', layers) + content_layers(phase)
-        layers = ('devMenuActiveLayers = {\n\t\t\t\t\tnum = ' + str(len(values)) + ';\n' +
-                  ''.join(f'\t\t\t\t\titem[{i}] = "{value}";\n' for i, value in enumerate(values)) +
-                  '\t\t\t\t}')
-        rows.append('\t\t\titem[0] = {\n\t\t\t\tmapName = "game/hub/hub";\n\t\t\t\t'
-                    + layers.replace("devMenuActiveLayers", "activeLayers") + "\n\t\t\t}\n")
+        # phase zero already shows the first-visit markers, as the runtime phase command does
+        layers = _active_layers(hub_entries[max(0, phase - 1)], content_layers(max(1, phase)), "activeLayers")
+        rows.append('\t\t\titem[0] = {\n\t\t\t\tmapName = "game/hub/hub";\n\t\t\t\t' + layers + "\n\t\t\t}\n")
     rows = [re.sub(r"item\[\d+\]", f"item[{i}]", entry, count=1) for i, entry in enumerate(rows)]
     return rows
 
@@ -93,21 +93,19 @@ def build_campaign_overrides(hub_assetsinfo: bytes, *, skip_cutscenes: bool) -> 
     hub = (SOURCES / "hub.decl").read_bytes()
     if hashlib.sha256(hub).hexdigest() != manifest["hub"]["sha256"]:
         raise ValueError("Native Fortress DevMenu source drifted")
-    # This is the authored first Fortress DevMenu option: exact native layers,
-    # spawn map and inventory declaration. Only the display label is AP-specific.
     source = hub.decode("utf-8")
     hub_entries = _entries(source)
+    from tools.maps.fortress_campaign import content_layers
     entry = hub_entries[0].replace("From E1M1-Intro", "Unified Campaign")
+    original =re.search(r"devMenuActiveLayers = \{.*?\n\t\t\t\t\}", entry, re.DOTALL)[0]
+    entry = entry.replace(original, _active_layers(entry, content_layers(1)), 1)
     result[PREFIX + "devmenuoption/devmenuoption/ap_unified_campaign.decl"] = (
         "{\n\tedit = {\n\t\tdevMenuList = {\n\t\t\tnum = 1;\n"
         + entry + "\t\t}\n\t}\n}\n"
     ).encode("utf-8")
-    # Retain the native replay layers for all twenty stages. They differ from
-    # new-game/checkpoint layers, including World Spear's early mission setup.
     from doom_eap.content.campaign_stages import campaign_stages
     from doom_eap.content.content_catalog import load_content_catalog
-    from tools.maps.fortress_campaign import content_layers
-    stages = campaign_stages(load_content_catalog(SOURCES.parents[1]), include_master_levels=False)
+    stages =campaign_stages(load_content_catalog(SOURCES.parents[1]), include_master_levels=False)
     rows = _unified_replay_entries(content_layers, hub_entries, manifest, stages)
     result[PREFIX + "missionselectinfolist/missionlist_ap_unified.decl"] = (
         "{\n\tedit = {\n\t\tmissionSelectList = {\n\t\t\tnum = 28;\n"
@@ -126,8 +124,6 @@ def build_campaign_overrides(hub_assetsinfo: bytes, *, skip_cutscenes: bool) -> 
     resource_layers = [*content_layers(7), "game/sp/hub/ap_excluded"]
     for layer in resource_layers:
         result[PREFIX + f"layer/{layer}.decl"] = b"{\n}\n"
-    # New streamfiles also need typed entries in the effective common catalog.
-    # patch3 owns the last common.mapresources override on the supported build.
     assets = [{"name": layer, "mapResourceType": "layer"} for layer in resource_layers]
     assets += [
         {"name": "devmenuoption/ap_unified_campaign", "mapResourceType": "devMenuOption"},
@@ -136,7 +132,6 @@ def build_campaign_overrides(hub_assetsinfo: bytes, *, skip_cutscenes: bool) -> 
     result["gameresources_patch3/EternalMod/assetsinfo/common.json"] = (
         json.dumps({"assets": assets}, indent=2) + "\n"
     ).encode("utf-8")
-    # Entity layer membership belongs to the destination map's separate table.
     hub_assets = json.loads(hub_assetsinfo)
     hub_assets["layers"] = hub_assets.get("layers", []) + [{"name": layer} for layer in resource_layers]
     hub_assets.setdefault("assets", []).append({"name": "interactables/progress", "mapResourceType": "interaction"})

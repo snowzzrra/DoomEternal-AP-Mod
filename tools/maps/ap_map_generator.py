@@ -1952,6 +1952,13 @@ def build_independent_targets(block, ap_check_id, policy):
     return list(dict.fromkeys([*retained, *configured]))
 
 
+def _layered_automap_helper(source_block, location_id):
+    helper = generate_automap_location_helper(source_block, location_id)
+    # the marker belongs to the same layer as its encounter, or it shows in every variant of the map
+    source_layers = re.search(r'\blayers\s*\{[^}]*\}', source_block)
+    return helper.replace("entity {", "entity {\n\t" + source_layers.group(0), 1) if source_layers else helper
+
+
 def generate_automap_location_helper(source_block, location_id, policy=None):
     """Emit the proven targetless idInfo owner for one physical AP marker."""
     policy = policy or {}
@@ -3378,9 +3385,7 @@ def _compile_secret_checks(encounter_source, location_feedback, manifest_data, m
                 f"Secret encounter automap source not found: {automap_source}"
             )
         automap_block = changes.get(automap_source, map_content[automap_bounds[0]:automap_bounds[1]])
-        secret_blocks.append(
-            generate_automap_location_helper(automap_block, location_id)
-        )
+        secret_blocks.append(_layered_automap_helper(automap_block, location_id))
         if automap_owner:
             changes[automap_owner] = ""
         manager_bounds = find_entity_block_bounds(map_content, manager_name, index=index)
