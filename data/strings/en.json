@@ -407,7 +407,6 @@
   "launcher.platform.confirm_connection_replacement": "Back up and replace conflicting connection files?",
   "launcher.play.activity_empty": "Connect to a room to see what's happening.",
   "launcher.play.change": "Change",
-  "launcher.play.confirmed_guidance": "Playing — items are delivered as you receive them.",
   "launcher.play.connect_chat": "Connect to chat",
   "launcher.play.connect_guidance": "Enter your room details and connect.",
   "launcher.play.connect_room": "Connect to a room",

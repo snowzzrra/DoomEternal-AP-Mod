@@ -156,7 +156,7 @@ class PlayPresenter:
     @staticmethod
     def guidance(model):
         if model.game_confirmed:
-            return player_text("launcher.play", "confirmed_guidance")
+            return ""
         if model.ready_to_play:
             return player_text("launcher.play", "ready_guidance")
         if model.connecting:

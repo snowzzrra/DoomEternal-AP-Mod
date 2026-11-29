@@ -298,7 +298,6 @@
   "launcher.platform.confirm_connection_replacement": "Fazer backup e substituir arquivos de conexão em conflito?",
   "launcher.play.activity_empty": "Conecte-se a uma sala para ver a atividade.",
   "launcher.play.change": "Alterar",
-  "launcher.play.confirmed_guidance": "Jogando — os itens são entregues conforme você os recebe.",
   "launcher.play.connect_chat": "Conecte-se para conversar",
   "launcher.play.connect_guidance": "Informe os dados da sala e conecte-se.",
   "launcher.play.connect_room": "Conectar a uma sala",
