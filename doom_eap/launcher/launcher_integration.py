@@ -1537,6 +1537,11 @@ class RoomSetupCoordinator:
         with self._state_lock:
             return deepcopy(self._last_event) if self._room_active else None
 
+    @property
+    def current_room_key(self) -> tuple[object, ...] | None:
+        with self._state_lock:
+            return self.room_key(self._last_event) if self._room_active and self._last_event else None
+
     def invalidate(self) -> None:
         with self._state_lock:
             self.workers.invalidate()

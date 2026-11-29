@@ -986,14 +986,12 @@ class LauncherController:
 
     def _queue_event(self, event, *, origin=EventOrigin.APPLICATION) -> None:
         self._record_event(event)
-        room = self.setup.current_event
         if event["type"] == "connected":
-            room = event
-        elif origin is EventOrigin.BRIDGE:
-            room = None
+            room = RoomSetupCoordinator.room_key(event)
+        else:
+            room = None if origin is EventOrigin.BRIDGE else self.setup.current_room_key
         self.events.put(adapt_event(event, origin=origin, attempt=self.connection_attempt_id,
-            generation=self.workers.generation if origin is EventOrigin.APPLICATION else None,
-            room=RoomSetupCoordinator.room_key(room) if room else None))
+            generation=self.workers.generation if origin is EventOrigin.APPLICATION else None, room=room))
 
     def _record_diagnostic(self, text: object) -> None:
         sanitized = redact_secrets(str(text)).replace("\r", " ").replace("\n", " ").strip()

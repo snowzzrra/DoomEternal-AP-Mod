@@ -197,6 +197,22 @@ class RuntimePrerequisiteReport:
         return self.get("game")
 
 
+_CORE_FILE_CHECKS: dict[tuple[str, int, int, str, str], bool] = {}
+
+
+def _verify_core_file(path, name, record, build_id, verify_build_identity):
+    # the launcher probes every second, so unchanged files are hashed once
+    status = path.stat()
+    key = (str(path), status.st_size, status.st_mtime_ns, record["sha256"], build_id)
+    if _CORE_FILE_CHECKS.get(key):
+        return
+    data = path.read_bytes()
+    if len(data) != record["size"] or hashlib.sha256(data).hexdigest() != record["sha256"]:
+        raise ValueError('Game connection file {value_0} is damaged. Open Help and select REPAIR GAME CONNECTION.'.format(value_0=f'{name}'))
+    verify_build_identity(name, data, build_id)
+    _CORE_FILE_CHECKS[key] = True
+
+
 def probe_core(game_root: Path | None) -> PrerequisiteCheck:
     """Verify the Core runtime pair used by Game Link."""
     from ..contracts.core_distribution import read_manifest, verify_build_identity
@@ -207,10 +223,7 @@ def probe_core(game_root: Path | None) -> PrerequisiteCheck:
         value = read_manifest(root / "sentinel-distribution.json")
         records = {item["path"]: item for item in value["artifacts"]}
         for name in ("sentinel_core.dll", "msimg32.dll"):
-            data = (root / name).read_bytes()
-            if len(data) != records[name]["size"] or hashlib.sha256(data).hexdigest() != records[name]["sha256"]:
-                raise ValueError('Game connection file {value_0} is damaged. Open Help and select REPAIR GAME CONNECTION.'.format(value_0=f'{name}'))
-            verify_build_identity(name, data, value["build_id"])
+            _verify_core_file(root / name, name, records[name], value["build_id"], verify_build_identity)
         if (root / "XINPUT1_3.dll").exists():
             raise ValueError('XINPUT1_3.dll conflicts with DoomEAP. Uninstall the mod that installed it, then retry. If you do not know which mod installed it, select Help -> SAVE SUPPORT REPORT.')
         return PrerequisiteCheck("meathook", PrerequisiteStatus.OK, 'Game connection files checked.',
