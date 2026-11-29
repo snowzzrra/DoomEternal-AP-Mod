@@ -338,7 +338,8 @@ def _retain_support_events(source, size, death_events, death_retained, death_lim
         structured = b'DELIVERY_EVENT ' in line and b'PROBE_RESPONSE' not in line
         if structured or any(marker in line for marker in (
             b' ERROR ', b' WARNING ', b'QUEUE_PUBLICATION_', b'GATE_TRANSITION ', b'MISSION_SNAPSHOT ',
-            b'Game state transition:', b'AP_STAGE_COMPLETE_',
+            b'Game state transition:', b'AP_STAGE_COMPLETE_', b'LEVEL_READY_', b'[Automap]', b'READY_BLOCKED',
+            b'MEAT_HOOK_',
         )):
             retained = _retain_event(events, line, retained, limit)
 

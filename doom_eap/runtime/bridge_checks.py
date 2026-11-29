@@ -1199,15 +1199,16 @@ class CheckRuntime:
         _, context_error = await self.ctx.items._owner_reconcile(evidence)
         if not self._level_job_current(job, receipt_token):
             return False
-        if context_error:
-            reason = "native_materialization_pending" if context_error is ReconciliationBlock.NATIVE_APPLICATION_PENDING else context_error
-            self.ctx.level_ready.wait(job, reason)
-            return False
+        # collected pickups stay hidden even while inventory reconciliation waits
         if self.ctx.level_ready.needs_preparation(job, "cleanup"):
             await self.reconcile_checked_automap_cleanup("level_ready")
             if not self._level_job_current(job, receipt_token):
                 return False
             self.ctx.level_ready.prepared(job, "cleanup")
+        if context_error:
+            reason = "native_materialization_pending" if context_error is ReconciliationBlock.NATIVE_APPLICATION_PENDING else context_error
+            self.ctx.level_ready.wait(job, reason)
+            return False
         await self.reconcile_fast_travel_unlock("level_ready")
         if not self._level_job_current(job, receipt_token):
             return False
