@@ -79,6 +79,8 @@ from doom_eap.runtime.ledger import CommandState, NetworkReceipt, Resolution
 from doom_eap.runtime.native_transport import NativeTransport, TransportError, WireError
 from doom_eap.runtime.observers import CONTEXT_BY_IDENTITY
 
+# the combat counters are kept per room, so this process-level read still carries the room namespace
+COMBAT_OBSERVATION_COMMAND = 50
 # Sentinel-Core reason_name order (src/inspection_names.cpp)
 NATIVE_REASON_NAMES = (
     "none", "not_sampled", "stopped", "invalid_pe", "read_failed", "partial_read", "out_of_range",
@@ -1311,7 +1313,7 @@ class SentinelWeaponPoints:
             if command_type == 46 and tag == 8 and payload in (
                     {'variable': 0, 'value': '1.00'}, {'variable': 1, 'value': '1.00'}, {'variable': 2, 'value': '0'}):
                 namespace = wire_text(admission['observation']['namespace_id']).encode('ascii')
-        elif variant['admission'] == 'P':
+        elif variant['admission'] == 'P' and command_type != COMBAT_OBSERVATION_COMMAND:
             namespace = b'0' * 64
         return namespace, binding
 
