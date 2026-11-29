@@ -1718,8 +1718,8 @@ def extract_target_names(block):
     return re.findall(r'item\[\d+\]\s*=\s*"([^"]+)";', match.group(1))
 
 
-def remove_sentinel_crystal_source_references(content, source_names):
-    """Remove target edges to Sentinel owners omitted from generated output."""
+def remove_target_references(content, source_names):
+    """Remove target edges to entities omitted from generated output."""
     removed_names = set(source_names)
     blocks = content.split("entity {")
     rewritten = [blocks[0]]
@@ -3563,7 +3563,7 @@ def generate_map(
     sentinel_crystal_pairs, sentinel_crystal_top_names = _crystal_source_pairs(blocks, config_entities)
     modified_count, new_blocks = _compile_physical_checks(asset_specs, blocks, config_entities, content, default_visual_asset, default_visual_model, location_feedback, manifest_data, placement_by_id, preserve_rotation, preserve_visual_layers, sentinel_check_ids, sentinel_crystal_pairs, sentinel_crystal_top_names, target_policies)
 
-    map_content = remove_sentinel_crystal_source_references(
+    map_content = remove_target_references(
         "".join(new_blocks),
         sentinel_crystal_pairs,
     )

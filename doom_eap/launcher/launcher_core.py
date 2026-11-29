@@ -793,13 +793,14 @@ class RoomCompiler:
                     text = text[:bounds[0]] + text[bounds[1]:]
         return text
 
-    def _remove_inactive_notifications(self, economy_enabled, notification_header, text, placement_by_id):
+    def _remove_inactive_checks(self, economy_enabled, notification_header, text, placement_by_id, member):
         if economy_enabled:
             from tools.maps.ap_map_generator import (
                 apply_entity_edits,
                 entity_definition_index,
                 find_entity_block_bounds,
             )
+            from tools.maps.master_levels import omit_inactive_normal_checks
             inactive = {int(match.group(2)) for match in notification_header.finditer(text)} - placement_by_id.keys()
             if not inactive:
                 return text
@@ -810,7 +811,7 @@ class RoomCompiler:
                 if bounds is None:
                     raise ValueError('notification entity missing: {value_0}'.format(value_0=f'{location_id}'))
                 changes.append((*bounds, ""))
-            text = apply_entity_edits(text, changes)
+            text = omit_inactive_normal_checks(apply_entity_edits(text, changes), Path(member).stem, inactive, ROOT)
         return text
 
     def _append_fortress_labels(self, member, fortress_member_suffix, fortress_labels_written, economy_enabled, rewritten_text, fortress_labels):
@@ -904,7 +905,7 @@ class RoomCompiler:
                 from tools.maps.fortress_campaign import project_spend_groups
                 text = text.rstrip() + "\n" + fortress_labels
                 text = project_spend_groups(text, selected_groups)
-            text = self._remove_inactive_notifications(economy_enabled, notification_header, text, placement_by_id)
+            text = self._remove_inactive_checks(economy_enabled, notification_header, text, placement_by_id, member)
             rewritten_text = notification_header.sub(replace_header, text)
             rewritten_text, fortress_labels_written = self._append_fortress_labels(member, fortress_member_suffix, fortress_labels_written, economy_enabled, rewritten_text, fortress_labels)
             rewritten = self._encode_placement_entities(rewritten_text, decoded, decompressor, recompressed, member, assembled)
