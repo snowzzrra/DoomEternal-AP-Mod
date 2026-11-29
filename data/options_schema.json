@@ -1683,8 +1683,8 @@
     {
       "choices": [
         {
-          "key": "relaxed",
-          "label": "Relaxed",
+          "key": "expert",
+          "label": "Expert",
           "value": 0
         },
         {
@@ -1693,13 +1693,13 @@
           "value": 1
         },
         {
-          "key": "expert",
-          "label": "Expert",
+          "key": "relaxed",
+          "label": "Relaxed",
           "value": 2
         }
       ],
       "default": "standard",
-      "description": "Choose how much equipment Archipelago expects you to have before a fight.\n\nRelaxed: Let you attempt fights with less equipment.\nStandard: Expect a balanced set of weapons and upgrades.\nExpert: Wait for a stronger set of weapons and upgrades before expecting you to clear a fight.",
+      "description": "Choose how much equipment Archipelago expects you to have before a fight.\n\nRelaxed: Wait for a stronger set of weapons and upgrades before expecting you to clear a fight.\nStandard: Expect a balanced set of weapons and upgrades.\nExpert: Let you attempt fights with less equipment.",
       "display_name": "Logic Difficulty",
       "group": "Game Options",
       "key": "logic_difficulty",
@@ -2794,7 +2794,7 @@
         },
         {
           "key": "icons_wrath",
-          "label": "Icon\u2019s Wrath \u2014 Extreme",
+          "label": "Icon of Wrath \u2014 Extreme",
           "value": 4
         },
         {
@@ -2829,7 +2829,7 @@
         }
       ],
       "default": "slayers_path",
-      "description": "Choose a starting setup for enemy randomization. You can adjust its settings afterward.\n\nUAC Patrol: Gentler fights with more weak enemies.\nSentinel Training: Light combat with a gradual increase in difficulty.\nSlayer's Path: A balanced mix that gets tougher as you progress.\nHell's Vanguard: Harder fights with more heavy enemies.\nIcon's Wrath: Very hard fights with strong enemies and more special enemies together.\nGore Nest: Swarms of weaker enemies.\nGladiator's Gauntlet: Smaller groups of tougher enemies.\nCultist Chaos: A wide mix of enemy types and stats.\nOops! All Imps: Replace enemies with large groups of Imps.\nPi\u00f1ata Party: Favor Maykr Drones, Lost Souls and Buff Totems.\nCustom: Use your own enemy settings.",
+      "description": "Choose a starting setup for enemy randomization. You can adjust its settings afterward.\n\nUAC Patrol: Gentler fights with more weak enemies.\nSentinel Training: Light combat with a gradual increase in difficulty.\nSlayer's Path: A balanced mix that gets tougher as you progress.\nHell's Vanguard: Harder fights with more heavy enemies.\nIcon of Wrath: Very hard fights with strong enemies and more special enemies together.\nGore Nest: Swarms of weaker enemies.\nGladiator's Gauntlet: Smaller groups of tougher enemies.\nCultist Chaos: A wide mix of enemy types and stats.\nOops! All Imps: Replace enemies with large groups of Imps.\nPi\u00f1ata Party: Favor Maykr Drones, Lost Souls and Buff Totems.\nCustom: Use your own enemy settings.",
       "display_name": "Enemy Preset",
       "group": "Game Options",
       "key": "enemy_preset",
@@ -9493,5 +9493,5 @@
   ],
   "schema_version": 3,
   "source": "Archipelago/worlds/doometernal/options.py",
-  "source_sha256": "f477882594299b276350cb5f37d546ee75441c8675e4db30838b57d03561be95"
+  "source_sha256": "aad01cde8b1ba6e4bc5975c7fe3d0caf8c86fc435fe6867336b94b0eae138554"
 }
