@@ -26,7 +26,7 @@ async def assert_initial_delivery(owner, peer):
     commands = await owner._rows()
     assert {row.plan.receipt_index: row.state for row in commands} == {
         0: CommandState.CONFIRMED, 1: CommandState.CONFIRMED,
-        2: CommandState.EFFECT_UNKNOWN, 3: CommandState.EFFECT_UNKNOWN,
+        2: CommandState.CONFIRMED, 3: CommandState.CONFIRMED,
     }
     effects = [json.loads(line) for line in (peer.root / "wire-effects.jsonl").read_text().splitlines()]
     assert [(row["command"], row["tag"], row["payload"]) for row in effects] == [

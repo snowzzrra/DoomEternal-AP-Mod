@@ -126,6 +126,9 @@ _RUNE_COMMAND = re.compile(
     r"ai_ScriptCmdEnt player1 givePlayerPerk (?P<perk>perk/player/runes/[A-Za-z0-9_./-]+)"
 )
 NORMAL_RUNES = (7770085, 7770086, 7770087, 7770089, 7770090, 7770091, 7770093, 7770094, 7770095)
+MEAT_HOOK = 7770083
+SUPER_SHOTGUN = 7770003
+MEAT_HOOK_MOD = 0x100
 ITEM_ID = 7770903
 AMOUNT = 3
 
@@ -2151,7 +2154,8 @@ def _acquisition_allowed(family, live):
 
 def _unresolved_items(ownership, context, scope, policies, special_mode, selection, observation):
     selected = _selected_ids(ownership, context, scope, policies, _special_ids(special_mode), selection)
-    return tuple(item_id for item_id in selected if observation.get_state(item_id) == UNKNOWN)
+    return tuple(item_id for item_id in selected if observation.get_state(item_id) == UNKNOWN
+                 or (item_id == MEAT_HOOK and not observation.is_owned(SUPER_SHOTGUN)))
 
 
 def _dependencies(plan, native_effects):
@@ -2300,6 +2304,8 @@ def _selected_ids(ownership, context, scope, policies, special_ids, selection):
 
 def _command_missing(command, observation, counts):
     item_id = command.item_id
+    if item_id == MEAT_HOOK:
+        return observation.is_owned(SUPER_SHOTGUN) and observation.is_proven_missing(MEAT_HOOK)
     if item_id == 7770021:
         return _suit_stage_missing(observation.progression, command.stage)
     if item_id in {7770017, 7770088, 7770092}:

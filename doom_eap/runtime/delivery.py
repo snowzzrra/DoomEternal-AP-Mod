@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import time
@@ -27,8 +28,11 @@ from doom_eap.runtime import sentinel_protocol_generated as codec
 from doom_eap.runtime.ammo import AMMO_REFILL_CAPACITY, AmmoCommandScope, AmmoStorage, LedgerAmmoRefill
 from doom_eap.runtime.campaign import ACCESS_IDS, STAGES
 from doom_eap.runtime.inventory import (
+    MEAT_HOOK,
+    MEAT_HOOK_MOD,
     NEVER_REPLAY,
     NORMAL_RUNES,
+    SUPER_SHOTGUN,
     InventoryObligation,
     NativeEffectKind,
     currency_grant_result,
@@ -78,6 +82,8 @@ from doom_eap.runtime.native_transport import (
     TransportError,
 )
 from doom_eap.strings import text
+
+logger = logging.getLogger("doom_eternal_ap.bridge")
 
 
 class DeliveryMode(Enum):
@@ -365,6 +371,9 @@ class DeliveryCoordinator:
                 evidence = None
         state = self._classify(command, response, expectation=expectation, evidence=evidence)
         proof = _proof_bytes(expectation, evidence) if evidence is not None else b""
+        if _hook_authorization(command.plan) and state is CommandState.CONFIRMED:
+            original = await self.ledger.saved_context(self.binding.room, command.plan.context_id)
+            proof = _hook_authorization_key(original).encode()
         await self._record(command, stored, state, response, proof=proof)
         if state is CommandState.STALE:
             await self._replace_unexecuted(await self._command(command.plan.command_id))
@@ -429,7 +438,11 @@ class DeliveryCoordinator:
 
     @staticmethod
     def _classify(command, response, **proof):
+        if _hook_authorization(command.plan):
+            return _hook_authorization_state(response)
         if command.plan.ammo_operation_id is not None and _refill_dispatched(command, response):
+            return CommandState.CONFIRMED
+        if _grant_dispatched(command, response):
             return CommandState.CONFIRMED
         if command.plan.kind == "weapon_points" and _weapon_points_confirmed(command, response):
             return CommandState.CONFIRMED
@@ -465,6 +478,8 @@ class DeliveryCoordinator:
                                    evidence if terminal else b"", time.time_ns() // 1000 if terminal else None)
         change = CommandChange(command.plan.command_id, command.revision, state, reason, proof or evidence, next_eligible_at)
         await self.ledger.apply(self.binding, (change,), (), (), attempts=(completion,))
+        if terminal and state != command.state:
+            _log_hook_result(self.binding.room.slot, command, state, response)
 
     @staticmethod
     def _retry_schedule(command, state, response):
@@ -568,8 +583,41 @@ def effect_identity(plan):
     return tuple(map(int, plan.effect_key.split(":")[:2]))
 
 
+def _log_hook_result(slot, command, state, response):
+    if not command.plan.required or not command.plan.effect_key.startswith(f"{MEAT_HOOK}:"):
+        return
+    result = response.result if response and response.result else {}
+    logger.info("MEAT_HOOK_RESULT slot=%s receipt=%s command_id=%s outcome=%s mods_after=%#x",
+                slot, command.plan.receipt_index, command.plan.command_id,
+                result.get("outcome", state.value), result.get("mods_after", 0))
+
+
+def _hook_authorization(plan):
+    return plan.kind == "arsenal" and plan.effect_key.startswith(f"{MEAT_HOOK}:")
+
+
+def _waiting_for_shotgun(plan, snapshot):
+    return (plan.required and plan.effect_key.startswith(f"{MEAT_HOOK}:")
+            and not snapshot.readback.observation.is_owned(SUPER_SHOTGUN))
+
+
+def _hook_authorization_key(context):
+    return f"hook:{context.native_instance}:{context.save_binding_id}"
+
+
+def _hook_authorization_state(response):
+    dimensions = response.response["reply"]["dimensions"]
+    result = response.result or {}
+    if (not response.response["error"] and dimensions["progress"] == Progress.TERMINAL
+            and dimensions["execution"] == Execution.ENTERED and dimensions["retention"] == Retention.FULL
+            and result.get("outcome") in (0, 1) and not result.get("native_exception")
+            and result.get("flags", 0) & 2 and result.get("mods_after", 0) & MEAT_HOOK_MOD):
+        return CommandState.CONFIRMED
+    return classify(response)
+
+
 def obligation(row, receipts, sources):
-    if row.plan.ammo_operation_id is not None or not row.plan.required:
+    if row.plan.ammo_operation_id is not None or not row.plan.required or _hook_authorization(row.plan):
         return None
     item_id, stage = effect_identity(row.plan)
     key = f"ap:{row.plan.receipt_index}" if row.plan.receipt_index is not None else sources[row.plan.local_source_id].source_key
@@ -612,13 +660,14 @@ class DeliveryPlans:
         self.sources[identity] = EffectSource(identity, kind, key, str(item_id).encode("ascii"))
         return None, identity
 
-    def add(self, item_id, stage, ordinal, kind, tag, payload, *, source_key=None, acquisition=False):
+    def add(self, item_id, stage, ordinal, kind, tag, payload, *, source_key=None, acquisition=False, realization=None):
         receipt, local = self._source(item_id, stage, source_key)
         effect = f"{item_id}:{stage}:{kind}:{tag}:{json.dumps(payload, sort_keys=True)}"
-        realization = "acquisition" if acquisition else (
-            f"{self.epoch}:{self.context.native_instance}:{self.context.save_binding_id}:"
-            f"{self.context.save_id}:{self.context.load_id}:{self.context.map_name}"
-        )
+        if realization is None:
+            realization = "acquisition" if acquisition else (
+                f"{self.epoch}:{self.context.native_instance}:{self.context.save_binding_id}:"
+                f"{self.context.save_id}:{self.context.load_id}:{self.context.map_name}"
+            )
         identity = str(uuid5(NAMESPACE_URL, f"{self.room}:{receipt}:{local}:{effect}:{realization}"))
         command_type = next(i for i, command in codec.COMMANDS.items() if command["name"] == kind)
         self.commands.append(CommandPlan(identity, receipt, None, effect, realization, ordinal, None, None,
@@ -636,8 +685,8 @@ class DeliveryPlans:
             self.add(item_id, stage, 0, "runes", 1, {"normal_runes": 1 << NORMAL_RUNES.index(item_id)})
         elif item_id in SUPPORT_RUNE_IDS:
             self.add(item_id, stage, 0, "runes", 2, {"support_runes": 1 << sorted(SUPPORT_RUNE_IDS).index(item_id)})
-        elif item_id == 7770083:
-            self.add(item_id, stage, 0, "arsenal", 1, {"mods": 1 << 8})
+        elif item_id == MEAT_HOOK:
+            self.console(item_id, stage, ordinal, self.definitions[item_id])
         elif item_id in (7770901, 7770902):
             self.special(item_id, stage)
         else:
@@ -649,7 +698,7 @@ class DeliveryPlans:
         tier = 2 if stage >= (2 if hammer_only else 3) else hammer
         self.add(item_id, stage, 0, "special", 1, {"crucible": int(not hammer_only), "hammer": hammer, "hammer_tier": tier})
 
-    def compile(self, plan):
+    def compile(self, plan, *, selected=None, hook_authorized=False):
         if plan.reconciliation is not None:
             for ordinal, command in enumerate(plan.reconciliation.commands):
                 self.persistent(command, ordinal)
@@ -665,7 +714,21 @@ class DeliveryPlans:
                 self.console(acquisition.item_id, command.index, command.index, command.command,
                              source_key=acquisition.source_key, acquisition=True)
         self._dependencies(plan.dependencies)
+        self._plan_meat_hook(selected, hook_authorized)
         return tuple({c.command_id: c for c in self.commands}.values()), tuple(self.sources.values())
+
+    def _plan_meat_hook(self, selected, authorized):
+        if MEAT_HOOK not in self.by_item or (selected is not None and MEAT_HOOK not in selected):
+            return
+        grant = any(c.kind == "command" and effect_identity(c)[0] == MEAT_HOOK for c in self.commands)
+        authorize = self.observation.is_owned(SUPER_SHOTGUN) and not authorized
+        receipt, _ = self._source(MEAT_HOOK, 0)
+        if authorize:
+            self.add(MEAT_HOOK, 0, 1, "arsenal", 1, {"mods": MEAT_HOOK_MOD},
+                     realization=_hook_authorization_key(self.context))
+        logger.info("MEAT_HOOK_PLAN slot=%s receipt=%s ssg_state=%s perk_state=%s grant_planned=%s authorize_planned=%s",
+                    self.room.slot, receipt, self.observation.get_state(SUPER_SHOTGUN),
+                    self.observation.get_state(MEAT_HOOK), grant, authorize)
 
     def _dependencies(self, dependencies):
         by_effect = {effect_identity(c): c.command_id for c in self.commands}
@@ -896,7 +959,7 @@ class RoomDelivery:
         scope = self.coordinator._evidence_scope(self.coordinator.context, self.namespace)
         return await observe_delivery(self.transport, scope, context, self.key.seed, evidence.epoch)
 
-    async def local_command(self, key, command, evidence, *, lease=None, receipt_index=None):
+    async def local_command(self, key, command, evidence, *, lease=None, receipt_index=None, expected_map=None):
         """Persist a scoped runtime effect before sending; dispatch stays unverified."""
         tag, payload = console_payload(command)
         async with self.lock:
@@ -905,6 +968,8 @@ class RoomDelivery:
             if lease is not None and lease != self.bridge.runtime_lifecycle.map_epochs.published_materialization_lease:
                 return False
             context = self.coordinator.context
+            if expected_map is not None and context.map_name != expected_map:
+                return False
             plan, sources = self._runtime_plan(key, command, tag, payload, context, receipt_index)
             command_id = plan.command_id
             row = await self.ledger.command(self.key, command_id)
@@ -1014,7 +1079,9 @@ class RoomDelivery:
             if selected is None or 7770903 in selected else None)
         compiler = DeliveryPlans(self.key, self.coordinator.context, ownership, self.definitions, epoch.epoch_id if epoch else "initial",
                                  snapshot.readback.observation)
-        commands, local_sources = compiler.compile(plan)
+        hook_proof = _hook_authorization_key(compiler.context).encode()
+        hook_authorized = any(row.state is CommandState.CONFIRMED and row.result == hook_proof for row in rows)
+        commands, local_sources = compiler.compile(plan, selected=selected, hook_authorized=hook_authorized)
         commands = restore_confirmed(commands, rows)
         if selected is None:
             commands += self._notifications(compiler, receipts)
@@ -1022,7 +1089,7 @@ class RoomDelivery:
         self.planned_ids = tuple(c.command_id for c in commands)
         await self._store_plan(commands, local_sources)
         await self._points(compiler, plan, snapshot, comparison)
-        await self._satisfied(receipts, snapshot.readback.observation)
+        await self._satisfied(receipts, snapshot.readback.observation, hook_authorized)
         return plan
 
     def _notifications(self, compiler, receipts):
@@ -1044,7 +1111,7 @@ class RoomDelivery:
                 contexts[row.plan.context_id] = await self.ledger.saved_context(self.key, row.plan.context_id)
             if contexts[row.plan.context_id].native_instance != self.coordinator.context.native_instance:
                 item, stage = effect_identity(row.plan)
-                if _persistent_missing(observation, item, stage):
+                if _hook_authorization(row.plan) or _persistent_missing(observation, item, stage):
                     replacements[row.plan.command_id] = row.plan.effect_key
         return replacements
 
@@ -1093,11 +1160,16 @@ class RoomDelivery:
                 await self.coordinator.plan((command,), sources=tuple(compiler.sources.values()))
             previous = command.command_id
 
-    async def _satisfied(self, receipts, observation):
+    async def _satisfied(self, receipts, observation, hook_authorized):
+        def satisfied(item_id):
+            if item_id == MEAT_HOOK:
+                return hook_authorized and observation.is_owned(item_id)
+            return item_id in self.definitions and (
+                classify_item_definition(self.definitions[item_id]) == "no_op" or observation.is_owned(item_id))
+
         for offset in range(0, len(receipts), 256):
             indices = tuple(offset + i for i, receipt in enumerate(receipts[offset:offset + 256])
-                            if receipt.item in self.definitions and
-                            (classify_item_definition(self.definitions[receipt.item]) == "no_op" or observation.is_owned(receipt.item)))
+                            if satisfied(receipt.item))
             if indices:
                 await self.coordinator.satisfy(indices, b"inventory_snapshot")
         await self._satisfy_access(receipts)
@@ -1122,16 +1194,18 @@ class RoomDelivery:
                 await self._ack(row)
                 continue
             if row.attempt_count:
-                if row.state in (CommandState.PLANNED, CommandState.QUEUED):
-                    await self.coordinator.send(row.plan.command_id)
-                    row = await self.ledger.command(self.key, row.plan.command_id)
-                await self._recover_one(row, snapshot)
+                await self._recover_attempt(row, snapshot)
             elif row.plan.context_id != self.coordinator.context.context_id:
                 original = await self.ledger.saved_context(self.key, row.plan.context_id)
                 if not self.coordinator._same_context(original):
                     await self.coordinator.expire_unsent(row.plan.command_id)
 
-    async def _recover_one(self, row, snapshot):
+    async def _recover_attempt(self, row, snapshot):
+        if row.state in (CommandState.PLANNED, CommandState.QUEUED):
+            if _waiting_for_shotgun(row.plan, snapshot):
+                return
+            await self.coordinator.send(row.plan.command_id)
+            row = await self.ledger.command(self.key, row.plan.command_id)
         proof = {}
         if row.plan.required and row.plan.replay is ReplayPolicy.IDEMPOTENT and row.plan.ammo_operation_id is None:
             attempts = await self.ledger.attempts(self.key, row.plan.command_id, row.attempt_count - 1, 1)
@@ -1164,6 +1238,8 @@ class RoomDelivery:
     async def _execute(self, snapshot):
         rows = await self._rows((CommandState.PLANNED, CommandState.QUEUED), unresolved_only=True)
         for row in _execution_batch(rows):
+            if _waiting_for_shotgun(row.plan, snapshot):
+                continue
             try:
                 await self._execute_command(row)
             except Conflict:
@@ -1304,14 +1380,27 @@ def _proof_bytes(expectation, evidence):
                       sort_keys=True).encode("utf-8")
 
 
-def _refill_dispatched(command, response):
+def _dispatch_completed(command, response):
     dimensions = response.response["reply"]["dimensions"]
-    if (command.plan.kind != "command" or response.response["error"]
-            or dimensions["progress"] != Progress.TERMINAL or dimensions["execution"] != Execution.ENTERED
-            or dimensions["effect"] != Effect.DISPATCH_ONLY or dimensions["retention"] == Retention.NOT_FOUND):
+    return not (command.plan.kind != "command" or response.response["error"]
+                or dimensions["progress"] != Progress.TERMINAL or dimensions["execution"] != Execution.ENTERED
+                or dimensions["effect"] != Effect.DISPATCH_ONLY or dimensions["retention"] == Retention.NOT_FOUND)
+
+
+def _refill_dispatched(command, response):
+    if not _dispatch_completed(command, response):
         return False
     tag, _ = codec.decode_variant(COMMAND_IDS["command"], command.plan.payload_revision, command.plan.payload)
     return tag in (3, 4)
+
+
+def _grant_dispatched(command, response):
+    """A received one-shot grant is delivered once the game ran that item's own grant entity."""
+    plan = command.plan
+    if plan.replay is not ReplayPolicy.ADDITIVE or plan.receipt_index is None or not _dispatch_completed(command, response):
+        return False
+    tag, value = codec.decode_variant(COMMAND_IDS["command"], plan.payload_revision, plan.payload)
+    return tag == 1 and re.fullmatch(rf"ap_rpc_v3_{effect_identity(plan)[0]}(?:_[0-9]+)?", value["entity"]) is not None
 
 
 def _weapon_points_confirmed(command, response):
