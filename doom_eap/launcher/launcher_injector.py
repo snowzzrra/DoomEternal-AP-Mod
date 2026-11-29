@@ -1228,6 +1228,27 @@ def _mapping_row_allowed(name, value, offsets, names, seen_offsets) -> bool:
             and (offsets is None or value in offsets) and name.casefold() not in names and value not in seen_offsets)
 
 
+def _missing_backup_records(base: Path, lines: list[str]) -> set[str]:
+    recorded = {line[:-len(".backup")] for line in lines if line.endswith(".backup") and not line.startswith(":")}
+    if not recorded:
+        return set()
+    present = {path.name.split(".", 1)[0] for path in base.rglob("*.backup")}
+    return recorded - present
+
+
+def _injector_settings_lines(game_root: Path, coherent: bool) -> list[str] | None:
+    settings = game_root / 'EternalModInjector Settings.txt'
+    content = settings.read_text(encoding="utf-8-sig") if settings.is_file() else ""
+    lines = content.splitlines()
+    # the injector aborts when it records a backup that no longer exists, e.g. after a Steam file repair
+    missing = _missing_backup_records(game_root / "base", lines)
+    kept = [line for line in lines if line.split(".", 1)[0] not in missing or line.startswith(":")]
+    if not coherent:
+        kept = [line for line in kept if not line.startswith(":HAS_CHECKED_RESOURCES=")]
+        kept.append(':HAS_CHECKED_RESOURCES=0')
+    return kept if kept != lines else None
+
+
 def _injector_mapping_changes(game_root: Path) -> dict[Path, bytes]:
     base = game_root / "base"
     mapping = base / "idRehash.map"
@@ -1236,12 +1257,9 @@ def _injector_mapping_changes(game_root: Path) -> dict[Path, bytes]:
     changes = {}
     if mapping.is_file() and cleaned != original:
         changes[mapping] = cleaned.encode("utf-8")
-    if not coherent:
-        settings = game_root / 'EternalModInjector Settings.txt'
-        content = settings.read_text(encoding="utf-8-sig") if settings.is_file() else ""
-        lines = [line for line in content.splitlines() if not line.startswith(":HAS_CHECKED_RESOURCES=")]
-        lines.append(':HAS_CHECKED_RESOURCES=0')
-        changes[settings] = ("\r\n".join(lines) + "\r\n").encode("utf-8")
+    lines = _injector_settings_lines(game_root, coherent)
+    if lines is not None:
+        changes[game_root / 'EternalModInjector Settings.txt'] = ("\r\n".join(lines) + "\r\n").encode("utf-8")
     return changes
 
 
