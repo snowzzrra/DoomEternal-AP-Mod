@@ -893,5 +893,6 @@
   "options.skip_cutscenes.name": "Pular cutscenes",
   "options.skip_cutscenes.description": "Pule as cutscenes de abertura de Hell on Earth, UAC Atlantica e The World Spear.\nTambém pule as cutscenes finais e os créditos de Final Sin, The Dark Lord (Davoth) e The Holt.",
   "launcher.setup.installation_pending": "A instalação do mod da sala foi interrompida. Selecione Atualizar mod da sala para continuar.",
-  "launcher.items.waiting_for_mission": "Chega na missão correspondente"
+  "launcher.items.waiting_for_mission": "Chega na missão correspondente",
+  "launcher.items.waiting_for_frag_grenade": "Aguardando a Frag Grenade"
 }

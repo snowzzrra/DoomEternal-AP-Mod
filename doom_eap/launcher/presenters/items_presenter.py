@@ -17,6 +17,9 @@ from doom_eap.runtime.ledger import (
 from ..items import ItemResolutionRequest, ItemsQuery, ItemsSnapshot, LedgerAvailability
 from ..ui.strings import text
 
+# grenade upgrades are only delivered once the Frag Grenade itself arrives
+FRAG_GRENADE_UPGRADES = frozenset({7770111, 7770112, 7770113, 7770114})
+
 
 @dataclass(frozen=True)
 class ItemsModel:
@@ -192,6 +195,8 @@ class ItemsPresenter:
             return ""
         key = "player_resolved" if resolved else row.status.value
         if key in {"received", "waiting"}:
+            if row.item in FRAG_GRENADE_UPGRADES and row.reason_code is not ItemReason.CONTEXT:
+                return text("launcher.items", "waiting_for_frag_grenade")
             # mission-bound items wait for their own mission, not for the game
             return text("launcher.items", "waiting_for_mission") if row.reason_code is ItemReason.CONTEXT else text("common", "waiting_for_game")
         return text("launcher.items", key)
