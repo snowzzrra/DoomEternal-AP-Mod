@@ -1536,10 +1536,13 @@ class LauncherController:
         if job is not None:
             job.check()
         report = LauncherDoctor(config={**self.config, 'application_dir': str(self.application_dir), 'client_dir': str(self.client_dir)}, paths=self.user_paths, config_path=self.config_path, last_setup_failure=self.last_setup_failure, last_room_package_issue=self.last_room_package_issue, live_support=self._live_support_diagnostics()).run()
+        # the window only shows the checks; the full support diagnostics stay in the bundle
+        document = report.document()
+        shown = {"ok": document.get("ok"), "diagnostics": document.get("diagnostics")}
         if job is None:
-            self.emit("doctor_report", report=report.document())
+            self.emit("doctor_report", report=shown)
         else:
-            self._setup_event("doctor_report", job.event({"report": report.document()}))
+            self._setup_event("doctor_report", job.event({"report": shown}))
         return report
 
     def request_doctor(self, *, preview: bool = False) -> bool:

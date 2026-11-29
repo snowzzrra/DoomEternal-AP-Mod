@@ -89,8 +89,8 @@ class HelpView(QScrollArea):
         for widget in (self.doctor_evidence, self.doctor_room_evidence, self.doctor_action, session_card):
             layout.addWidget(widget)
         log = session_log.findChild(QPlainTextEdit)
-        session_log.setVisible(bool(log.toPlainText()))
-        log.textChanged.connect(lambda: session_log.setVisible(bool(log.toPlainText())))
+        session_log.setVisible(not log.document().isEmpty())
+        log.textChanged.connect(lambda: session_log.setVisible(not log.document().isEmpty()))
         layout.addWidget(session_log)
         layout.addSpacing(16)
         layout.addStretch()

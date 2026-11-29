@@ -1100,8 +1100,7 @@ class LauncherUI(QMainWindow):
         )
         self.help_view.render(model, self.COLORS)
         self._refresh_help_room_package()
-        for line in model.technical_lines:
-            self._append_log(line)
+        self._append_log("\n".join(model.technical_lines))
 
     def _present_problem_report(self, event):
         dialog = ReportDialog(self.controller, event, self)
@@ -1113,7 +1112,8 @@ class LauncherUI(QMainWindow):
 
     def _save_support_bundle(self) -> None:
         self.controller.request_support_bundle(
-            Path.home() / 'DOOM-Eternal-Archipelago-support.zip', logs=self.help_view.log.toPlainText().splitlines(),
+            # the session log is bounded; the help log grows for the whole run and stalls the window when copied
+            Path.home() / 'DOOM-Eternal-Archipelago-support.zip', logs=self.session_log.toPlainText().splitlines(),
         )
 
     def _preview_repairs(self) -> None:
