@@ -1,3 +1,4 @@
+import json
 import re
 
 from doom_eap.content.master_levels import load_master_levels
@@ -15,6 +16,7 @@ from tools.maps.ap_map_generator import (
     generate_independent_pickup_trigger,
     generate_inert_location_visual,
     generate_pickup_notification,
+    remove_target_references,
     replace_targets_block,
 )
 from tools.maps.mission_complete_map_patcher import _render_relay
@@ -25,19 +27,62 @@ def in_layer(block, layer):
     return block.replace('entity {', f'entity {{\n\tlayers {{ "{layer}" }}', 1)
 
 
-def gate_normal_checks(text, entities, layer):
+def require_layer(block, layer):
+    membership = re.match(r'entity \{\s*layers\s*\{([^}]*?)\s*\}', block)
+    if not membership:
+        return block.replace('entity {', f'entity {{\n\tlayers {{ "{layer}" }}', 1)
+    if f'"{layer}"' in membership[1]:
+        return block
+    end = membership.end(1)
+    return block[:end] + f'\n\t\t"{layer}"' + block[end:]
+
+
+def normal_check_assemblies(config):
+    policies = config.get("target_policies", {})
+    for check, code in config.get("entities", {}).items():
+        source = check.removeprefix("AP_CHECK_").lower()
+        policy = policies.get(source, {})
+        trigger = policy.get("independent_entity_name", "ap_independent_" + source)
+        visual = policy.get("independent_visual") or {}
+        names = {
+            trigger, check, f"ap_automap_location_{code}", f"ap_notify_location_{code}", f"ap_event_{code}",
+            visual.get("entity_name", f"ap_location_visual_{code}"),
+            visual.get("cleanup_entity", f"ap_remove_location_visual_{code}"),
+            visual.get("reconciliation_entity", f"ap_hide_location_visual_{code}"),
+        }
+        if policy.get("preserve_original_visual"):
+            names.add(source)
+        yield code, trigger, names
+
+
+def gate_normal_checks(text, config, layer):
     index = entity_definition_index(text)
     changes = []
-    for check, code in entities.items():
-        source = check.removeprefix("AP_CHECK_").lower()
-        for name in ("ap_independent_" + source, check, f"ap_location_visual_{code}", f"ap_automap_location_{code}"):
-            bounds = find_entity_block_bounds(text, name, index=index)
-            if bounds is not None:
-                start, end = bounds
-                if name != check and re.search(r'\blayers\s*\{', text[start:end]):
-                    continue
-                changes.append((start, end, in_layer(text[start:end], layer)))
+    for _, _, names in normal_check_assemblies(config):
+        for name in names.intersection(index):
+            start, end = find_entity_block_bounds(text, name, index=index)
+            changes.append((start, end, require_layer(text[start:end], layer)))
     return apply_entity_edits(text, changes)
+
+
+def omit_inactive_normal_checks(text, map_key, inactive, root):
+    if "ml_" + map_key not in load_master_levels(root):
+        return text
+    config = json.loads((root / "content/maps" / map_key / "locations.json").read_bytes())
+    index = entity_definition_index(text)
+    removed = set()
+    for code, trigger, names in normal_check_assemblies(config):
+        if code not in inactive:
+            continue
+        bounds = find_entity_block_bounds(text, trigger, index=index)
+        if bounds and set(extract_target_names(text[slice(*bounds)])) - names:
+            # some pickup triggers also open doors or start encounters.
+            names.remove(trigger)
+        removed.update(names)
+    if not removed:
+        return text
+    changes = [(*find_entity_block_bounds(text, name, index=index), "") for name in removed.intersection(index)]
+    return remove_target_references(apply_entity_edits(text, changes), removed)
 
 
 def pickup_entities(source, pickup, stage, model, placements, notifications):
@@ -86,7 +131,7 @@ def compile_master_pickups(text, source, config, model, placements, root, notifi
     for stage in load_master_levels(root).values():
         if stage["map_key"] != config["map_key"]:
             continue
-        text = gate_normal_checks(text, config.get("entities", {}), stage["normal_layer"])
+        text = gate_normal_checks(text, config, stage["normal_layer"])
         source_index = entity_definition_index(source)
         for pickup in stage["pickups"]:
             name = pickup["source_entity"]
@@ -98,7 +143,7 @@ def compile_master_pickups(text, source, config, model, placements, root, notifi
             text = reveal_pickup(text, pickup, shared)
             present = find_entity_block_bounds(text, name)
             if present is not None:
-                replacement = in_layer(text[slice(*present)], stage["normal_layer"]) if shared else ""
+                replacement = require_layer(text[slice(*present)], stage["normal_layer"]) if shared else ""
                 text = text[:present[0]] + replacement + text[present[1]:]
             text += pickup_entities(original, pickup, stage, model, placements, notifications)
             manifest[pickup["ap_check"]] = pickup["location_id"]
