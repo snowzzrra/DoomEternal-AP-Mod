@@ -287,10 +287,9 @@ class LevelReady:
     def can_start(self, epoch):
         return isinstance(epoch, str) and epoch in self._pending and epoch not in self._active
 
-    def observe_readiness(self, epoch, runtime_ready, evidence_state):
-        if runtime_ready:
+    def observe_readiness(self, epoch, reason, evidence_state):
+        if reason is None:
             return True
-        reason = "native_gameplay_unsafe" if evidence_state == "gameplay" else "evidence_not_gameplay"
         signature = (epoch, reason, evidence_state)
         if signature != self._pending_signature:
             self._pending_signature = signature

@@ -952,42 +952,61 @@ class ItemRuntime:
         )
 
     def _native_scope_identity(self, scope, link, admission):
-        identity = (str(admission.get("process_created")), admission.get("instance_id"), admission.get("build_id"))
-        if (scope.get("target_pid") != link.pid or scope.get("server_pid") != link.pid
-                or (str(scope.get("process_created")), scope.get("instance_id"), scope.get("build_id")) != identity
-                or scope.get("availability") != "enabled" or scope.get("lifecycle") != "active"
-                or scope.get("context_reason") != "none"):
-            return None
-        return identity
+        for field, expected in (("target_pid", link.pid), ("server_pid", link.pid),
+                                ("instance_id", admission.get("instance_id")), ("build_id", admission.get("build_id")),
+                                ("availability", "enabled"), ("lifecycle", "active"), ("context_reason", "none")):
+            if not expected or scope.get(field) != expected:
+                raise ValueError(f"native_{field}_mismatch")
+        if str(scope["process_created"]) != str(admission["process_created"]):
+            raise ValueError("native_process_created_mismatch")
+        return str(scope["process_created"]), scope["instance_id"], scope["build_id"]
 
     def _validated_native_scope(self, scope, link, admission):
         identity = self._native_scope_identity(scope, link, admission)
-        if identity is None:
-            return None
         generation = int(scope["lifecycle_generation"])
-        if generation <= 0 or int(scope["context_generation"]) != generation:
-            return None
+        if generation <= 0 or int(scope["context_generation"]) != generation or int(admission["lifecycle_generation"]) != generation:
+            raise ValueError("native_generation_mismatch")
         runtime_map = canonical_map_name(scope.get("current_map"))
         if len([key for key, value in bridge_checks.MATERIALIZATION_MAPS.items() if value == runtime_map]) != 1:
-            return None
+            raise ValueError("native_map_unknown")
         return (link.namespace, admission["native_root"], link.pid, *identity, generation, runtime_map)
 
     async def _native_materialization_scope(self, evidence, admitted=None, link=None):
-        from doom_eap.contracts.save_observation import admitted_evidence_matches
+        from doom_eap.contracts.save_observation import admitted_evidence_block
         try:
             link = link or (await self._native_game_link_async())
             admitted = admitted or (await self.ctx.saves.admitted_campaign_save())
             admission = getattr(link, "save_admission", {})
-            if (not getattr(evidence, "native_safe", False)
-                    or not admitted_evidence_matches(evidence, admitted, link.namespace, link.pid, admission)):
-                return None
+            reason = admitted_evidence_block(evidence, admitted, link.namespace, link.pid, admission)
+            if reason:
+                return None, reason
+            if not evidence.native_safe:
+                return None, "gameplay_not_safe"
             scope = (await self._native_call(link, '_run', ["--pid", str(link.pid), "--native", "--json"]))
-            return self._validated_native_scope(scope, link, admission)
-        except (RuntimeError, OSError, ValueError, KeyError, TypeError):
-            return None
+            return self._validated_native_scope(scope, link, admission), None
+        except (RuntimeError, OSError, ValueError, KeyError, TypeError) as error:
+            return None, f"native_scope: {error}"
+
+    async def delivery_scope(self, evidence, link=None):
+        scope, reason = await self._native_materialization_scope(evidence, link=link)
+        if reason:
+            return None, reason
+        marker = self.ctx.runtime_lifecycle.map_identity.cached_marker or {}
+        if marker.get("materialization_suspended"):
+            return None, "map_suspended"
+        if canonical_map_name(marker.get("runtime_map")) != scope[-1]:
+            return None, "marker_map_mismatch"
+        if marker.get("native_scope"):
+            if marker["native_scope"] != scope:
+                return None, "marker_scope_mismatch"
+        else:
+            context = classify_runtime_context(scope[-1])
+            if context and context.campaign != "Base" and not await self.authored_map_runtime_ready(evidence):
+                return None, "authored_map_not_ready"
+        return scope, None
 
     async def _recover_native_materialization(self, evidence):
-        scope = (await self._native_materialization_scope(evidence))
+        scope, _ = await self._native_materialization_scope(evidence)
         marker = self.ctx.runtime_lifecycle.map_identity.cached_marker or {}
         if scope is None:
             if marker.get("native_scope") and self.ctx.runtime_lifecycle.map_epochs.published_materialization_lease is not None:
@@ -1073,7 +1092,8 @@ class ItemRuntime:
 
     async def _authored_effects_ready(self, *, marker, evidence, admitted, link):
         if marker and marker.get("native_scope"):
-            return marker["native_scope"] == (await self._native_materialization_scope(evidence, admitted, link))
+            scope, _ = await self._native_materialization_scope(evidence, admitted, link)
+            return marker["native_scope"] == scope
         context = classify_runtime_context(
             marker.get("runtime_map", "") if isinstance(marker, Mapping) else ""
         )

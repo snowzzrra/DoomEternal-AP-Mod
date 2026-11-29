@@ -1188,9 +1188,9 @@ class CheckRuntime:
         await self.read_active_map_identity(evidence=evidence)
         if not self._level_job_current(job, receipt_token):
             return False
-        ready = await self.ctx.items.runtime_effects_ready(evidence)
+        _, block = await self.ctx.items.delivery_scope(evidence)
         return self._level_job_current(job, receipt_token) and self.ctx.level_ready.observe_resume(
-            job, self.ctx.runtime_lifecycle.map_identity, ready, settled=settled)
+            job, self.ctx.runtime_lifecycle.map_identity, block is None, settled=settled)
 
     async def _prepare_level_inventory(self, job, receipt_token):
         if self.ctx.level_ready.needs_preparation(job, "cleanup_epoch"):
@@ -1245,8 +1245,8 @@ class CheckRuntime:
     async def _start_level_job(self, epoch, evidence, newest_path, work):
         if not self.ctx.level_ready.can_start(epoch):
             return None
-        ready = await self.ctx.items.runtime_effects_ready(evidence)
-        if not self._tracking_work_current(work) or not self.ctx.level_ready.observe_readiness(epoch, ready, getattr(evidence, "state", None)):
+        _, block = await self.ctx.items.delivery_scope(evidence)
+        if not self._tracking_work_current(work) or not self.ctx.level_ready.observe_readiness(epoch, block, getattr(evidence, "state", None)):
             return None
         slot_data = getattr(self.ctx, "_connected_slot_data", {})
         active_context = self.ctx.items._refresh_runtime_context(slot_data)

@@ -89,12 +89,24 @@ class SaveProofDecision:
 
 
 def admitted_evidence_matches(evidence, selection, namespace, pid, admission):
-    return bool(evidence and evidence.state == "gameplay" and selection
-        and evidence.namespace == namespace and evidence.native_root == admission.get("native_root")
-        and evidence.pid == pid and str(evidence.process_created) == str(admission.get("process_created"))
-        and evidence.instance_id == admission.get("instance_id")
-        and evidence.slot_directory == selection.slot_directory
-        and Path(evidence.source_file.replace("\\", "/")).resolve() == selection.path.with_name("game.details").resolve())
+    return admitted_evidence_block(evidence, selection, namespace, pid, admission) is None
+
+
+def admitted_evidence_block(evidence, selection, namespace, pid, admission):
+    if not evidence or evidence.state != "gameplay":
+        return "evidence_not_gameplay"
+    if not selection:
+        return "save_not_admitted"
+    for field, expected in (("namespace", namespace), ("native_root", admission.get("native_root")),
+                            ("pid", pid), ("instance_id", admission.get("instance_id")),
+                            ("slot_directory", selection.slot_directory)):
+        if not expected or getattr(evidence, field) != expected:
+            return f"save_{field}_mismatch"
+    if not admission.get("process_created") or str(evidence.process_created) != str(admission["process_created"]):
+        return "save_process_created_mismatch"
+    if Path(evidence.source_file.replace("\\", "/")).resolve() != selection.path.with_name("game.details").resolve():
+        return "save_source_file_mismatch"
+    return None
 
 
 def unlockable_record_complete(record: Mapping, signal: Mapping) -> bool:
