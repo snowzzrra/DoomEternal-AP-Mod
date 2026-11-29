@@ -1228,6 +1228,11 @@ def namespace_id(seed: str, team: int, slot: int, fingerprint: str) -> str:
     return digest.hexdigest()
 
 
+def ammo_refill_payload(snapshot, connected):
+    known = snapshot.get('authoritative') is True
+    return dict(balance=snapshot.get('available', 0) if known else 0, flags=int(bool(connected)) | (6 if known else 0))
+
+
 class SentinelWeaponPoints:
     """Keep one v2 connection on the bridge's serialized native worker."""
     def __init__(self, probe: Path, pid: int, namespace: str, diagnostic=None, *, command_prefix=(), environment=None):
@@ -1410,10 +1415,7 @@ class SentinelWeaponPoints:
         return self.request(37, 2, dict(selected=selected))
 
     def publish_ammo_refill(self, snapshot, *, connected):
-        known = snapshot.get('authoritative') is True
-        balance = snapshot.get('available', 0) if known else 0
-        flags = int(bool(connected)) | (6 if known else 0)
-        return self.request(37, 4, dict(balance=balance, flags=flags))
+        return self.request(37, 4, ammo_refill_payload(snapshot, connected))
 
     def publish_checked_locations(self, checked_locations, revision):
         bits = [0] * codec.SCHEMA['limits']['automap_words']

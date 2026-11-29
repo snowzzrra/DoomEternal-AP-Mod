@@ -764,8 +764,9 @@ async def owner_room_exists(config, seed, team, slot, generation):
 
 
 class RoomDelivery:
-    def __init__(self, bridge, config, definitions, policies, emit):
+    def __init__(self, bridge, config, definitions, policies, emit, *, publish_balance=None):
         self.bridge, self.config, self.definitions, self.policies, self.emit = bridge, config, definitions, policies, emit
+        self.publish_balance = publish_balance
         self.ledger = None
         self.coordinator = None
         self.transport = None
@@ -878,6 +879,8 @@ class RoomDelivery:
         if self.coordinator is None or not self.coordinator._same_context(candidate):
             await self.ledger.context(self.binding, candidate, ())
             self.coordinator = DeliveryCoordinator(self.ledger, self.binding, candidate, self.transport, mode=DeliveryMode.OWNER)
+            self.can_spend = False
+            self.balance = {**self.balance, "authoritative": False}
             self.coordinator.is_current = self.current
             self.bridge.delivery_coordinator = self.coordinator
             self.ammo = LedgerAmmoRefill(self.coordinator, self.storage, self.bridge.state_key)
@@ -959,7 +962,7 @@ class RoomDelivery:
         scope = self.coordinator._evidence_scope(self.coordinator.context, self.namespace)
         return await observe_delivery(self.transport, scope, context, self.key.seed, evidence.epoch)
 
-    async def local_command(self, key, command, evidence, *, lease=None, receipt_index=None, expected_map=None):
+    async def local_command(self, key, command, evidence, *, lease=None, receipt_index=None, expected_map=None, expected_generation=None):
         """Persist a scoped runtime effect before sending; dispatch stays unverified."""
         tag, payload = console_payload(command)
         async with self.lock:
@@ -968,7 +971,8 @@ class RoomDelivery:
             if lease is not None and lease != self.bridge.runtime_lifecycle.map_epochs.published_materialization_lease:
                 return False
             context = self.coordinator.context
-            if expected_map is not None and context.map_name != expected_map:
+            if (expected_map not in (None, context.map_name)
+                    or expected_generation not in (None, (context.native_instance, context.native_generation))):
                 return False
             plan, sources = self._runtime_plan(key, command, tag, payload, context, receipt_index)
             command_id = plan.command_id
@@ -1266,17 +1270,22 @@ class RoomDelivery:
     async def _balance(self):
         self.can_spend = await self.ammo.owner() in (None, self.ledger.profile_id)
         self.coordinator.can_spend = self.can_spend
+        totals = None
         if self.can_spend:
             boundary = self.bridge.receipt_session.processed_boundary
             received = sum(item.item == 7770024 for item in self.bridge.items_received[:boundary])
             received += self.bridge.receipt_session.resolved_starting_count(7770024)
             scope = AmmoCommandScope(self.bridge.state_key, self.coordinator.context.map_name, self.coordinator.context.save_id, False)
             totals = await self.ammo.synchronize(received, scope)
-            if totals is not None:
-                self.balance = dict(available=min(AMMO_REFILL_CAPACITY, max(0, totals.credited - totals.consumed - totals.discarded - totals.reserved)),
-                                    consumed=totals.consumed, authoritative=True)
+        if totals is not None:
+            self.balance = dict(available=min(AMMO_REFILL_CAPACITY, max(0, totals.credited - totals.consumed - totals.discarded - totals.reserved)),
+                                consumed=totals.consumed, authoritative=True)
+        else:
+            self.balance = {**self.balance, "authoritative": False}
         self.emit("ammo_refill", **self.balance, can_spend=self.can_spend, status="balance",
                   message='Ammo Refill charges available: {count}'.format(count=str(self.balance["available"])))
+        if self.publish_balance:
+            await self.publish_balance()
 
     async def close(self):
         self.closed = True

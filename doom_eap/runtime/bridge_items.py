@@ -43,6 +43,7 @@ from doom_eap.runtime.inventory import (
     AP_RECEIPT_FEEDBACK,
     ClientStateLoadError,
     RuneNativeState,
+    ammo_refill_payload,
     authored_effects_allowed,
     default_session_state,
     effective_ownership,
@@ -111,6 +112,8 @@ def compile_receipt_plan(request: ReceiptIntent, facts: ReceiptFeedbackFacts, st
 class ItemRuntime:
     def __init__(self, context):
         self.ctx = context
+        self._ammo_publish_lock = asyncio.Lock()
+        self._last_ammo_attempt = None
 
     async def _owner_reconcile(self, evidence, *, selected=None):
         from doom_eap.runtime.ledger import LedgerError
@@ -140,7 +143,7 @@ class ItemRuntime:
                 return False
             return await self.ctx.room_delivery.local_command(coalesce_key, command, bridge_saves.read_gameplay_save_evidence(),
                 lease=options.get("materialization_lease"), receipt_index=options.get("receipt_index"),
-                expected_map=expected_map)
+                expected_map=expected_map, expected_generation=options.get("expected_generation"))
         except (LedgerError, TransportError, WeaponPointsBlocked, OSError, TimeoutError) as error:
             bridge_config.logger.error("RUNTIME_EFFECT_BLOCKED key=%s error=%s", coalesce_key, error)
             return False
@@ -148,7 +151,8 @@ class ItemRuntime:
     def _bind_delivery_backend(self):
         self.ctx.session_state["delivery_backend"] = "ledger"
         self.ctx.room_delivery = RoomDelivery(self.ctx, {**bridge_config.config, "client_state_file": str(bridge_config.CLIENT_STATE_FILE)},
-                                          ITEM_ID_TO_COMMAND, ITEM_REPLAY_POLICIES, bridge_config.emit_launcher_event)
+                                          ITEM_ID_TO_COMMAND, ITEM_REPLAY_POLICIES, bridge_config.emit_launcher_event,
+                                          publish_balance=self._publish_owner_ammo_refill)
 
     def _receive_owner_storage(self, cmd, args):
         owner = getattr(self.ctx, "room_delivery", None)
@@ -204,16 +208,36 @@ class ItemRuntime:
             f"{action}:{plan.item_id}:{plan.family}:{plan.primitive_id}",
         )
 
-    async def _publish_owner_ammo_refill(self):
-        owner = self.ctx.room_delivery
-        if owner is None or owner.coordinator is None:
-            return None
+    async def _publish_owner_ammo_refill(self, *, heartbeat=False):
+        async with self._ammo_publish_lock:
+            owner = self.ctx.room_delivery
+            context = owner.coordinator.context if owner and owner.coordinator else None
+            if context is None:
+                return
+            connected = owner.can_spend and self.ctx._room_session_authoritative and owner.current()
+            snapshot = owner.balance
+            payload = ammo_refill_payload(snapshot, connected)
+            attempt = (context.context_id, payload)
+            if attempt == self._last_ammo_attempt and not heartbeat:
+                return
+            result = await self._send_ammo_balance(context, snapshot, connected, payload)
+            self._last_ammo_attempt = attempt
+            return result
+
+    async def _send_ammo_balance(self, context, snapshot, connected, payload):
         try:
             link = await self._native_game_link_async()
-            return await self._native_call(link, "publish_ammo_refill", owner.balance,
-                                           connected=owner.can_spend and self.ctx._room_session_authoritative and owner.current())
-        except (RuntimeError, OSError, ValueError):
-            return None
+            result = await self._native_call(link, "publish_ammo_refill", snapshot, connected=connected)
+            outcome = result.get("outcome")
+            if (outcome in (0, 1) and result.get("kind") == 4 and not result.get("native_exception")
+                    and not result.get("flags", 0) & 4 and result.get("refill_balance") == payload["balance"]
+                    and result.get("refill_flags") == payload["flags"]):
+                return result
+            detail = "native readback unconfirmed"
+        except (RuntimeError, OSError, ValueError) as error:
+            outcome, detail = "unavailable", str(error)
+        bridge_config.log_item_event("ITEM_AMMO_REFILL_PUBLISH_FAILED", generation=context.native_generation,
+                                     native_instance=context.native_instance, **payload, native_outcome=outcome, detail=detail)
 
     def _ammo_refill_balance_payload(self):
         return self.ctx.room_delivery.balance if self.ctx.room_delivery else {"available": 0, "consumed": 0, "authoritative": False}
