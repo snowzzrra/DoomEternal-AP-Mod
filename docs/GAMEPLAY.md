@@ -66,7 +66,7 @@ enemies. **Auto** preserves at least the original count of each request and wave
 **Length** sets the total finite enemies across an arena. **Density** changes how
 many can be alive together; **Intensity** changes the preference for stronger enemies.
 Hell's Vanguard adds up to 20% finite enemies, with at most two superheavies alive
-per arena. Icon's Wrath adds up to 30%, with up to three in large late arenas.
+per arena. Icon of Wrath adds up to 30%, with up to three in large late arenas.
 Limited and unlimited ammunition replacements keep their original quotas.
 An arena never shrinks to a fraction of itself: if the fight it was matched with has
 fewer than half the enemies the arena has in the original game, the arena uses its
@@ -79,7 +79,7 @@ Health, damage, speed and size ranges use percentages: 100% is the usual value.
 Equal minimum and maximum values fix an attribute. An individual enemy's setting
 overrides the global range. Some scripted enemies and bosses keep their native behavior.
 Automatic attributes start at 100%. Slayer's Path ends at up to 110% health,
-105% damage and 105% speed; Hell's Vanguard at 125%, 115% and 110%; Icon's Wrath
+105% damage and 105% speed; Hell's Vanguard at 125%, 115% and 110%; Icon of Wrath
 at 135%, 120% and 110%. The two easier presets keep vanilla attributes.
 Manually entered ranges take precedence.
 

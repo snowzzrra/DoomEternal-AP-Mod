@@ -14,7 +14,7 @@
     "sha256": "d705e0ffcd6445e4c32b150cd3094276df07f62a008e682085364408a5f913ad",
     "size": 18714002
   },
-  "room_resource_input_fingerprint": "481bb30eee49449a81c017f720abbfef846ce06e4ccd175983cb7fa340b365a6",
+  "room_resource_input_fingerprint": "645d9df7b8dcee7d7784e114e80cd532726cf93249d7d2515bf9f2b42f8ca394",
   "schema_version": 1,
   "source_hashes": {
     "content/catalog/actorpopulation/default_iconofsin-282d6be564ae.decl": "77c53e5b6b92d5f242bc219957fab4860f6d7e57ddba35e0d202350859ad1903",
@@ -212,7 +212,7 @@
     "data/map_sources.json": "4a86467de786d38768b26f1fbad8a4f374a17e2beda9778cffd0b887e0d4b6ff",
     "data/mission_complete_map_contracts.json": "f1b4cfbf45f7960cc4f2bfa765a4ffc35ce72641092e87a566df0b8266edb2e9",
     "data/observer_contracts.json": "3e604750ef57c6164eeb30edd785e1efc286062b981c51efddd040bfe74a4b98",
-    "data/options_schema.json": "0dc5b0e9322252d82c62bb50e7baccc001ca48811b63b6920a9740555afb1ce2",
+    "data/options_schema.json": "42d4ebf8f6404dcb4921b3ba0d68e2f901a350516f6c352be3d0a3539f43359f",
     "data/perk_candidates.json": "0d989a009c6907a3930f874312caeaf377b14e6069f50a478961b2e316a7ba71",
     "data/physical_pickups.json": "257d53d3de15581047aafb97f7a6937957fb20d40d30889ff14b62f68f6281b3",
     "data/publisher_contracts.json": "14156d2c9f80760619a06d12223a9118c37c4a07b8d7c1fb173252600c0e81f1",
@@ -222,9 +222,9 @@
     "data/scripted_location_contracts.json": "9c29f77d5267fd9be3718b05acc7078ec8f7f55019cf5f38c6f4b5f01c791ef2",
     "data/snapshots/ice_logic_decl_patch.json": "930096474b7e67c4011575c4e04d47ee8607adb09c8f7dc99113b4df69db5fb8",
     "data/start_inventory_catalog.json": "3feb6d6c4706c34d4309f0fcaf6edcac53d691cebed65ec3338aab64287049bb",
-    "data/strings/en.json": "e829298df1a6b65c3e1a871e2e7ae242b04f87e42160ad37cc964ee30385cb80",
+    "data/strings/en.json": "58519a1ddfc0a8d8d87fc4ec6195c5474c7c9a7547eab461cbe87d6e95be9602",
     "data/strings/languages.json": "554056781083fe115c1d914862a460a0504e2c38063e6ecbc62d99eee709bbca",
-    "data/strings/pt-BR.json": "56d9082659e42c8e999aa6fb50d6e41648d083b665a957a9a57ec2f8f09b1c9c",
+    "data/strings/pt-BR.json": "12dfc6d962f0d99b3b5488a27162cdef06fb1e2557f4e87eef68973956088c59",
     "doom_eap/content/__init__.py": "b8dbf0cbfa7f820a23cbfb4f86902a7bacf21ed8ec714ccafd76391caff5c77a",
     "doom_eap/content/arena_checks.py": "b3150faa20f9eb6870488915d25cfcbb8221235994648ccb06ad69836482f20a",
     "doom_eap/content/automap_visual_registry.py": "2aa7167dab3502763f45dbeb3a4ac0fb242fa43561f422535ac45388695865e1",
@@ -420,7 +420,7 @@
     "tools/content/compile_content_catalog.py": "e82de1231819502faef946c253f4e56f10f6ae8865de1485f539755f12edac6e",
     "tools/content/compile_start_inventory_catalog.py": "4a671f7ea8564432f6ff5f9fd07a5871ca3826587e94a71bfe8cb84b2944bb88",
     "tools/decls/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "tools/decls/campaign_builder.py": "0540f7293f14fca290f124b95c0b402a5febe5ca4edf9d3d8077b4ed6cd9ebdb",
+    "tools/decls/campaign_builder.py": "a04b8a252a44068a277a65495c7d99fa481fd49e22d51b3505c8b7dff69bf078",
     "tools/decls/devinv_builder.py": "c0996facaf6375c5be04067faa6873620c91edc775b1f6364fff17be4baf9d77",
     "tools/decls/mastery_decl_builder.py": "2c7bf43e8d35bbf7a8540f4cb60bf339f998f46970bb1897f4dc6cd8cb0ff88c",
     "tools/decls/mission_challenge_decl_builder.py": "dd8f9bf1662203a9072e245d2d9019d67ce6e62a41d865d2c36961f57a8c89ab",
@@ -457,18 +457,18 @@
   },
   "source_state": {
     "apworld": {
-      "base_commit_sha": "3130783f",
+      "base_commit_sha": "f8899184",
       "source_state": {
         "byte_contract": "exact_file_bytes",
-        "fingerprint": "0672e9beb7866e0e2daff56193eb932844bf6e1d235ce87a925d00935f498c2c",
+        "fingerprint": "dd396c2983462803c4b61b012d8e1d94bdc671b09cc7a28dcbbb863dd4004e6f",
         "kind": "working_tree_snapshot"
       }
     },
     "mod": {
-      "base_commit_sha": "b2ccfeb",
+      "base_commit_sha": "5e769f1",
       "source_state": {
         "byte_contract": "exact_file_bytes",
-        "fingerprint": "b56cff9a340ab46987da04f8a8136788723100cb2352f4881f2a96225137f89f",
+        "fingerprint": "57d3b316712aeae43b07a17443457bc56def9d346a397d49cbbd3b43127004c9",
         "kind": "working_tree_snapshot"
       }
     }

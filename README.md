@@ -84,7 +84,7 @@ kill rewards, DeathLink and inventory recovery. The options table below might he
 | Useful Slayer Gate Rewards | 75 | Choose how many Slayer Gate rewards hold something useful. | 0–100 |
 | **Enemies** | | | |
 | Enemy Randomizer | On | Randomize the enemies you fight and vary their health, damage and size. | Off; On |
-| Enemy Preset | Slayer's Path | Choose a starting setup for enemy randomization. | UAC Patrol; Sentinel Training; Slayer's Path; Hell's Vanguard; Icon's Wrath; Gore Nest; Gladiator's Gauntlet; Cultist Chaos; Oops! All Imps; Piñata Party; Custom |
+| Enemy Preset | Slayer's Path | Choose a starting setup for enemy randomization. | UAC Patrol; Sentinel Training; Slayer's Path; Hell's Vanguard; Icon of Wrath; Gore Nest; Gladiator's Gauntlet; Cultist Chaos; Oops! All Imps; Piñata Party; Custom |
 | Early Intensity | Auto | Choose how tough randomized fights should be near the start when Enemy Count is Auto. | 1–10000; Auto |
 | Late Intensity | Auto | Choose how tough randomized fights should become near the end when Enemy Count is Auto. | 1–10000; Auto |
 | Density | Auto | Choose how many enemies can fight at the same time when Enemy Count is Auto. | 1–10000; Auto |
