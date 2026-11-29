@@ -14,6 +14,7 @@ from pathlib import Path
 import colorama
 from websockets.exceptions import WebSocketException
 
+from doom_eap.content.item_classification import packaged_item_names
 from doom_eap.content.killsanity_plan import milestone_ids
 from doom_eap.contracts.challenge_registry import canonical_map_name
 from doom_eap.contracts.foundation import compile_item_delivery_plan, load_foundation_contracts, load_primitive_registry
@@ -394,6 +395,12 @@ class DoomEternalContext(CommonContext):
     def _launcher_hints_key(self):
         return hints_key(self.team, self.slot)
 
+    def update_game(self, game_package, game):
+        if game == self.game:
+            fallback = {name: item for item, name in packaged_item_names().items()}
+            game_package = {**game_package, "item_name_to_id": fallback | game_package["item_name_to_id"]}
+        super().update_game(game_package, game)
+
     def protocol_names(self):
         return ProtocolNames(self.item_names, self.location_names, dict(self.player_names), self.slot_concerns_self)
 
@@ -659,7 +666,7 @@ class DoomEternalContext(CommonContext):
             team=self.team,
             slot=self.slot,
             player_names=dict(self.player_names),
-            item_names={item: self.item_names.lookup_in_game(item, self.game) for item in bridge_items.ITEM_ID_TO_COMMAND},
+            item_names=dict(self.item_names[self.game]),
             slot_data=self._connected_slot_data,
             missing_locations=sorted(self.missing_locations),
             checked_locations=sorted(self.checked_locations),

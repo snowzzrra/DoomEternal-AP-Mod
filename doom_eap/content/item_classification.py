@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -111,4 +112,14 @@ def load_item_classifications(path: Path) -> dict[int, int]:
     return {
         item_id: entry["classification"]
         for item_id, entry in load_item_classification_identity(path).items()
+    }
+
+
+@cache
+def packaged_item_names() -> dict[int, str]:
+    data = Path(__file__).resolve().parents[2] / "data"
+    items = load_item_classification_identity(data / "item_classifications.json")
+    stages = json.loads((data / "campaign_stages.json").read_bytes())
+    return {item: entry["name"] for item, entry in items.items()} | {
+        stage["access_id"]: stage["name"] + " Access" for stage in stages
     }
