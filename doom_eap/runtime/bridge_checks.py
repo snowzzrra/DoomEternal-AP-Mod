@@ -12,9 +12,11 @@ import time
 import traceback
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from types import MappingProxyType
 from typing import Protocol
+from uuid import UUID
 
 from websockets.exceptions import WebSocketException
 
@@ -23,7 +25,7 @@ from doom_eap.content.automap_visual_registry import (
     index_automap_visual_registry,
     load_automap_visual_registry,
 )
-from doom_eap.content.content_catalog import load_publisher_contracts
+from doom_eap.content.content_catalog import load_content_catalog, load_publisher_contracts
 from doom_eap.content.item_classification import ITEM_CLASSIFICATION_TRAP
 from doom_eap.contracts.foundation import load_foundation_contracts
 from doom_eap.contracts.goal_policy import GoalPolicy
@@ -943,7 +945,7 @@ class CheckRuntime:
                 self.ctx.runtime_lifecycle.map_identity.current_map or "<none>",
                 self.ctx.items.items_processed, len(self.ctx.items_received),
             )
-            await self.ctx.items._publish_owner_ammo_refill()
+            await self.ctx.items._publish_owner_ammo_refill(heartbeat=True)
         if self._tracker_connected():
             await self._poll_maintenance()
 
@@ -1302,8 +1304,20 @@ class CheckRuntime:
             room_identity=self.ctx.get_ap_state_key(), state_key=self.ctx.state_key,
             checked=getattr(self.ctx, "checked_locations", None),
             checked_ready=self.ctx.server_checked_locations_ready,
+            native_stage=self._native_cleanup_stage,
             runtime_ready=(await self.ctx.items.runtime_effects_ready()), rpc_ready=True, send=self.ctx.items._send_runtime_command,
         )
+
+    async def _native_cleanup_stage(self):
+        try:
+            link = await self.ctx.items._native_game_link_async()
+            result = await self.ctx.items._native_call(link, "request", 24)
+            if result["status"] == 0 and result["loaded_id"]:
+                scope = result["scope"]
+                return result["loaded_id"], (str(UUID(bytes=bytes(scope["instance_id"]))), scope["lifecycle_generation"])
+        except (RuntimeError, OSError, ValueError):
+            pass
+        return None, None
 
     def record_local_automap_cleanup_ownership(self, location_id, event_paths):
         try:
@@ -1861,28 +1875,33 @@ class CheckedVisuals:
             return False
         return True
 
-    async def reconcile(self, trigger, *, map_identity, room_identity, state_key, checked, checked_ready, runtime_ready, rpc_ready, send):
+    async def reconcile(self, trigger, *, map_identity, room_identity, state_key, checked, checked_ready, runtime_ready, rpc_ready, native_stage, send):
         """Suppress confirmed AP entities for the current map."""
         matched = self._matching_marker(map_identity, runtime_ready)
         if matched is None:
             return False
         epoch, map_name, map_key = matched
-        entries = [
-            entry for entry in self._visuals.get(map_key or "", {}).values()
-            if checked_reconciliation_entity(entry)
-        ]
-        if not entries:
-            return False
         if not self._publication_ready(room_identity, checked_ready, checked, rpc_ready, epoch, map_name, trigger):
             return False
-        checked = set(checked)
+        entries, send = await self._checked_entries(map_key, map_name, set(checked), native_stage, send)
         changed = False
         now = time.monotonic()
         for entry in sorted(entries, key=lambda item: item["location_id"]):
             changed = await self._reconcile_entry(
-                entry, checked, room_identity, map_name, epoch, now, trigger, state_key, send,
+                entry, room_identity, map_name, epoch, now, trigger, state_key, send,
             ) or changed
         return changed
+
+    async def _checked_entries(self, map_key, map_name, checked, native_stage, send):
+        entries = [entry for location, entry in self._visuals.get(map_key, {}).items()
+                   if location in checked and checked_reconciliation_entity(entry)]
+        if not entries or map_key not in VARIANT_MAP_KEYS:
+            return entries, send
+        stage_id, generation = await native_stage()
+        if stage_id is None:
+            return (), send
+        return ([entry for entry in entries if CLEANUP_STAGE_IDS.get(entry["location_id"]) == stage_id],
+                partial(send, expected_generation=generation, expected_map=map_name))
 
     def record_local_ownership(self, location_id, *, map_identity, room_identity, event_mtime):
         """Bind local pickup cleanup ownership to current materialization epoch."""
@@ -1926,10 +1945,8 @@ class CheckedVisuals:
             reason if status != "COMMAND_QUEUED_UNVERIFIED" else "<none>",
         )
 
-    async def _reconcile_entry(self, entry, checked, room_identity, map_name, epoch, now, trigger, state_key, send):
+    async def _reconcile_entry(self, entry, room_identity, map_name, epoch, now, trigger, state_key, send):
         location_id = entry["location_id"]
-        if location_id not in checked:
-            return False
         entity_name = checked_reconciliation_entity(entry)
         delivery_key = (room_identity, map_name, str(location_id))
         runtime_key = (epoch, *delivery_key)
@@ -2160,6 +2177,11 @@ if os.path.exists(MANIFESTS_DIR):
 
 AUTOMAP_VISUAL_REGISTRY = load_automap_visual_registry()
 AUTOMAP_VISUALS_BY_MAP = index_automap_visual_registry(AUTOMAP_VISUAL_REGISTRY)
+VARIANT_MAP_KEYS = {stage["map_key"] for stage in STAGES.values() if stage["kind"] == "master"}
+CLEANUP_STAGE_IDS = {
+    location.location_id: STAGES[location.policy.get("stage_id", location.map_key)]["access_id"]
+    for location in load_content_catalog().physical_locations if location.map_key in VARIANT_MAP_KEYS
+}
 GOAL_POLICY = GoalPolicy(bridge_config.DOOM_LOCATION_NAMES, bridge_config.DLC_MISSION_PREFIXES, GOAL_CAPABILITIES,
                         bridge_config.GOAL_ENDPOINT_LOCATION_IDS, bridge_config.GOAL_REQUIREMENT_SUFFIXES,
                         (stage for stage in STAGES.values() if stage["kind"] == "master"))
