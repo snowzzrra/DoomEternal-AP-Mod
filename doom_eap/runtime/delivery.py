@@ -186,10 +186,11 @@ class DeliveryCoordinator:
             await self.require_owner()
             command = await self._command(command_id)
             original = await self.ledger.saved_context(self.binding.room, command.plan.context_id)
-            if command.attempt_count or self._same_context(original):
+            if command.attempt_count or (self._same_context(original) and not _legacy_points(command)):
                 raise Conflict("Only unsent work from an old context can expire")
+            reason = "payload_revision" if _legacy_points(command) else "context_changed"
             await self.ledger.apply(self.binding, (CommandChange(command_id, command.revision, CommandState.STALE,
-                                    "context_changed", b"", None),), (), ())
+                                    reason, b"", None),), (), ())
             await self._replace_unexecuted(await self._command(command_id))
 
     async def plan_battery(self, command: CommandPlan, amount: int, namespace: bytes, *, sources=()) -> Commit:
@@ -235,12 +236,14 @@ class DeliveryCoordinator:
         return attempts[0] if attempts else None
 
     async def _eligible(self, command: CommandRow) -> bool:
-        if command.resolution is not None or command.state in TERMINAL:
+        if command.resolution is not None or command.state in TERMINAL or _legacy_points(command):
             return False
         if command.next_eligible_at is not None and command.next_eligible_at > time.time_ns() // 1000:
             return False
         original = await self.ledger.saved_context(self.binding.room, command.plan.context_id)
         if not self._same_context(original):
+            return False
+        if command.plan.kind == "weapon_points" and not await self.ledger.owns_points_grant(self.binding, command.plan):
             return False
         if not await self._ammo_authorized(command):
             return False
@@ -381,6 +384,8 @@ class DeliveryCoordinator:
     async def _replace_unexecuted(self, command):
         if command.resolution is not None or command.state is not CommandState.STALE:
             return
+        if command.plan.kind == "weapon_points" and not await self.ledger.owns_points_grant(self.binding, command.plan):
+            return
         stored = await self._attempt(command)
         if stored is not None and not await self._retry_ready(command, stored):
             return
@@ -396,6 +401,8 @@ class DeliveryCoordinator:
             await self._record(command, stored, CommandState.EFFECT_UNKNOWN, None)
             return False
         if not stored.result:
+            if _legacy_points(command):
+                await self._record(command, stored, CommandState.EFFECT_UNKNOWN, None, missing_reason="weapon_points_attempt_unconfirmed")
             return False
         result, _ = codec._decode_type("command_response", stored.result, 0)
         response = CommandResponse(result, None, stored.result)
@@ -467,12 +474,12 @@ class DeliveryCoordinator:
             raise Conflict("Evidence does not describe the prepared delivery")
 
     async def _record(self, command: CommandRow, stored: AttemptRow, state: CommandState,
-                      response: CommandResponse | None, *, proof: bytes = b"") -> None:
+                      response: CommandResponse | None, *, proof: bytes = b"", missing_reason="core_identity_changed") -> None:
         evidence = response.body if response is not None else b""
         state, reason, next_eligible_at = self._retry_schedule(command, state, response)
         terminal = state in TERMINAL
         if response is None:
-            reason = "core_identity_changed" if stored.attempt.reference else "legacy_reference_missing"
+            reason = missing_reason if stored.attempt.reference else "legacy_reference_missing"
         completion = AttemptChange(command.plan.command_id, stored.attempt.number, stored.revision,
                                    stored.acceptance if terminal else evidence,
                                    evidence if terminal else b"", time.time_ns() // 1000 if terminal else None)
@@ -532,21 +539,18 @@ class DeliveryCoordinator:
         replacement_id = str(uuid4())
         replacement = replace(command.plan, command_id=replacement_id, supersedes_id=command.plan.command_id,
                               realization_key=replacement_id, context_id=self.context.context_id)
-        if command.plan.kind not in ("currencies", "weapon_points"):
+        if command.plan.kind == "weapon_points":
+            return replace(replacement, predecessor_id=None, payload_revision=2,
+                           payload=codec.encode_variant(COMMAND_IDS["weapon_points"], 2, 1, {"amount": 3}))
+        if command.plan.kind != "currencies":
             return replacement
         from doom_eap.runtime.inventory import namespace_id
         namespace = (bytes(codec.decode("command_reference", stored.attempt.reference)["namespace_id"]) if stored and stored.attempt.reference else
                      namespace_id(self.binding.room.seed, self.binding.room.team, self.binding.room.slot,
                                   self.binding.room.generation_fp).encode("ascii"))
         kind = COMMAND_IDS[command.plan.kind]
-        tag, grant = codec.decode_variant(kind, command.plan.payload_revision, command.plan.payload)
-        if command.plan.kind == "currencies":
-            return await self._battery_plan(replacement, grant["amount"], namespace)
-        observed = await self.transport.observe(kind, namespace, UUID(self.context.save_binding_id).bytes)
-        if observed is None or observed["native_exception"] or not observed["flags"] & 16 or observed["outcome"] not in (1, 2):
-            raise Conflict("Weapon point baseline is unavailable in this context")
-        return replace(replacement, payload=codec.encode_variant(kind, replacement.payload_revision, tag,
-                       {**grant, "expected_gained": observed["gained_after"]}))
+        _, grant = codec.decode_variant(kind, command.plan.payload_revision, command.plan.payload)
+        return await self._battery_plan(replacement, grant["amount"], namespace)
 
     async def _cancel(self, stored: AttemptRow | None) -> CommandResponse | None:
         if stored is None or not stored.attempt.reference:
@@ -669,9 +673,10 @@ class DeliveryPlans:
                 f"{self.context.save_id}:{self.context.load_id}:{self.context.map_name}"
             )
         identity = str(uuid5(NAMESPACE_URL, f"{self.room}:{receipt}:{local}:{effect}:{realization}"))
-        command_type = next(i for i, command in codec.COMMANDS.items() if command["name"] == kind)
+        command_type = COMMAND_IDS[kind]
+        revision = min(codec.COMMANDS[command_type]["payload_revisions"])
         self.commands.append(CommandPlan(identity, receipt, None, effect, realization, ordinal, None, None,
-                                          kind, 1, codec.encode_variant(command_type, 1, tag, payload),
+                                          kind, revision, codec.encode_variant(command_type, revision, tag, payload),
                                           self.context.context_id, ReplayPolicy.ADDITIVE if acquisition else ReplayPolicy.IDEMPOTENT,
                                           True, 1, local))
 
@@ -710,6 +715,9 @@ class DeliveryPlans:
                 for command in compiled.commands:
                     self.console(effect.item_id, effect.stage, command.index, command.command)
         for acquisition in plan.acquisitions:
+            if acquisition.item_id == 7770903:
+                self.add(acquisition.item_id, 0, 0, "weapon_points", 1, {"amount": 3},
+                         source_key=acquisition.source_key, acquisition=True)
             for command in acquisition.commands:
                 self.console(acquisition.item_id, command.index, command.index, command.command,
                              source_key=acquisition.source_key, acquisition=True)
@@ -832,7 +840,7 @@ class RoomDelivery:
             logger.info("[Delivery] READY_BLOCKED gate=%s", gate)
         return False
 
-    async def _ready_gate(self, evidence):
+    async def _ready_gate(self):
         bridge = self.bridge
         if self.closed:
             return "closed"
@@ -840,29 +848,35 @@ class RoomDelivery:
             return "delivery_actions"
         if not await bridge.saves.checkpoint_recovery_ready():
             return "checkpoint_recovery"
-        if not await bridge.items.runtime_effects_ready(evidence):
-            return "runtime_effects"
         return None
 
     async def ready(self, evidence):
-        gate = await self._ready_gate(evidence)
+        gate = await self._ready_gate()
         if gate:
             return self._blocked(gate)
         bridge = self.bridge
-        link = await bridge.items._native_game_link_async()
-        scope = await bridge.items._native_materialization_scope(evidence, link=link)
-        if scope is None:
-            return self._blocked("native_scope")
+        try:
+            link = await bridge.items._native_game_link_async()
+        except (RuntimeError, OSError, ValueError) as error:
+            return self._blocked(f"native_link: {error}")
+        scope, reason = await bridge.items.delivery_scope(evidence, link)
+        if reason:
+            return self._blocked(reason)
+        expected_binding = link.save_admission["save_binding"]
         identity = dict(pid=link.pid, process_created=int(scope[3]), instance_id=list(UUID(scope[4]).bytes), generation=scope[6])
         if self.transport is None or self.transport.scope != identity:
             await self._transport(link, identity)
         else:
             await self.transport.connect()
         admission = await self.transport.observe(12, b"0" * 64, bytes(16))
+        if self.transport.scope != identity:
+            return self._blocked("transport_generation_changed")
         if admission is None:
             return self._blocked("admission_missing")
         if not any(admission["save_binding"]):
             return self._blocked("save_binding_zero")
+        if bytes(admission["save_binding"]).hex() != expected_binding:
+            return self._blocked("save_binding_changed")
         self._blocked_gate = None
         await self._open()
         await self._context(link, scope, identity, admission)
@@ -1075,12 +1089,10 @@ class RoomDelivery:
         comparison = _epoch_ownership(ownership, epoch, self.policies)
         if epoch is not None:
             obligations = await self._epoch_obligations(planning_rows, receipts, sources)
-        total_points = sum(a.item_id == 7770903 for a in comparison.acquisitions) * 3
         plan = self.coordinator.compare(comparison, definitions=self.definitions, policies=self.policies,
             observation=snapshot.readback.observation, context=context, scope=scope, obligations=obligations,
             special_mode=self.bridge._connected_slot_data["runtime"].get("special_weapon"),
-            selected_item_ids=selected, weapon_points=(total_points, snapshot.weapon_points_gained)
-            if selected is None or 7770903 in selected else None)
+            selected_item_ids=selected)
         compiler = DeliveryPlans(self.key, self.coordinator.context, ownership, self.definitions, epoch.epoch_id if epoch else "initial",
                                  snapshot.readback.observation)
         hook_proof = _hook_authorization_key(compiler.context).encode()
@@ -1092,7 +1104,6 @@ class RoomDelivery:
         commands = _link_restoration(commands, replacements)
         self.planned_ids = tuple(c.command_id for c in commands)
         await self._store_plan(commands, local_sources)
-        await self._points(compiler, plan, snapshot, comparison)
         await self._satisfied(receipts, snapshot.readback.observation, hook_authorized)
         return plan
 
@@ -1151,27 +1162,6 @@ class RoomDelivery:
             after = page[-1].source_id
         return sources
 
-    async def _points(self, compiler, plan, snapshot, ownership):
-        if not plan.weapon_point_grants and plan.weapon_points_error is None:
-            return
-        acquisitions = [a for a in ownership.acquisitions if a.item_id == 7770903]
-        if acquisitions and plan.weapon_points_error is not None:
-            from doom_eap.runtime.bridge_config import log_item_event
-            log_item_event("ITEM_WEAPON_POINTS_DEFERRED", state_key=self.bridge.state_key,
-                           last_source=acquisitions[-1].source_key, expected_total=len(acquisitions) * 3,
-                           earned_points=snapshot.weapon_points_gained, error=str(plan.weapon_points_error))
-            return
-        previous = None
-        for baseline in plan.weapon_point_grants:
-            compiler.commands = []
-            compiler.add(7770903, baseline // 3, 0, "weapon_points", 1, {"amount": 3, "expected_gained": baseline},
-                         source_key=acquisitions[baseline // 3].source_key)
-            command, = compiler.commands
-            command = replace(command, predecessor_id=previous, replay=ReplayPolicy.ADDITIVE)
-            if await self.ledger.command(self.key, command.command_id) is None:
-                await self.coordinator.plan((command,), sources=tuple(compiler.sources.values()))
-            previous = command.command_id
-
     async def _satisfied(self, receipts, observation, hook_authorized):
         def satisfied(item_id):
             if item_id == MEAT_HOOK:
@@ -1197,20 +1187,34 @@ class RoomDelivery:
                     await self.coordinator.satisfy(indices[start:start + 256], b"native_mission_access")
 
     async def _recover(self, snapshot):
-        for row in await self._rows((*ACTIVE, CommandState.STALE, CommandState.CONFIRMED, CommandState.REJECTED)):
+        for row in await self._rows():
             if row.state in (CommandState.CONFIRMED, CommandState.REJECTED) or row.resolution is not None:
                 await self._ack(row)
-                continue
-            if row.state is CommandState.STALE:
+            elif row.state is CommandState.STALE:
                 await self.coordinator.recover(row.plan.command_id)
                 await self._ack(row)
-                continue
-            if row.attempt_count:
-                await self._recover_attempt(row, snapshot)
-            elif row.plan.context_id != self.coordinator.context.context_id:
-                original = await self.ledger.saved_context(self.key, row.plan.context_id)
-                if not self.coordinator._same_context(original):
-                    await self.coordinator.expire_unsent(row.plan.command_id)
+            elif _legacy_points(row):
+                await self._recover_legacy_points(row)
+            elif row.state in ACTIVE:
+                await self._recover_active(row, snapshot)
+
+    async def _recover_active(self, row, snapshot):
+        if row.attempt_count:
+            await self._recover_attempt(row, snapshot)
+        elif row.plan.context_id != self.coordinator.context.context_id:
+            original = await self.ledger.saved_context(self.key, row.plan.context_id)
+            if not self.coordinator._same_context(original):
+                await self.coordinator.expire_unsent(row.plan.command_id)
+
+    async def _recover_legacy_points(self, row):
+        if row.state is CommandState.EFFECT_UNKNOWN:
+            return
+        if not row.attempt_count:
+            await self.coordinator.expire_unsent(row.plan.command_id)
+        else:
+            stored = await self.coordinator._attempt(row)
+            await self.coordinator._record(row, stored, CommandState.EFFECT_UNKNOWN, None,
+                                           proof=row.result, missing_reason="weapon_points_attempt_unconfirmed")
 
     async def _recover_attempt(self, row, snapshot):
         if row.state in (CommandState.PLANNED, CommandState.QUEUED):
@@ -1429,9 +1433,11 @@ def _weapon_points_confirmed(command, response):
     if result is None or result.get("native_exception") or not result.get("flags", 0) & 16:
         return False
     _, grant = codec.decode_variant(COMMAND_IDS["weapon_points"], command.plan.payload_revision, command.plan.payload)
-    return (result["gained_before"] == grant["expected_gained"]
-            and result["gained_after"] == grant["expected_gained"] + grant["amount"]
-            and result["balance_after"] - result["balance_before"] == grant["amount"])
+    return result["balance_after"] - result["balance_before"] == grant["amount"]
+
+
+def _legacy_points(row):
+    return row.plan.kind == "weapon_points" and row.plan.payload_revision == 1
 
 
 def _native_currency_evidence(kind, reference, result, grant):
@@ -1504,7 +1510,7 @@ def _obligation_in_epoch(row, original, current):
         return True
     if row.plan.ammo_operation_id is not None:
         return False
-    return row.plan.replay is ReplayPolicy.ADDITIVE and effect_identity(row.plan)[0] != 7770903
+    return row.plan.replay is ReplayPolicy.ADDITIVE
 
 
 def _execution_batch(rows):

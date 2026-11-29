@@ -13,6 +13,7 @@ from doom_eap.runtime.ledger import CommandState, NetworkReceipt
 from doom_eap.runtime.native_transport import NativeTransport
 from tests.delivery_scenario_support import FIXTURES, Scenario, environment, runtime_bridge
 from tests.generation_support import ROOT
+from tests.pillars.test_items import admit_delivery_game
 from tools.maps.ap_map_generator import find_entity_block_bounds
 
 
@@ -76,6 +77,7 @@ def test_fortress_spent_batteries_stay_spent_after_restart(tmp_path, monkeypatch
         (sys.executable, str(FIXTURES / "fake_delivery_core.py"), "--wire", str(peer.root)), scope, env=env, timeout=30))
 
     async def play():
+        await admit_delivery_game(value)
         for restart in range(2):
             owner = RoomDelivery(value, {"client_state_file": str(tmp_path / "state.json")}, definitions, policies,
                                  lambda *args, **kwargs: None)

@@ -2,7 +2,10 @@ import asyncio
 import gc
 import json
 import sys
+from functools import partial
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+from uuid import UUID
 
 from websockets.legacy.client import connect
 
@@ -11,6 +14,17 @@ from doom_eap.runtime.delivery import RoomDelivery
 from doom_eap.runtime.ledger import CommandState, NetworkReceipt
 from doom_eap.runtime.native_transport import NativeTransport
 from tests.delivery_scenario_support import FIXTURES, Scenario, environment, runtime_bridge
+
+
+async def admit_delivery_game(value):
+    from doom_eap.runtime.bridge_items import ItemRuntime
+
+    link = await value.items._native_game_link_async()
+    link.save_admission = {"save_binding": UUID(int=1).hex}
+    scope = await value.items._native_materialization_scope()
+    value.items._native_materialization_scope = AsyncMock(return_value=(scope, None))
+    value.runtime_lifecycle.map_identity = SimpleNamespace(cached_marker={"runtime_map": scope[-1], "native_scope": scope})
+    value.items.delivery_scope = partial(ItemRuntime.delivery_scope, value.items)
 
 
 async def read_packets(socket, received, value):
@@ -29,12 +43,13 @@ async def assert_initial_delivery(owner, peer):
         2: CommandState.CONFIRMED, 3: CommandState.CONFIRMED,
     }
     effects = [json.loads(line) for line in (peer.root / "wire-effects.jsonl").read_text().splitlines()]
-    assert [(row["command"], row["tag"], row["payload"]) for row in effects] == [
-        (18, 1, {"amount": 3, "expected_gained": 0}),
-        (46, 1, {"entity": "ap_rpc_v3_7770900"}),
-        (46, 1, {"entity": "ap_rpc_v3_7770043"}),
-        (46, 1, {"entity": "ap_rpc_v3_7770025"}),
-    ]
+    assert sorted(json.dumps([row["command"], row["tag"], row["payload"]]) for row in effects) == sorted(
+        json.dumps(effect) for effect in (
+            [18, 1, {"amount": 3}],
+            [46, 1, {"entity": "ap_rpc_v3_7770900"}],
+            [46, 1, {"entity": "ap_rpc_v3_7770043"}],
+            [46, 1, {"entity": "ap_rpc_v3_7770025"}],
+        ))
 
 
 async def resume_delivery(owner):
@@ -42,11 +57,6 @@ async def resume_delivery(owner):
 
 
 async def receive_offline_item(peer, value, owner, received):
-    async def game_offline(*args):
-        return False
-
-    online = value.items.runtime_effects_ready
-    value.items.runtime_effects_ready = game_offline
     offline = [7770903, 7770005, 1, 0]
     peer.ap.send({"action": "send", "packets": [{"cmd": "ReceivedItems", "index": 4, "items": [offline]}]})
     peer.ap.expect("sent")
@@ -54,15 +64,21 @@ async def receive_offline_item(peer, value, owner, received):
     assert packet["index"] == len(value.items_received)
     value.items_received.extend(NetworkReceipt(*item) for item in packet["items"])
     value.receipt_session.observe_packet(4, 1, 5, 2)
-    await owner.reconcile(SimpleNamespace(epoch=1))
+    with patch.object(value.items, "_native_game_link_async", side_effect=ConnectionError("game offline")):
+        await owner.reconcile(SimpleNamespace(epoch=1))
     assert (await owner.ledger.room(owner.key)).receipt_boundary == 5
     assert len((peer.root / "wire-effects.jsonl").read_text().splitlines()) == 4
+    await deliver_offline_item_once(peer, owner)
 
-    value.items.runtime_effects_ready = online
+
+async def deliver_offline_item_once(peer, owner):
     await resume_delivery(owner)
     await owner.reconcile(SimpleNamespace(epoch=1))
     after = [json.loads(line) for line in (peer.root / "wire-effects.jsonl").read_text().splitlines()]
     assert (len(after), len({row["id"] for row in after})) == (5, 5)
+    assert (after[-1]["command"], after[-1]["tag"], after[-1]["payload"]) == (18, 1, {"amount": 3})
+    offline_grant, = [row for row in await owner._rows() if row.plan.receipt_index == 4]
+    assert (offline_grant.plan.payload_revision, offline_grant.state) == (2, CommandState.CONFIRMED)
     assert json.loads((peer.root / "wire-core.json").read_text())["points"] == 6
 
 
@@ -76,6 +92,7 @@ def test_items_reconnect_and_offline_delivery_once(tmp_path, monkeypatch):
         (sys.executable, str(FIXTURES / "fake_delivery_core.py"), "--wire", str(peer.root)), scope, env=env, timeout=30))
 
     async def play():
+        await admit_delivery_game(value)
         owner = RoomDelivery(value, {"client_state_file": str(tmp_path / "state.json")}, definitions, policies,
                              lambda *args, **kwargs: None)
         value.room_delivery = owner

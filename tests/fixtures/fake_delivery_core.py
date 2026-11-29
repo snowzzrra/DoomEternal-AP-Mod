@@ -160,8 +160,7 @@ class Core:
             self.state["weapons"] |= fields["weapons"]
             value["weapons_after"] = self.state["weapons"]
         elif command == 18:
-            value.update(amount=fields["amount"], expected_gained=fields["expected_gained"],
-                         balance_before=self.state["points"], gained_before=self.state["points"])
+            value.update(amount=fields["amount"], balance_before=self.state["points"], gained_before=self.state["points"])
             self.state["points"] += fields["amount"]
             value.update(balance_after=self.state["points"], gained_after=self.state["points"])
         elif command == 46 and fields.get("entity") == "ap_rpc_v3_7770900":

@@ -898,14 +898,36 @@ class Ledger:
         self._same(original, {name: getattr(replacement, name) for name in
                              ("receipt_index", "ammo_operation_id", "local_source_id", "effect_key", "required")},
                    "replacement source and obligation")
-        self._command_plan(room, replacement)
+        self._command_plan(room, replacement, original["command_id"])
 
-    def _command_plan(self, room, plan):
+    async def owns_points_grant(self, binding, plan):
+        return await self._submit(self._points_source_available, (binding.room, plan, plan.command_id), False)
+
+    def _points_source_available(self, room, plan, owner_id):
+        from doom_eap.runtime import ledger_schema
+
+        epoch = self._read_save_epoch(room)
+        if epoch and (plan.receipt_index is None or plan.receipt_index < epoch.receipt_boundary):
+            return False
+        source = f"receipt:{plan.receipt_index}" if plan.receipt_index is not None else f"local:{plan.local_source_id}"
+        # a paid grant wins, then its current replacement, then any uncertain attempt
+        row = self._connection.execute(f"""
+            SELECT command_id FROM commands WHERE {ledger_schema._ROOM_WHERE} AND source_key=?
+            AND kind='weapon_points' AND resolution IS NOT 'replaced'
+            ORDER BY (state='confirmed' OR resolution IS 'accepted_by_player') DESC, payload_revision DESC,
+                     (state IN ('effect_unknown','rejected') OR (attempt_count>0 AND state<>'stale')) DESC,
+                     attempt_count DESC, command_id LIMIT 1
+            """, (*ledger_schema._room_values(room), source)).fetchone()
+        return (row["command_id"] if row else None) == owner_id
+
+    def _command_plan(self, room, plan, original_id=None):
         values = self._room_dict(room) | vars(plan) | {"payload_hash": sha256(plan.payload).hexdigest()}
         row = self._connection.execute("SELECT * FROM commands WHERE command_id=?", (plan.command_id,)).fetchone()
         if row is not None:
             self._same(row, values, "command")
             return
+        if plan.kind == "weapon_points" and not self._points_source_available(room, plan, original_id):
+            raise Conflict("Weapon point grant already belongs to another command or save epoch")
         self._insert("commands", values, state=CommandState.PLANNED, result=b"")
         self._event(
             room,

@@ -78,7 +78,12 @@ class NativeTransport:
         self._connected = False
         self.capabilities: frozenset[tuple[int, int]] = frozenset()
 
-    def supports(self, command_type: int, revision: int = 1) -> bool:
+    def supports(self, command_type: int, revision: int | None = None) -> bool:
+        if revision is None:
+            command = codec.COMMANDS.get(command_type)
+            if command is None:
+                return False
+            revision = min(command["payload_revisions"])
         return (command_type, revision) in self.capabilities
 
     async def connect(self) -> dict[str, Any]:
@@ -103,9 +108,10 @@ class NativeTransport:
     async def observe(self, command_type: int, namespace: bytes, save_binding: bytes, **payload):
         if not self.supports(command_type):
             return None
+        revision = min(codec.COMMANDS[command_type]["payload_revisions"])
         envelope = dict(scope=self.scope, namespace_id=namespace, save_binding=save_binding,
-                        command_type=command_type, payload_revision=1)
-        return await self.read(envelope, codec.encode_variant(command_type, 1, 0, payload))
+                        command_type=command_type, payload_revision=revision)
+        return await self.read(envelope, codec.encode_variant(command_type, revision, 0, payload))
 
     async def prepare(self, submission: Mapping[str, Any], payload: bytes) -> PreparedCommand:
         """Return ledger bytes before any effect submission; preserve the caller's command ID."""

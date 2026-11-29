@@ -968,9 +968,7 @@ class InventoryPlan:
     materialization: MaterializationPlan | None = None
     reconciliation: ReconciliationPlan | None = None
     runes: RuneReconciliationPlan | None = None
-    weapon_point_grants: tuple[int, ...] = ()
     unresolved_item_ids: tuple[int, ...] = ()
-    weapon_points_error: WeaponPointsBlocked | None = None
     dependencies: tuple[InventoryDependency, ...] = ()
     native_effects: tuple[NativeInventoryEffect, ...] = ()
     acquisitions: tuple[AcquisitionEffect, ...] = ()
@@ -1014,7 +1012,7 @@ def compare_inventory(
     selected_item_ids: frozenset[int] | None = None, replay_identity: tuple[str, int] | None = None,
     include_manual_replay: bool = False, runes: RuneNativeState | None = None,
     rune_mapping: Mapping[int, str] | None = None, expected_rune_item_ids: Iterable[int] | None = None,
-    weapon_points: tuple[int, int | None] | None = None, obligations: tuple[InventoryObligation, ...] = (),
+    obligations: tuple[InventoryObligation, ...] = (),
     restore_persistent_only: bool = False,
 ) -> InventoryPlan:
     materialization, reconciliation, unresolved = _compare_persistent(
@@ -1024,21 +1022,17 @@ def compare_inventory(
     rune_plan = _compare_runes(ownership, selected_item_ids, runes, rune_mapping, expected_rune_item_ids, obligations)
     persistent_obligations = _persistent_obligations(obligations, restore_persistent_only)
     materialization, reconciliation = _merge_plans(materialization, reconciliation, rune_plan, persistent_obligations)
-    points = None if restore_persistent_only else weapon_points
-    grants, points_error = _compare_weapon_points(points, obligations)
     native_effects = _pending_native_effects(ownership, observation, selected_item_ids, obligations)
     dependencies = _dependencies(reconciliation, native_effects)
     unresolved = _all_unresolved(ownership, observation, selected_item_ids, rune_plan, unresolved)
     acquisitions = _compare_acquisitions(ownership, context, selected_item_ids, restore_persistent_only,
                                          definitions, policies, obligations)
-    return InventoryPlan(materialization, reconciliation, rune_plan, grants, unresolved,
-                          points_error, dependencies, native_effects, acquisitions)
+    return InventoryPlan(materialization, reconciliation, rune_plan, unresolved, dependencies, native_effects, acquisitions)
 
 
 @dataclass(frozen=True)
 class DeliverySnapshot:
     readback: InventoryReadback
-    weapon_points_gained: int | None
 
 
 async def observe_delivery(transport, scope, context, room_seed_name, epoch):
@@ -1048,11 +1042,10 @@ async def observe_delivery(transport, scope, context, room_seed_name, epoch):
     inventory = await transport.observe(25, namespace, binding)
     special = await observe_optional(transport, 37, namespace, binding)
     runes = await observe_optional(transport, 33, namespace, binding)
-    points = await observe_optional(transport, 18, namespace, binding)
     progression = await observe_optional(transport, 54, namespace, binding)
     after = await transport.hello()
     admission = await transport.observe(12, b"0" * 64, bytes(16))
-    if (before["scope"] != after["scope"] or before["scope"] != transport.scope
+    if (before["scope"]["generation"] != scope.generation or not (before["scope"] == after["scope"] == transport.scope)
             or admission is None or bytes(admission["save_binding"]) != binding or inventory is None):
         return None
     progress = None if progression is None else progression_observation(progression)
@@ -1062,8 +1055,7 @@ async def observe_delivery(transport, scope, context, room_seed_name, epoch):
     observation = InventoryObservation(room_seed_name, epoch, context.identity, context.campaign, items,
                                        process_id=scope.pid, provider_namespace=scope.namespace,
                                        stage_masks=SentinelInventoryObservation._stage_masks(inventory), progression=progress)
-    gained = _gained_points(points)
-    return DeliverySnapshot(InventoryReadback(scope, scope, observation), gained)
+    return DeliverySnapshot(InventoryReadback(scope, scope, observation))
 
 
 async def observe_optional(transport, command, namespace, binding, **payload):
@@ -2124,6 +2116,7 @@ def _compare_acquisitions(ownership, context, selection, restore_persistent_only
 def _acquisitions(acquisitions, definitions, policies, obligations):
     blocked = {(effect.source_key, effect.stage) for effect in obligations
                if effect.resolution != Resolution.REPLACED and effect.state != CommandState.STALE}
+    blocked.update((effect.source_key, 0) for effect in obligations if effect.item_id == 7770903)
     effects = []
     for acquisition in acquisitions:
         item_id = acquisition.item_id
@@ -2139,17 +2132,19 @@ def _acquisitions(acquisitions, definitions, policies, obligations):
 
 
 def _acquisition_effect(acquisition, family, definitions, blocked):
-    if family == "transient_effect":
+    if family == "native_weapon_upgrade_points" and not acquisition.source_key.startswith("ap:"):
+        return None
+    if family in {"transient_effect", "native_weapon_upgrade_points"}:
         if (acquisition.source_key, 0) in blocked:
             return None
-        return AcquisitionEffect(acquisition.source_key, acquisition.item_id, (), transient=True)
+        return AcquisitionEffect(acquisition.source_key, acquisition.item_id, (), transient=family == "transient_effect")
     plan = compile_item_delivery_plan(acquisition.item_id, definitions)
     commands = tuple(command for command in plan.commands if (acquisition.source_key, command.index) not in blocked)
     return AcquisitionEffect(acquisition.source_key, acquisition.item_id, commands) if commands else None
 
 
 def _acquisition_allowed(family, live):
-    if family in {"native_weapon_upgrade_points", "no_op"}:
+    if family == "no_op":
         return False
     return live or family not in {"transient_effect", "trap_spawn"}
 
@@ -2247,29 +2242,6 @@ def _pending_runes(plan, obligations):
     entries = tuple(replace(entry, disposition="deferred", reason="existing_obligation")
                     if (entry.item_id, 0) in blocked else entry for entry in plan.entries)
     return replace(plan, entries=entries, status=_rune_status(entries))
-
-
-def _weapon_point_grants(total, gained):
-    if gained is None:
-        raise WeaponPointsBlocked("Native earned WUP observation is unknown")
-    if gained < 0 or gained > total or gained % 3:
-        raise WeaponPointsBlocked("Native earned WUP disagrees with receipt ownership")
-    return tuple(range(gained, total, 3))
-
-
-def _compare_weapon_points(points, obligations):
-    if points is None:
-        return (), None
-    try:
-        grants = _weapon_point_grants(*points)
-    except WeaponPointsBlocked as error:
-        return (), error
-    claimed = {effect.stage for effect in obligations
-               if effect.item_id == 7770903 and effect.resolution != Resolution.REPLACED}
-    for index, gained in enumerate(grants):
-        if gained // 3 in claimed:
-            return grants[:index], None
-    return grants, None
 
 
 def _special_ids(mode):
@@ -2533,12 +2505,6 @@ def _rune_status(entries):
     if any(entry.disposition == "repair_candidate" for entry in entries):
         return "repair_needed"
     return "deferred" if any(entry.disposition == "deferred" for entry in entries) else "noop"
-
-
-def _gained_points(points):
-    if points is None or points["native_exception"] or points["outcome"] not in (1, 2) or not points["flags"] & 16:
-        return None
-    return points["gained_after"]
 
 
 def _delivery_items(inventory, special, runes, progress, context):
