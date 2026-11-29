@@ -1241,7 +1241,7 @@ def _injector_mapping_changes(game_root: Path) -> dict[Path, bytes]:
         content = settings.read_text(encoding="utf-8-sig") if settings.is_file() else ""
         lines = [line for line in content.splitlines() if not line.startswith(":HAS_CHECKED_RESOURCES=")]
         lines.append(':HAS_CHECKED_RESOURCES=0')
-        changes[settings] = ("\n".join(lines) + "\n").encode("utf-8")
+        changes[settings] = ("\r\n".join(lines) + "\r\n").encode("utf-8")
     return changes
 
 
@@ -1882,10 +1882,12 @@ def configure_windows_injector_settings(game_root: Path, *, journal=None) -> Pat
 
 
 def _write_installer_settings(path, content, *, journal=None):
+    # EternalModInjector reads settings with FINDSTR /B /E, which never matches LF-only lines
+    data = content.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")
     if journal is None:
-        _atomic_write_bytes(path, content.encode("utf-8"))
+        _atomic_write_bytes(path, data)
     else:
-        journal.replace(path, content.encode("utf-8"), operation="injector_settings")
+        journal.replace(path, data, operation="injector_settings")
 
 
 def stage_windows_injector_toolchain(
