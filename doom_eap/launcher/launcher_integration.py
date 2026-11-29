@@ -880,6 +880,24 @@ class IntegratedLaunchWorkflow:
         journal = self._installation_journal(self._game_root(config))
         return journal.transaction_id if journal.load() else None
 
+    @staticmethod
+    def _abandon_failed_injection(journal, game_root):
+        """Start over when the injector failed and the player then repaired the game files."""
+        from .installation_adapters import require_injector_stopped
+        from .launcher_core_install import game_write_lock
+
+        if not journal.load() or journal.phase is not InstallPhase.AWAITING_CONFIRMATION:
+            return
+        outcome = journal.document["evidence"].get("injector_outcome") or {}
+        if (outcome.get("adapter") or {}).get("state") != "failed":
+            return
+        if file_digest(game_root / "DOOMEternalx64vk.exe") == journal.document["identity"]["executable_sha256"]:
+            return
+        # the launcher published nothing after a failed injector, so rollback only restores its own files
+        with game_write_lock(game_root):
+            require_injector_stopped(journal)
+            journal.rollback()
+
     def _installation_journal(self, game_root):
         return InstallJournal(game_root, (self.state_dir / "launcher_setup.json",
                               self.base_workflow.client_config_path(self.application_dir)))
@@ -890,6 +908,7 @@ class IntegratedLaunchWorkflow:
         config = self._config()
         game_root = self._game_root(config)
         journal = self._installation_journal(game_root)
+        self._abandon_failed_injection(journal, game_root)
         pending = journal.load() and journal.phase not in {InstallPhase.COMPLETE, InstallPhase.ROLLED_BACK}
         pre_install_state = self.install_state(snapshot)
         cached = None if pending else self._cached_install(snapshot, pre_install_state)
