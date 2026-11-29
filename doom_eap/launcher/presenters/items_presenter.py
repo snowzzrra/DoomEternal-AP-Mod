@@ -191,7 +191,10 @@ class ItemsPresenter:
         if row.status is ItemStatus.DELIVERED and not resolved:
             return ""
         key = "player_resolved" if resolved else row.status.value
-        return text("common", "waiting_for_game") if key in {"received", "waiting"} else text("launcher.items", key)
+        if key in {"received", "waiting"}:
+            # mission-bound items wait for their own mission, not for the game
+            return text("launcher.items", "waiting_for_mission") if row.reason_code is ItemReason.CONTEXT else text("common", "waiting_for_game")
+        return text("launcher.items", key)
 
     @staticmethod
     def status_tone(row: ItemRow) -> str:

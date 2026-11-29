@@ -417,7 +417,7 @@
   "launcher.play.game_folders": "GAME FOLDERS",
   "launcher.play.game_found": "Game found",
   "launcher.play.game_missing": "DOOM Eternal not found",
-  "launcher.play.get_ready": "Get ready to play",
+  "launcher.play.get_ready": "Start DOOM Eternal",
   "launcher.play.install_guidance": "This room needs its mod installed.",
   "launcher.play.install_room": "Install the room mod",
   "launcher.play.pending": "Waiting",
@@ -1001,5 +1001,6 @@
   "options.mastery_logic.choice.relaxed": "Relaxed",
   "options.skip_cutscenes.name": "Skip Cutscenes",
   "options.skip_cutscenes.description": "Skip the opening cutscenes of Hell on Earth, UAC Atlantica and The World Spear.\nAlso skip the ending cutscenes and credits of Final Sin, The Dark Lord (Davoth) and The Holt.",
-  "launcher.setup.installation_pending": "The room mod installation was interrupted. Select UPDATE ROOM MOD to continue it."
+  "launcher.setup.installation_pending": "The room mod installation was interrupted. Select UPDATE ROOM MOD to continue it.",
+  "launcher.items.waiting_for_mission": "Arrives in its mission"
 }
