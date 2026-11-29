@@ -196,6 +196,13 @@ class ItemsView(QWidget):
         sender.setTextFormat(Qt.TextFormat.PlainText)
         sender.setObjectName("muted")
         copy.addWidget(sender)
+        detail = self.presenter.blocked_detail(row)
+        if detail:
+            reason = QLabel(detail)
+            reason.setTextFormat(Qt.TextFormat.PlainText)
+            reason.setObjectName("muted")
+            reason.setWordWrap(True)
+            copy.addWidget(reason)
         layout.addLayout(copy, 1)
         attention = QHBoxLayout()
         attention.setSpacing(16)

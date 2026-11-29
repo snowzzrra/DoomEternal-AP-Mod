@@ -201,6 +201,19 @@ class ItemsPresenter:
             return text("launcher.items", "waiting_for_mission") if row.reason_code is ItemReason.CONTEXT else text("common", "waiting_for_game")
         return text("launcher.items", key)
 
+    def blocked_detail(self, row: ItemRow) -> str:
+        if row.status is not ItemStatus.BLOCKED:
+            return ""
+        key = {
+            ItemReason.ROOM_BLOCKED: "blocked_room",
+            ItemReason.REJECTED: "blocked_rejected",
+            ItemReason.EFFECT_UNKNOWN: "blocked_effect_unknown",
+        }.get(row.reason_code, "blocked_other")
+        detail = text("launcher.items", key)
+        if row.actions and not self.actions(row.ap_index):
+            detail += " " + text("launcher.items", "blocked_needs_game")
+        return detail
+
     @staticmethod
     def status_tone(row: ItemRow) -> str:
         if row.status is ItemStatus.BLOCKED:
