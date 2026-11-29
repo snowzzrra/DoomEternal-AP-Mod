@@ -111,7 +111,23 @@ class ItemsView(QWidget):
         self._render_status()
         self._render_selection()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._rendered_rows = None
+        self.render()
+
+    def _rows_changed(self):
+        # the poll repeats every second; rebuilding every row widget each time stalls the window
+        signature = (repr(self.visible_rows()), self.presenter.resolution, self.presenter.submitted,
+                     self.presenter.model.more, self.presenter.model.loading)
+        if not self.isVisible() or signature == getattr(self, "_rendered_rows", None):
+            return False
+        self._rendered_rows = signature
+        return True
+
     def _render_rows(self):
+        if not self._rows_changed():
+            return
         selected = self.selected_index()
         scroll = self.list.verticalScrollBar().value()
         self.list.blockSignals(True)
