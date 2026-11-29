@@ -982,7 +982,8 @@ class CheckRuntime:
             except (StaleNativeResult, OSError, RuntimeError, ValueError):
                 await asyncio.sleep(2.0)
                 continue
-            await asyncio.sleep(0.25)
+            # level work shares the single native worker; file and fallback wakes cover it meanwhile
+            await asyncio.sleep(1.0 if self.ctx.level_ready.pending else 0.25)
 
     def _advance_native_cursor(self, instance, cursor, page):
         if instance != page["instance_id"]:
@@ -1257,6 +1258,21 @@ class CheckRuntime:
         return admission.job
 
     async def reconcile_checked_automap_cleanup(self, trigger):
+        # maintenance, level preparation and server updates ask together; one pass runs and repeats once if asked again
+        if getattr(self, "_cleanup_running", False):
+            self._cleanup_rerun = True
+            return False
+        self._cleanup_running = True
+        try:
+            while True:
+                self._cleanup_rerun = False
+                result = await self._reconcile_checked_automap_cleanup_once(trigger)
+                if not self._cleanup_rerun:
+                    return result
+        finally:
+            self._cleanup_running = False
+
+    async def _reconcile_checked_automap_cleanup_once(self, trigger):
         if self.ctx.server_checked_locations_ready:
             checked = frozenset(getattr(self.ctx, "checked_locations", ()))
             try:
