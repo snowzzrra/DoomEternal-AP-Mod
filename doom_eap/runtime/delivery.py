@@ -857,7 +857,17 @@ class RoomDelivery:
             await self.coordinator.ingest(offset, receipts)
             await asyncio.sleep(0)
         self.history_checked = True
-        self.bridge.receipt_session.restore_boundary((await self.ledger.room(self.key)).receipt_boundary)
+        boundary = (await self.ledger.room(self.key)).receipt_boundary
+        self.bridge.receipt_session.restore_boundary(boundary)
+        self._project_receipt_history(boundary)
+
+    def _project_receipt_history(self, boundary):
+        """Keep the saved receipt history at the boundary the ledger just ingested."""
+        from doom_eap.runtime.inventory import observe_received_items, processed_receipt_counts, project_receipt_history
+        bridge = self.bridge
+        observation = observe_received_items(bridge.items_received, boundary, processed_receipt_counts(bridge.session_state))
+        if project_receipt_history(bridge.session_state, bridge.items_received, boundary, observation):
+            bridge.persist_session_state()
 
     async def _rows(self, states=tuple(CommandState), *, unresolved_only=False):
         rows, after = [], None
