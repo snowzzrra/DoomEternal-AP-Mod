@@ -779,7 +779,9 @@ class IntegratedLaunchWorkflow:
         journal=None,
     ) -> GameLinkResult:
         config = self._config()
-        if local_artifact is not None:
+        configured = config.get("core_runtime_manifest")
+        # keep the configured spelling; the installation compares it textually before preparing the session
+        if local_artifact is not None and (not configured or Path(str(configured)).expanduser() != local_artifact):
             config["core_runtime_manifest"] = str(local_artifact)
         selected = self.core_runtime.resolve(config, game_root, refresh=force_repair and local_artifact is None)
         config["selected_core_runtime_manifest"] = str(selected)
