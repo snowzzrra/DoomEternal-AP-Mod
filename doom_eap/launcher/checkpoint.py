@@ -69,7 +69,7 @@ class CheckpointPlan:
 
 
 def recovery_observation(config, session):
-    records = collect(config, session).get("records", [])
+    records = collect(config, session, latest_only=True).get("records", [])
     records = [record for record in records if all(record["correlation"].values())]
     if not records:
         return RecoveryState.RECOVERING, False, ""

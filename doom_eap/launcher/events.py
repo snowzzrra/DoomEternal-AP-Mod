@@ -266,8 +266,9 @@ def _session_event(context, kind, data, session) -> SessionChanged:
     resume_verified = session.get("intent") not in {"resume", "recover"} or session.get("resume_verified") is True
     confirmed = state == "admitted" and session.get("ready") is True and resume_verified
     return SessionChanged(context, kind, data,
+        # an admitted game counts as started while resume verification is still pending
         prepared=(state == "prelaunch_ready" and session.get("intent") not in {"resume", "recover"})
-            or confirmed,
+            or state == "admitted",
         confirmed=confirmed,
         blocked=state in {"process_unknown", "process_ambiguous", "process_changed",
                           "supervisor_unavailable", "admission_refused", "save_interrupted", "recovery_blocked"},

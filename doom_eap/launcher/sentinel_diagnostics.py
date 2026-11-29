@@ -41,9 +41,10 @@ def _matching_diagnostic_records(raw, pid, created, session):
         if (not isinstance(record, dict) or record.get("schema") != "sentinel-startup-v1"
                 or record.get("pid") != pid or record.get("process_created") != created):
             continue
-        native_session = record.get("session")
-        record["correlation"] = {"build_matches": record.get("build_id") == session.get("build_id"),
-                                 "namespace_matches": isinstance(native_session, dict) and native_session.get("namespace_id") == session.get("namespace_id")}
+        admission = record.get("admission")
+        record["correlation"] = {"build_matches": bool(session.get("build_id")) and record.get("build_id") == session["build_id"],
+                                 "namespace_matches": isinstance(admission, dict) and bool(session.get("namespace_id"))
+                                 and admission.get("namespace_id") == session["namespace_id"]}
         retained.append(record)
     return retained, skipped
 
@@ -52,7 +53,7 @@ def _diagnostic_file_record(files, path, size, start, skipped, retained):
                   "truncated": bool(start or skipped or len(retained) > 64),
                   "records": retained[-64:]})
 
-def collect(config, session):
+def collect(config, session, *, latest_only=False):
     pid, created = session.get("pid"), str(session.get("process_created", ""))
     if type(pid) is not int or pid <= 0 or not created.isdecimal():
         return {"status": "unavailable", "reason": "process_identity_unknown"}
@@ -62,7 +63,7 @@ def collect(config, session):
     records = []
     issues = []
     files = []
-    for suffix in (".jsonl.previous", ".jsonl", ".latest.json"):
+    for suffix in ((".latest.json",) if latest_only else (".jsonl.previous", ".jsonl", ".latest.json")):
         path = root / f"{pid}-{created}{suffix}"
         try:
             size, start, raw = _read_diagnostic_tail(path)
