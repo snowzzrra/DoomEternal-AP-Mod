@@ -1148,9 +1148,17 @@ class RoomDelivery:
         return sources
 
     async def _points(self, compiler, plan, snapshot, ownership):
+        if not plan.weapon_point_grants and plan.weapon_points_error is None:
+            return
+        acquisitions = [a for a in ownership.acquisitions if a.item_id == 7770903]
+        if acquisitions and plan.weapon_points_error is not None:
+            from doom_eap.runtime.bridge_config import log_item_event
+            log_item_event("ITEM_WEAPON_POINTS_DEFERRED", state_key=self.bridge.state_key,
+                           last_source=acquisitions[-1].source_key, expected_total=len(acquisitions) * 3,
+                           earned_points=snapshot.weapon_points_gained, error=str(plan.weapon_points_error))
+            return
         previous = None
         for baseline in plan.weapon_point_grants:
-            acquisitions = [a for a in ownership.acquisitions if a.item_id == 7770903]
             compiler.commands = []
             compiler.add(7770903, baseline // 3, 0, "weapon_points", 1, {"amount": 3, "expected_gained": baseline},
                          source_key=acquisitions[baseline // 3].source_key)

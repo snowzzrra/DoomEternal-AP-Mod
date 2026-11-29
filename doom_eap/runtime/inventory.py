@@ -2259,12 +2259,15 @@ def _compare_weapon_points(points, obligations):
     if points is None:
         return (), None
     try:
-        blocked = _blocked_effects(obligations)
         grants = _weapon_point_grants(*points)
-        first_pending = min((stage for item_id, stage in blocked if item_id == 7770903), default=points[0] // 3)
-        return tuple(gained for gained in grants if gained // 3 < first_pending), None
     except WeaponPointsBlocked as error:
         return (), error
+    claimed = {effect.stage for effect in obligations
+               if effect.item_id == 7770903 and effect.resolution != Resolution.REPLACED}
+    for index, gained in enumerate(grants):
+        if gained // 3 in claimed:
+            return grants[:index], None
+    return grants, None
 
 
 def _special_ids(mode):
