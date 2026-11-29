@@ -4,6 +4,7 @@ from doom_eap.content.master_levels import load_master_levels
 from tools.maps.ap_map_generator import (
     append_target_to_named_entity,
     apply_entity_edits,
+    build_independent_targets,
     build_universal_physical_policy,
     entity_definition_index,
     extract_target_names,
@@ -46,6 +47,7 @@ def pickup_entities(source, pickup, stage, model, placements, notifications):
         policy={key: pickup[key] for key in ("reveal_entity", "gate_relay") if key in pickup})
     policy.update({key: pickup[key] for key in ("reveal_entity", "gate_relay") if key in pickup})
     policy["independent_entity_name"] = f"ap_independent_ml_{code}"
+    policy["independent_targets"] = build_independent_targets(source, check, policy)
     result = generate_independent_pickup_trigger(pickup["source_entity"], check, source, policy)
     result += generate_inert_location_visual(source, policy)
     result += in_layer(generate_automap_location_helper(source, code, policy), stage["layers"][0])
