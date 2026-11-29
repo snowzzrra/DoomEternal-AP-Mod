@@ -152,9 +152,9 @@ class CampaignMenu:
         self.rows = None
         self.revision = 0
 
-    def synchronize(self, link, snapshot):
-        link.admitted_save_root()
-        scope = link._run(["--pid", str(link.pid), "--native", "--json"])
+    async def synchronize(self, link, snapshot, call):
+        await call("admitted_save_root")
+        scope = await call("request", 4, payload={"after_event": 0})
         if scope.get("availability") != "enabled":
             raise RuntimeError("Native Campaign menu owner is unavailable")
         identity = (link.namespace, scope["target_pid"], scope["process_created"], scope["instance_id"])
@@ -162,7 +162,7 @@ class CampaignMenu:
         extended = "challenge_rewards" in snapshot
         serialized = json.dumps(rows, separators=(",", ":")), tuple(summaries), tuple(rewards) if extended else ()
 
-        def exchange(operation, revision=0, index=0, row=(0, 0, 0, "", "")):
+        async def exchange(operation, revision=0, index=0, row=(0, 0, 0, "", "")):
             payload = {}
             if operation == 22:
                 native_row = codec.decode("sc_campaign_row", struct.pack("<III192s96s", *row[:3], row[3].encode("ascii"), row[4].encode("utf-8")))
@@ -175,20 +175,19 @@ class CampaignMenu:
                 payload = dict(revision=revision, count=len(rows), selected_id=row[0])
             elif operation == 24:
                 payload = dict(revision=revision)
-            result = link.request(operation, payload=payload)
+            result = await call("request", operation, payload=payload)
             if result.get("status") != 0:
                 raise RuntimeError(f"Native Campaign projection refused: {result.get('reason')}")
             return result
 
-        result = exchange(24)
+        result = await exchange(24)
         if self.identity != identity or self.rows != serialized:
-            # An interrupted upload never mutates the committed list. Use a new
-            # monotonic revision for its replacement, including after reconnect.
+            # an interrupted upload needs a fresh revision
             self.revision = max(self.revision, int(result["committed_revision"])) + 1
             for index, row in enumerate(rows):
-                exchange(22, self.revision, index, row)
+                await exchange(22, self.revision, index, row)
             selected_id = next((key for key, stage in stage_ids.items() if stage == snapshot["selected"]), 1)
-            result = exchange(23, self.revision, row=(selected_id, 0, 0, "", ""))
+            result = await exchange(23, self.revision, row=(selected_id, 0, 0, "", ""))
             if int(result["committed_revision"]) != self.revision:
                 raise RuntimeError("Native Campaign projection was not committed")
             self.identity, self.rows = identity, serialized

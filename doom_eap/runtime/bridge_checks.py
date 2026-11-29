@@ -97,7 +97,7 @@ def telemetry_dump_files():
 
 def ammo_refill_request_files(directory=None):
     """Return only DoomEAP refill request files in safe creation order."""
-    root = directory if directory is not None else globals().get("SAVE_GAMES_DIR")
+    root = directory if directory is not None else bridge_config.INV_DUMP_DIR
     if not root:
         return []
     candidates = glob.glob(os.path.join(str(root), "AP_REFILL_REQUEST*.txt"))
@@ -333,6 +333,7 @@ def cleanup_telemetry_dumps():
 class CheckRuntime:
     def __init__(self, context):
         self.ctx = context
+        self.wake = asyncio.Event()
 
     async def request_support_condump(self):
         link = await self.ctx.items._native_game_link_async()
@@ -561,14 +562,9 @@ class CheckRuntime:
                 await self.execute_publisher(publisher, "save_fallback", source)
 
     async def check_campaign_goal(self):
-        receipt_token = self.ctx.receipt_session.capture(self.ctx.state_key)
         if not self.ctx.item_state_ready:
-            await self.check_campaign_goal_event()
             return
-
-        await self.check_campaign_goal_event()
-        if not self.ctx.receipt_session.is_current(receipt_token, self.ctx.state_key):
-            return
+        receipt_token = self.ctx.receipt_session.capture(self.ctx.state_key)
         await self.check_campaign_goal_save_fallback()
         if not self.ctx.receipt_session.is_current(receipt_token, self.ctx.state_key):
             return
@@ -865,11 +861,19 @@ class CheckRuntime:
 
         await self.ctx.physical_checks.publish(pending_locations, self.check_publication())
 
+    def _tracker_connected(self):
+        socket = getattr(self.ctx.server, "socket", None)
+        return self.ctx.item_state_ready and socket is not None and not socket.closed
+
+    async def _flush_visible_checks(self):
+        if self._tracker_connected():
+            await self.flush_check_event_files()
+            await self.check_campaign_goal_event()
+
     async def physical_check_loop(self):
         while not self.ctx.exit_event.is_set():
             try:
-                if self.ctx.item_state_ready and self.ctx.server and self.ctx.server.socket and not self.ctx.server.socket.closed:
-                    await self.flush_check_event_files()
+                await self._flush_visible_checks()
             except StaleNativeResult:
                 continue
             except asyncio.CancelledError:
@@ -904,42 +908,91 @@ class CheckRuntime:
         return True, newest_path
 
     async def tracker_loop(self):
-        bridge_config.logger.info(
-            "[Tracking] Starting Doom Eternal runtime tracking loop "
-            "(polling every 4 seconds)."
-        )
-        bridge_config.logger.info(
-            "[RPC] Auto-RPC waits for telemetry-ready, then the native memory "
-            "gate permits execution only in safe gameplay. Check delivery prefers "
-            "native ap_event files over telemetry polls."
-        )
+        tasks = [asyncio.create_task(loop()) for loop in
+                 (self._maintenance_loop, self._level_loop, self._file_wakes, self._native_wakes)]
+        try:
+            finished, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.gather(*finished)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _maintenance_loop(self):
         self.ctx.last_heartbeat_timestamp = time.time()
         self.ctx.heartbeat_iteration_count = 0
-
         while not self.ctx.exit_event.is_set():
-            self.ctx.last_heartbeat_timestamp = time.time()
-            if not self.ctx.item_state_ready:
-                await asyncio.sleep(0.25)
-                continue
-            if not (await self.ctx.items._query_process_identity()):
-                self.invalidate_map_identity("game_not_running")
-                await asyncio.sleep(4.0)
-                continue
-            self.ctx.heartbeat_iteration_count += 1
-            if self.ctx.heartbeat_iteration_count % 15 == 0:
-                bridge_config.logger.info(
-                    "[Tracking] TRACKER_HEARTBEAT active_slot=%s map=%s items_processed=%d/%d",
-                    self.ctx.save_observer.selection.slot or "<none>",
-                    self.ctx.runtime_lifecycle.map_identity.current_map or "<none>",
-                    self.ctx.items.items_processed,
-                    len(self.ctx.items_received),
-                )
-
-                (await self.ctx.items._publish_owner_ammo_refill())
-            if self.ctx.server and self.ctx.server.socket and not self.ctx.server.socket.closed:
-                await self._poll_connected_tracker()
-
+            try:
+                await self._maintenance_tick()
+            except StaleNativeResult:
+                pass
             await asyncio.sleep(4.0)
+
+    async def _maintenance_tick(self):
+        self.ctx.last_heartbeat_timestamp = time.time()
+        if not self.ctx.item_state_ready:
+            return
+        if not await self.ctx.items._query_process_identity():
+            self.invalidate_map_identity("game_not_running")
+            return
+        self.ctx.heartbeat_iteration_count += 1
+        if self.ctx.heartbeat_iteration_count % 15 == 0:
+            bridge_config.logger.info(
+                "[Tracking] TRACKER_HEARTBEAT active_slot=%s map=%s items_processed=%d/%d",
+                self.ctx.save_observer.selection.slot or "<none>",
+                self.ctx.runtime_lifecycle.map_identity.current_map or "<none>",
+                self.ctx.items.items_processed, len(self.ctx.items_received),
+            )
+            await self.ctx.items._publish_owner_ammo_refill()
+        if self._tracker_connected():
+            await self._poll_maintenance()
+
+    async def _level_loop(self):
+        while not self.ctx.exit_event.is_set():
+            self.wake.clear()
+            try:
+                await self._poll_connected_tracker()
+            except StaleNativeResult:
+                pass
+            try:
+                await asyncio.wait_for(self.wake.wait(), 4.0)
+            except TimeoutError:
+                pass
+
+    async def _file_wakes(self):
+        previous = None
+        while not self.ctx.exit_event.is_set():
+            current = (await asyncio.to_thread(discover_active_map_markers), bridge_saves.read_gameplay_save_evidence(),
+                       self.ctx.runtime_lifecycle.capture_work(), self.ctx.save_observer.readiness)
+            if current != previous:
+                previous = current
+                self.wake.set()
+            await asyncio.sleep(0.2)
+
+    async def _native_wakes(self):
+        instance, cursor = None, 0
+        while not self.ctx.exit_event.is_set():
+            if not self._tracker_connected():
+                await asyncio.sleep(1.0)
+                continue
+            try:
+                link = await self.ctx.items._native_game_link_async()
+                page = await self.ctx.items._native_call(link, "request", 4, payload={"after_event": cursor})
+                instance, cursor = self._advance_native_cursor(instance, cursor, page)
+            except (StaleNativeResult, OSError, RuntimeError, ValueError):
+                await asyncio.sleep(2.0)
+                continue
+            await asyncio.sleep(0.25)
+
+    def _advance_native_cursor(self, instance, cursor, page):
+        if instance != page["instance_id"]:
+            self.wake.set()
+            return page["instance_id"], 0
+        events = page["events"][:page["event_count"]]
+        # background frees leave the active map in place
+        if page["history_gap"] or any(e["sequence"] > cursor and e["kind"] in (1, 2, 3, 4, 6) for e in events):
+            self.wake.set()
+        return instance, events[-1]["sequence"] if events else cursor
 
     async def death_monitor_supervisor(self):
         while not self.ctx.exit_event.is_set():
@@ -1070,25 +1123,15 @@ class CheckRuntime:
             return True
         return False
 
-    async def _track_level_progress(self, newest_path):
-        work_token = self.ctx.runtime_lifecycle.capture_work()
-        level_ready = await self.process_level_ready(newest_path)
-        if not self._tracking_work_current(work_token):
-            return
-        if not level_ready:
-            await self.ctx.saves.check_mission_challenge_locations()
-            if not self._tracking_work_current(work_token):
-                return
-            (await self.reconcile_fast_travel_unlock("readiness"))
-        await self.ctx.items.process_pending_item_receipts("tracker")
-        if not self._tracking_work_current(work_token):
-            return
-
-        await self.check_campaign_goal()
-        await self.ctx.saves.synchronize_campaign_menu()
-
     async def _poll_connected_tracker(self):
-        newest_path = None
+        if not self._tracker_connected() or not await self.ctx.items._query_process_identity():
+            return
+        evidence = bridge_saves.read_gameplay_save_evidence()
+        ingested, newest_path = await self._ingest_tracker_markers(evidence, discover_telemetry_markers())
+        if ingested:
+            await self.process_level_ready(newest_path)
+
+    async def _poll_maintenance(self):
         try:
             await self.ctx.saves.checkpoint_recovery_ready()
             evidence = bridge_saves.read_gameplay_save_evidence()
@@ -1096,10 +1139,6 @@ class CheckRuntime:
                 self.ctx.items.reset_transient_effects("game_exit")
             else:
                 await self.ctx.transient_effect_manager.tick(self.ctx.items._observe_transient_runtime())
-            markers = discover_telemetry_markers()
-            ingested, newest_path = await self._ingest_tracker_markers(evidence, markers)
-            if not ingested:
-                return
             self.ctx.items._refresh_runtime_context(
                 getattr(self.ctx, "_connected_slot_data", {}), evidence
             )
@@ -1111,7 +1150,12 @@ class CheckRuntime:
         except (OSError, RuntimeError, ValueError, WebSocketException) as exc:
             bridge_config.logger.warning("[Tracking] Error during reconnection reconciliation: %s", exc)
 
-        await self._track_level_progress(newest_path)
+        work = self.ctx.runtime_lifecycle.capture_work()
+        await self.reconcile_fast_travel_unlock("readiness")
+        if self._tracking_work_current(work):
+            await self.check_campaign_goal()
+        if self._tracking_work_current(work):
+            await self.ctx.saves.synchronize_campaign_menu()
 
     def advance_automap_cleanup_epoch(self):
         marker = self.ctx.runtime_lifecycle.map_identity.cached_marker
@@ -1131,53 +1175,61 @@ class CheckRuntime:
             getattr(self.ctx, "checked_locations", None), marker_data,
         )
 
+    def _level_job_current(self, job, receipt_token):
+        marker = self.ctx.runtime_lifecycle.map_identity.cached_marker or {}
+        return (self.ctx.receipt_session.is_current(receipt_token, self.ctx.state_key)
+                and self.ctx.level_ready.is_current(job) and marker.get("gameplay_epoch") == job.epoch
+                and not marker.get("materialization_suspended"))
+
+    async def _resume_level_inventory(self, job, receipt_token, evidence, *, settled=False):
+        await self.read_active_map_identity(evidence=evidence)
+        if not self._level_job_current(job, receipt_token):
+            return False
+        ready = await self.ctx.items.runtime_effects_ready(evidence)
+        return self._level_job_current(job, receipt_token) and self.ctx.level_ready.observe_resume(
+            job, self.ctx.runtime_lifecycle.map_identity, ready, settled=settled)
+
     async def _prepare_level_inventory(self, job, receipt_token):
         if self.ctx.level_ready.needs_preparation(job, "cleanup_epoch"):
             self.advance_automap_cleanup_epoch()
             self.ctx.level_ready.prepared(job, "cleanup_epoch")
-        if self.ctx.level_ready.needs_preparation(job, "cleanup"):
-            (await self.reconcile_checked_automap_cleanup("level_ready"))
-            self.ctx.level_ready.prepared(job, "cleanup")
-        await self.ctx.saves.check_mission_challenge_locations()
-        if not self.ctx.receipt_session.is_current(receipt_token, self.ctx.state_key) or not self.ctx.level_ready.is_current(job):
-            return False
         evidence = bridge_saves.read_gameplay_save_evidence()
-        (await self.read_active_map_identity(evidence=evidence))
-        if not self.ctx.level_ready.observe_resume(job, self.ctx.runtime_lifecycle.map_identity, (await self.ctx.items.runtime_effects_ready(evidence))):
+        if not await self._resume_level_inventory(job, receipt_token, evidence):
             return False
-        _, context_error = (await self.ctx.items._owner_reconcile(evidence))
-        if context_error is ReconciliationBlock.NATIVE_APPLICATION_PENDING:
-            self.ctx.level_ready.wait(job, "native_materialization_pending")
+        _, context_error = await self.ctx.items._owner_reconcile(evidence)
+        if not self._level_job_current(job, receipt_token):
             return False
         if context_error:
-            self.ctx.level_ready.wait(job, context_error)
+            reason = "native_materialization_pending" if context_error is ReconciliationBlock.NATIVE_APPLICATION_PENDING else context_error
+            self.ctx.level_ready.wait(job, reason)
             return False
-        (await self.reconcile_fast_travel_unlock("level_ready"))
+        if self.ctx.level_ready.needs_preparation(job, "cleanup"):
+            await self.reconcile_checked_automap_cleanup("level_ready")
+            if not self._level_job_current(job, receipt_token):
+                return False
+            self.ctx.level_ready.prepared(job, "cleanup")
+        await self.reconcile_fast_travel_unlock("level_ready")
+        if not self._level_job_current(job, receipt_token):
+            return False
         self.ctx.level_ready.complete(job)
         return True
 
     async def process_level_ready(self, newest_path=None):
         """Adapt native observations and apply the ordered effects of an accepted job."""
         evidence = bridge_saves.read_gameplay_save_evidence()
-        (await self.read_active_map_identity(evidence=evidence))
+        await self.read_active_map_identity(evidence=evidence)
+        work = self.ctx.runtime_lifecycle.capture_work()
+        await self.ctx.saves.synchronize_fortress_phase()
+        if not self._tracking_work_current(work):
+            return False
         self.snapshot_fast_travel_eligibility()
         marker = self.ctx.runtime_lifecycle.map_identity.cached_marker
         epoch = marker.get("gameplay_epoch") if isinstance(marker, Mapping) else None
-        if not self.ctx.level_ready.can_start(epoch):
+        job = await self._start_level_job(epoch, evidence, newest_path, work)
+        if job is None:
+            if self._tracking_work_current(work):
+                self.ctx.items._schedule_item_delivery("tracker")
             return False
-        if not self.ctx.level_ready.observe_readiness(epoch, (await self.ctx.items.runtime_effects_ready(evidence)), getattr(evidence, "state", None)):
-            return False
-        slot_data = getattr(self.ctx, "_connected_slot_data", {})
-        active_context = self.ctx.items._refresh_runtime_context(slot_data)
-        use_dlc = slot_data.get("runtime", slot_data).get("use_dlc_content")
-        admission = self.ctx.level_ready.start(
-            epoch, active_context, use_dlc, self.ctx.dlc_evidence if use_dlc else None,
-            newest_path or marker.get("path"),
-        )
-        if admission.job is None:
-            bridge_config.logger.info("MATERIALIZATION_BLOCKED reason=%s", admission.block)
-            return False
-        job = admission.job
         receipt_token = self.ctx.receipt_session.capture(self.ctx.state_key)
         try:
             if job.settle_inventory and not await self._settle_level_inventory(job, epoch, receipt_token):
@@ -1185,6 +1237,23 @@ class CheckRuntime:
             return await self._prepare_level_inventory(job, receipt_token)
         finally:
             self.ctx.level_ready.finish(job)
+
+    async def _start_level_job(self, epoch, evidence, newest_path, work):
+        if not self.ctx.level_ready.can_start(epoch):
+            return None
+        ready = await self.ctx.items.runtime_effects_ready(evidence)
+        if not self._tracking_work_current(work) or not self.ctx.level_ready.observe_readiness(epoch, ready, getattr(evidence, "state", None)):
+            return None
+        slot_data = getattr(self.ctx, "_connected_slot_data", {})
+        active_context = self.ctx.items._refresh_runtime_context(slot_data)
+        use_dlc = slot_data.get("runtime", slot_data).get("use_dlc_content")
+        admission = self.ctx.level_ready.start(
+            epoch, active_context, use_dlc, self.ctx.dlc_evidence if use_dlc else None,
+            newest_path or self.ctx.runtime_lifecycle.map_identity.cached_marker.get("path"),
+        )
+        if admission.job is None:
+            bridge_config.logger.info("MATERIALIZATION_BLOCKED reason=%s", admission.block)
+        return admission.job
 
     async def reconcile_checked_automap_cleanup(self, trigger):
         if self.ctx.server_checked_locations_ready:
@@ -1233,15 +1302,9 @@ class CheckRuntime:
         bridge_config.logger.info("[Context] TAG_INVENTORY_SETTLE epoch=%s delay_ms=%s",
                     epoch, int(bridge_config.TAG_INVENTORY_SETTLE_SECONDS * 1000))
         await asyncio.sleep(bridge_config.TAG_INVENTORY_SETTLE_SECONDS)
-        if not self.ctx.receipt_session.is_current(receipt_token, self.ctx.state_key) or not self.ctx.level_ready.is_current(job):
+        if not self._level_job_current(job, receipt_token):
             return False
-        evidence = bridge_saves.read_gameplay_save_evidence()
-        (await self.read_active_map_identity(evidence=evidence))
-        if not self.ctx.level_ready.observe_resume(
-            job, self.ctx.runtime_lifecycle.map_identity, (await self.ctx.items.runtime_effects_ready(evidence)), settled=True,
-        ):
-            return False
-        return True
+        return await self._resume_level_inventory(job, receipt_token, bridge_saves.read_gameplay_save_evidence(), settled=True)
 
     def _accept_authored_marker(self, lease, newest_mtime, marker_data, evidence_epoch, markers):
         if lease is not None:

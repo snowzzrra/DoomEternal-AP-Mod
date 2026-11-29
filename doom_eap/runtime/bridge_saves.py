@@ -1129,7 +1129,6 @@ class SaveRuntime:
         try:
             projection = self.campaign_projection()
             self._project_slayer_gates(projection)
-            (await self.synchronize_fortress_phase(projection))
             from doom_eap.runtime.campaign import MissionPresentations
             if not hasattr(self.ctx, "_mission_presentations"):
                 self.ctx._mission_presentations = MissionPresentations(bridge_config.REPO_ROOT,
@@ -1140,8 +1139,7 @@ class SaveRuntime:
             generation = self.ctx._connected_slot_data["native_generation_fingerprint"]
             self._project_mission_summaries(projection, link, generation, facts, pending)
             self._project_stage_ratings(projection)
-            result = await self.ctx.items._blocking_native_worker().call(
-                self.ctx._campaign_menu.synchronize, link, projection, process=link._process_identity)
+            result = await self.ctx._campaign_menu.synchronize(link, projection, self._menu_call(link))
             await self._observe_campaign_menu(result, link, generation, facts, projection)
         except (RuntimeError, OSError, ValueError, KeyError) as error:
             reason = str(error)
@@ -1149,17 +1147,37 @@ class SaveRuntime:
                 bridge_config.logger.info("[Campaign] Native menu pending: %s", reason)
                 self.ctx._campaign_menu_refusal = reason
 
-    async def synchronize_fortress_phase(self, projection):
+    def _menu_call(self, link):
+        """Send each menu exchange as its own native call so urgent work can run between rows."""
+        from doom_eap.runtime.native_transport import StaleNativeResult
+        token = self.ctx.items._native_work_identity()
+
+        async def call(method, *args, **kwargs):
+            if token != self.ctx.items._native_work_identity():
+                raise StaleNativeResult("Campaign menu scope changed")
+            return await self.ctx.items._native_call(link, method, *args, **kwargs)
+        return call
+
+    async def synchronize_fortress_phase(self):
         """Project server chronology in the current Fortress load."""
-        evidence = read_gameplay_save_evidence()
-        if canonical_map_name(self.ctx.runtime_lifecycle.map_identity.current_map) != "game/hub/hub" or not (await self.ctx.items.runtime_effects_ready(evidence)):
+        if not getattr(self.ctx, "server_checked_locations_ready", False) or not hasattr(self.ctx, "unified_campaign"):
             return
-        lease = (await self.ctx.items._active_materialization_lease())
-        if lease is None:
+        lifecycle = self.ctx.runtime_lifecycle
+        if canonical_map_name(lifecycle.map_identity.current_map) != "game/hub/hub":
             return
-        phase = projection["fortress_phase"]
-        await self.ctx.items._send_runtime_command(f"ai_ScriptCmdEnt ap_fortress_phase_{phase} activate",
-                                         coalesce_key=f"fortress-{lease}-{phase}", materialization_lease=lease)
+        work = lifecycle.capture_work()
+        try:
+            if not await self.ctx.items.runtime_effects_ready(read_gameplay_save_evidence()):
+                return
+            lease = await self.ctx.items._active_materialization_lease()
+            if lease is None or not lifecycle.work_is_current(work):
+                return
+            phase = self.campaign_projection()["fortress_phase"]
+            await self.ctx.items._send_runtime_command(
+                f"ai_ScriptCmdEnt ap_fortress_phase_{phase} activate", coalesce_key=f"fortress-{lease}-{phase}",
+                materialization_lease=lease, expected_map="game/hub/hub")
+        except (OSError, RuntimeError, ValueError, KeyError) as error:
+            bridge_config.logger.warning("[Fortress] Phase pending: %s", error)
 
     async def _provider_evidence_matches(self, evidence, admitted):
         if evidence is not None and evidence.state == "gameplay":

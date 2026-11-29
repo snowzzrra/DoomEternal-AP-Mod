@@ -570,6 +570,7 @@ class DoomEternalContext(CommonContext):
         self.server_checked_locations_ready = isinstance(args.get("checked_locations"), list | tuple | set | frozenset)
         if self.server_checked_locations_ready:
             self.checked_locations.update(args["checked_locations"])
+            self.checks.wake.set()
             if any(stage["completion_id"] in args["checked_locations"] for stage in STAGES.values()):
                 self.items._schedule_item_delivery("mission_complete")
             self.checks.snapshot_fast_travel_eligibility()
@@ -643,6 +644,7 @@ class DoomEternalContext(CommonContext):
 
     def _complete_connected(self, placements):
         self.server_checked_locations_ready = True
+        self.checks.wake.set()
         self.session_tasks.start(lambda: self.items.onboard_bootstrap("on_connect"))
         self.session_tasks.start(lambda: self._reconcile_server_checks("server_connected"))
         self.session_tasks.start(self.saves.check_mission_challenge_locations)

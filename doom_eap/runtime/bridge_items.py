@@ -124,12 +124,13 @@ class ItemRuntime:
             bridge_config.emit_launcher_event("item_history_status", status="blocked", message=player_text("launcher.items", "unavailable"))
             return None, player_text("launcher.items", "unavailable")
 
-    async def _send_runtime_command(self, command, *, coalesce_key, **options):
+    async def _send_runtime_command(self, command, *, coalesce_key, expected_map=None, **options):
         from doom_eap.runtime.inventory import WeaponPointsBlocked
         from doom_eap.runtime.ledger import LedgerError
         from doom_eap.runtime.native_transport import TransportError
         try:
-            if command.startswith(("g_damageScaleAllToAI ", "g_damageScaleAllToSlayer ", "g_infiniteAmmo ")) and options.get("receipt_index") is None:
+            if (expected_map is None and options.get("receipt_index") is None
+                    and command.startswith(("g_damageScaleAllToAI ", "g_damageScaleAllToSlayer ", "g_infiniteAmmo "))):
                 from doom_eap.runtime.delivery import console_payload
                 tag, payload = console_payload(command)
                 link = await self._native_game_link_async()
@@ -138,7 +139,8 @@ class ItemRuntime:
             if self.ctx.room_delivery is None:
                 return False
             return await self.ctx.room_delivery.local_command(coalesce_key, command, bridge_saves.read_gameplay_save_evidence(),
-                                                          lease=options.get("materialization_lease"), receipt_index=options.get("receipt_index"))
+                lease=options.get("materialization_lease"), receipt_index=options.get("receipt_index"),
+                expected_map=expected_map)
         except (LedgerError, TransportError, WeaponPointsBlocked, OSError, TimeoutError) as error:
             bridge_config.logger.error("RUNTIME_EFFECT_BLOCKED key=%s error=%s", coalesce_key, error)
             return False
