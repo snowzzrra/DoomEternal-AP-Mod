@@ -830,6 +830,7 @@ def probe_game_duration(path):
 class SaveRuntime:
     def __init__(self, context):
         self.ctx = context
+        self._fortress_publication = None
 
     def save_check_observations(self):
         from doom_eap.runtime import bridge_checks
@@ -1171,16 +1172,22 @@ class SaveRuntime:
         if canonical_map_name(lifecycle.map_identity.current_map) != "game/hub/hub":
             return
         work = lifecycle.capture_work()
+        lease = lifecycle.materialization_lease(None)
+        if lease is None:
+            return
         try:
-            if not await self.ctx.items.runtime_effects_ready(read_gameplay_save_evidence()):
-                return
-            lease = await self.ctx.items._active_materialization_lease()
-            if lease is None or not lifecycle.work_is_current(work):
-                return
             phase = self.campaign_projection()["fortress_phase"]
-            await self.ctx.items._send_runtime_command(
+            owner = self.ctx.room_delivery
+            publication = (owner, getattr(owner, "coordinator", None), work, lease, phase)
+            if self._fortress_publication == publication:
+                return
+            if not await self.ctx.items.runtime_effects_ready() or not lifecycle.work_is_current(work):
+                return
+            sent = await self.ctx.items._send_runtime_command(
                 f"ai_ScriptCmdEnt ap_fortress_phase_{phase} activate", coalesce_key=f"fortress-{lease}-{phase}",
                 materialization_lease=lease, expected_map="game/hub/hub")
+            if sent:
+                self._fortress_publication = publication
         except (OSError, RuntimeError, ValueError, KeyError) as error:
             bridge_config.logger.warning("[Fortress] Phase pending: %s", error)
 
