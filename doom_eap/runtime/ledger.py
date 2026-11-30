@@ -881,10 +881,7 @@ class Ledger:
             if resolution.replacement is not None:
                 self._command_plan(room, resolution.replacement)
             return self._commit(room)
-        if row["state"] not in (CommandState.EFFECT_UNKNOWN, CommandState.REJECTED, CommandState.STALE):
-            raise Conflict("only blocked or unsent stale commands can be resolved")
-        if row["state"] == CommandState.STALE and resolution.replacement is None:
-            raise Conflict("stale commands need a replacement")
+        self._validate_resolution(row, resolution)
         if resolution.replacement is not None:
             self._replacement(room, row, resolution.replacement)
         self._update("commands", room, {"resolution": outcome, "replacement_id": replacement_id,
@@ -893,6 +890,17 @@ class Ledger:
         self._event(room, "command_resolved", command_id=resolution.command_id,
                     receipt_index=row["receipt_index"], new_state=outcome, evidence=resolution.evidence)
         return self._commit(room)
+
+    @staticmethod
+    def _validate_resolution(row, resolution):
+        if resolution.replacement is not None and _uncertain_capacity(row):
+            raise Conflict("Ammo capacity needs inventory confirmation")
+        if row["state"] == CommandState.DEFERRED and row["reason"] == "mastery_host" and resolution.replacement is not None:
+            return
+        if row["state"] not in (CommandState.EFFECT_UNKNOWN, CommandState.REJECTED, CommandState.STALE):
+            raise Conflict("only blocked or unsent stale commands can be resolved")
+        if row["state"] == CommandState.STALE and resolution.replacement is None:
+            raise Conflict("stale commands need a replacement")
 
     def _replacement(self, room, original, replacement):
         if replacement.supersedes_id != original["command_id"] or replacement.command_id == original["command_id"]:
@@ -1397,6 +1405,32 @@ class Ledger:
         self._changes(binding.room, (), decisions)
         return self._commit(binding.room)
 
+    async def capacity_grant_available(self, room, plan):
+        return await self._submit(self._capacity_grant_available, (room, plan), False)
+
+    def _capacity_grant_available(self, room, plan):
+        from doom_eap.runtime import ledger_schema
+
+        key = ledger_schema._room_values(room)
+        paid = self._connection.execute(
+            f"SELECT 1 FROM receipts WHERE {ledger_schema._ROOM_WHERE} AND ap_index=? AND state='satisfied' "
+            f"UNION ALL SELECT 1 FROM commands WHERE {ledger_schema._ROOM_WHERE} AND effect_key=? "
+            "AND (state='confirmed' OR (command_id<>? AND attempt_count>0 AND state NOT IN ('stale','rejected'))) LIMIT 1",
+            (*key, plan.receipt_index, *key, plan.effect_key, plan.command_id)).fetchone()
+        return paid is None
+
+    async def retained_attempt_result(self, room, command_id, number):
+        return await self._submit(self._retained_attempt_result, (room, command_id, number), False)
+
+    def _retained_attempt_result(self, room, command_id, number):
+        from doom_eap.runtime import ledger_schema
+
+        row = self._connection.execute(
+            f"SELECT evidence FROM events WHERE {ledger_schema._ROOM_WHERE} AND command_id=? AND attempt_no=? "
+            "AND kind='attempt_changed' AND length(evidence)>0 ORDER BY length(evidence) DESC, sequence DESC LIMIT 1",
+            (*ledger_schema._room_values(room), command_id, number)).fetchone()
+        return row[0] if row else b""
+
     async def saved_context(self, room: RoomKey, context_id: str) -> Context | None:
         from doom_eap.runtime import ledger_schema
 
@@ -1676,11 +1710,17 @@ def _item_status(receipt, commands, blocked_reason):
 
 def _blocked_item(command):
     reason = command["reason"] or command["state"].replace("_", " ")
-    actions = ()
+    if _uncertain_capacity(command):
+        return ItemStatus.BLOCKED, reason, (ItemAction(ResolutionAction.MARK_AS_RECEIVED, command["command_id"], command["revision"]),)
     if command["state"] == "effect_unknown":
         reason += "; trying again may duplicate the effect"
     actions = tuple(ItemAction(action, command["command_id"], command["revision"]) for action in ResolutionAction)
     return ItemStatus.BLOCKED, reason, actions
+
+
+def _uncertain_capacity(command):
+    return (command["state"] == CommandState.EFFECT_UNKNOWN and command["required"]
+            and command["kind"] == "command" and command["effect_key"].startswith("7770092:"))
 
 
 def _item_progress(receipt, commands):

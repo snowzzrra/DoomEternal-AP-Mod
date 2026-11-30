@@ -13,8 +13,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
-from doom_eap.contracts.foundation import classify_item_definition, compile_item_delivery_plan
+from doom_eap.contracts.foundation import MASTERY_ITEM_BITS, classify_item_definition, compile_item_delivery_plan
 from doom_eap.contracts.inventory_domain import (
+    UNKNOWN,
     Currency,
     CurrencyGrant,
     EffectExpectation,
@@ -24,7 +25,7 @@ from doom_eap.contracts.inventory_domain import (
     NativeEffectEvidence,
     SaveReadiness,
 )
-from doom_eap.contracts.receipt_delivery import SUPPORT_RUNE_IDS, MaterializationScope
+from doom_eap.contracts.receipt_delivery import GATE_KEY_TO_MAP, SUPPORT_RUNE_IDS, MaterializationScope
 from doom_eap.runtime import sentinel_protocol_generated as codec
 from doom_eap.runtime.ammo import AMMO_REFILL_CAPACITY, AmmoCommandScope, AmmoStorage, LedgerAmmoRefill
 from doom_eap.runtime.campaign import ACCESS_IDS, STAGES
@@ -41,7 +42,6 @@ from doom_eap.runtime.inventory import (
     effect_confirmed,
     mission_access_observation,
     observe_delivery,
-    observe_optional,
     ownership_from_ledger,
     progression_observation,
 )
@@ -260,6 +260,8 @@ class DeliveryCoordinator:
         return predecessor.state is CommandState.CONFIRMED or predecessor.resolution is Resolution.ACCEPTED_BY_PLAYER
 
     async def _ammo_authorized(self, command):
+        if _ammo_capacity_rpc(command.plan):
+            return await self.ledger.capacity_grant_available(self.binding.room, command.plan)
         operation_id = command.plan.ammo_operation_id
         if operation_id is None:
             return True
@@ -385,7 +387,7 @@ class DeliveryCoordinator:
     async def _replace_unexecuted(self, command):
         if command.resolution is not None or command.state is not CommandState.STALE:
             return
-        if command.plan.kind == "weapon_points" and not await self.ledger.owns_points_grant(self.binding, command.plan):
+        if not await self._replacement_allowed(command.plan):
             return
         stored = await self._attempt(command)
         if stored is not None and not await self._retry_ready(command, stored):
@@ -396,6 +398,11 @@ class DeliveryCoordinator:
         await self.ledger.resolve(self.binding, ManualResolution(
             command.plan.command_id, command.revision, ResolutionAction.TRY_AGAIN, replacement,
             stored.result if stored else b"unsent"))
+
+    async def _replacement_allowed(self, plan):
+        if plan.realization_key.startswith("restart:"):
+            return plan.context_id == self.context.context_id
+        return plan.kind != "weapon_points" or await self.ledger.owns_points_grant(self.binding, plan)
 
     async def _retry_ready(self, command, stored):
         if not stored.attempt.reference:
@@ -446,8 +453,16 @@ class DeliveryCoordinator:
 
     @staticmethod
     def _classify(command, response, **proof):
+        if _mastery_mask(command.plan):
+            return _mastery_result(command.plan, response) or classify(response)
+        if _ammo_capacity_rpc(command.plan) and _capacity_dispatched(command, response):
+            return _capacity_state(command, proof.get("evidence"))
         if _hook_authorization(command.plan):
             return _hook_authorization_state(response)
+        return DeliveryCoordinator._grant_state(command, response, proof)
+
+    @staticmethod
+    def _grant_state(command, response, proof):
         if command.plan.ammo_operation_id is not None and _refill_dispatched(command, response):
             return CommandState.CONFIRMED
         if _grant_dispatched(command, response):
@@ -476,11 +491,18 @@ class DeliveryCoordinator:
 
     async def _record(self, command: CommandRow, stored: AttemptRow, state: CommandState,
                       response: CommandResponse | None, *, proof: bytes = b"", missing_reason="core_identity_changed") -> None:
-        evidence = response.body if response is not None else b""
         state, reason, next_eligible_at = self._retry_schedule(command, state, response)
-        terminal = state in TERMINAL
+        terminal = state in TERMINAL or state is CommandState.DEFERRED
         if response is None:
             reason = missing_reason if stored.attempt.reference else "legacy_reference_missing"
+        if (command.state, command.reason, command.next_eligible_at) == (state, reason, next_eligible_at):
+            unchanged_proof = not proof or command.result == proof
+            if unchanged_proof and _same_reply(stored.result if terminal else stored.acceptance, response):
+                return
+        await self._apply_result(command, stored, state, reason, next_eligible_at, response, proof, terminal)
+
+    async def _apply_result(self, command, stored, state, reason, next_eligible_at, response, proof, terminal):
+        evidence = response.body if response is not None else b""
         completion = AttemptChange(command.plan.command_id, stored.attempt.number, stored.revision,
                                    stored.acceptance if terminal else evidence,
                                    evidence if terminal else b"", time.time_ns() // 1000 if terminal else None)
@@ -491,6 +513,8 @@ class DeliveryCoordinator:
 
     @staticmethod
     def _retry_schedule(command, state, response):
+        if state is CommandState.DEFERRED:
+            return state, "mastery_host", _mastery_retry_at(command)
         reason = state.value if state in (CommandState.EFFECT_UNKNOWN, CommandState.REJECTED) else None
         if state is CommandState.STALE and response is not None and _refusal_state(response) is CommandState.STALE:
             if command.plan.retry_limit == 0:
@@ -538,8 +562,9 @@ class DeliveryCoordinator:
 
     async def _replacement_plan(self, command, stored):
         replacement_id = str(uuid4())
+        realization = f"restart:retry:{replacement_id}" if command.plan.realization_key.startswith("restart:") else replacement_id
         replacement = replace(command.plan, command_id=replacement_id, supersedes_id=command.plan.command_id,
-                              realization_key=replacement_id, context_id=self.context.context_id)
+                              realization_key=realization, context_id=self.context.context_id)
         if command.plan.kind == "weapon_points":
             return replace(replacement, predecessor_id=None, payload_revision=2,
                            payload=codec.encode_variant(COMMAND_IDS["weapon_points"], 2, 1, {"amount": 3}))
@@ -610,6 +635,11 @@ def _hook_authorization_key(context):
     return f"hook:{context.native_instance}:{context.save_binding_id}"
 
 
+def _hook_authorized(context, rows):
+    proof = _hook_authorization_key(context).encode()
+    return any(row.state is CommandState.CONFIRMED and row.result == proof for row in rows)
+
+
 def _hook_authorization_state(response):
     dimensions = response.response["reply"]["dimensions"]
     result = response.result or {}
@@ -635,7 +665,7 @@ def restore_confirmed(commands, rows):
     restored = []
     for command in commands:
         previous = by_id.get(command.command_id)
-        if previous is not None and command.replay is ReplayPolicy.IDEMPOTENT:
+        if previous is not None and command.replay is ReplayPolicy.IDEMPOTENT and not command.realization_key.startswith("restart:"):
             previous = _latest(previous, children)
             if previous.state is CommandState.CONFIRMED:
                 identity = str(uuid5(NAMESPACE_URL, f"{previous.plan.command_id}:{previous.revision}:missing"))
@@ -653,6 +683,7 @@ class DeliveryPlans:
         self.sources = {}
         self.by_item = {}
         self.pending_sources = {}
+        self.restart_key = None
         for acquisition in ownership.acquisitions:
             self.by_item.setdefault(acquisition.item_id, []).append(acquisition.source_key)
 
@@ -701,6 +732,8 @@ class DeliveryPlans:
             self.add(item_id, stage, 0, "runes", 1, {"normal_runes": 1 << NORMAL_RUNES.index(item_id)})
         elif item_id in SUPPORT_RUNE_IDS:
             self.add(item_id, stage, 0, "runes", 2, {"support_runes": 1 << sorted(SUPPORT_RUNE_IDS).index(item_id)})
+        elif self.restart_key and item_id == self.restart_key[0]:
+            self.console(item_id, stage, ordinal, command.command, realization=self.restart_key[1])
         elif item_id == MEAT_HOOK:
             self.console(item_id, stage, ordinal, self.definitions[item_id])
         elif item_id in (7770901, 7770902):
@@ -918,9 +951,24 @@ class RoomDelivery:
         if bytes(admission["save_binding"]).hex() != expected_binding:
             return self._blocked("save_binding_changed")
         self._blocked_gate = None
+        self.restart = self._verified_restart(link, scope)
         await self._open()
         await self._context(link, scope, identity, admission)
         return True
+
+    def _verified_restart(self, link, scope):
+        activity = getattr(self.bridge, "_delivery_restart", None)
+        if not activity or activity[0] != (link._process_identity, link.namespace):
+            return None
+        event = activity[1]
+        if (event["status"], event["generation"], event["map"]) != (2, scope[6], scope[-1]) or event["sequence"] <= 0:
+            return None
+        stage = ACCESS_IDS.get(event["stage_id"])
+        if STAGES.get(stage, {}).get("map") != scope[-1]:
+            return None
+        item = next((item for item, key in GATE_KEY_TO_MAP.items() if key == stage), None)
+        token = f"restart:{scope[4]}:{event['stage_id']}:{event['sequence']}"
+        return (item, token) if item and token != self.bridge.session_state.get("gate_key_restart") else None
 
     async def _context(self, link, scope, identity, admission):
         epoch = await self.ledger.save_epoch(self.key)
@@ -933,6 +981,7 @@ class RoomDelivery:
         if self.coordinator is None or not self.coordinator._same_context(candidate):
             await self.ledger.context(self.binding, candidate, ())
             self.coordinator = DeliveryCoordinator(self.ledger, self.binding, candidate, self.transport, mode=DeliveryMode.OWNER)
+            self._access_diagnostics = set()
             self.can_spend = False
             self.balance = {**self.balance, "authoritative": False}
             self.coordinator.is_current = self.current
@@ -1071,9 +1120,6 @@ class RoomDelivery:
                 return None, 'Repair dispatched; context changed before ownership could be observed'
             await self._recover(snapshot)
             plan = await self._plan_and_execute(context, snapshot, evidence, selected)
-            after = await self._snapshot(context, evidence)
-            if after is not None:
-                await self._recover(after)
             if selected is None:
                 await self._balance()
             await self._publish_local_obligation()
@@ -1090,7 +1136,7 @@ class RoomDelivery:
                     acquisition.item_id, self.bridge.items._observe_transient_runtime(), receipt_index=int(acquisition.source_key[3:]))
 
     async def _has_unconfirmed_repairs(self, selected):
-        for row in await self._rows((*ACTIVE, CommandState.REJECTED), unresolved_only=True):
+        for row in await self._rows((*ACTIVE, CommandState.DEFERRED, CommandState.REJECTED), unresolved_only=True):
             if row.plan.required and row.plan.ammo_operation_id is None and effect_identity(row.plan)[0] in selected:
                 self.planned_ids = tuple(dict.fromkeys((*self.planned_ids, row.plan.command_id)))
                 return True
@@ -1122,32 +1168,60 @@ class RoomDelivery:
         rows = await self._rows()
         replacements = await self._missing_after_core_loss(rows, snapshot.readback.observation)
         planning_rows = _planning_rows(rows, replacements)
-        obligations = _obligations(planning_rows, receipts, sources)
+        restart = self._restart_key(snapshot.readback.observation)
+        obligations = await self._planning_obligations(epoch, planning_rows, receipts, sources, restart)
         scope = MaterializationScope(self.key.seed, self.key.team, self.key.slot, self.bridge.state_key,
                                      self.bridge.runtime_lifecycle.map_epochs.published_materialization_lease, evidence.epoch, "delivery", self.bridge.state_key)
         comparison = _epoch_ownership(ownership, epoch, self.policies)
-        if epoch is not None:
-            obligations = await self._epoch_obligations(planning_rows, receipts, sources)
         plan = self.coordinator.compare(comparison, definitions=self.definitions, policies=self.policies,
             observation=snapshot.readback.observation, context=context, scope=scope, obligations=obligations,
             special_mode=self.bridge._connected_slot_data["runtime"].get("special_weapon"),
             selected_item_ids=selected)
         compiler = DeliveryPlans(self.key, self.coordinator.context, ownership, self.definitions, epoch.epoch_id if epoch else "initial",
                                  snapshot.readback.observation)
-        hook_proof = _hook_authorization_key(compiler.context).encode()
-        hook_authorized = any(row.state is CommandState.CONFIRMED and row.result == hook_proof for row in rows)
+        compiler.restart_key = restart
+        await self._compile_and_execute(plan, compiler, receipts, rows, replacements, snapshot, selected)
+        after = await self._snapshot(context, evidence)
+        if after is not None:
+            await self._recover(after)
+            eligible = {i: r for i, r in enumerate(receipts) if (i, None) not in compiler.pending_sources}
+            await self._satisfied(eligible, after.readback.observation, compiler)
+        return compiler.with_deferred_sources(plan)
+
+    async def _planning_obligations(self, epoch, rows, receipts, sources, restart):
+        obligations = (await self._epoch_obligations(rows, receipts, sources) if epoch is not None
+                       else _obligations(rows, receipts, sources))
+        if restart:
+            return tuple(o for o in obligations if not (o.item_id == restart[0] and o.state in TERMINAL))
+        return obligations
+
+    async def _compile_and_execute(self, plan, compiler, receipts, rows, replacements, snapshot, selected):
+        hook_authorized = _hook_authorized(compiler.context, rows)
         if selected is None:
             self._notifications(compiler, receipts)
         commands, local_sources = compiler.compile(plan, selected=selected, hook_authorized=hook_authorized)
+        commands = await self._unpaid_capacity(commands)
         commands = restore_confirmed(commands, rows)
         commands = _link_restoration(commands, replacements)
         self.planned_ids = tuple(c.command_id for c in commands)
         batteries = await self._store_plan(commands, local_sources)
-        eligible = {index: receipt for index, receipt in enumerate(receipts)
-                    if (index, None) not in compiler.pending_sources}
-        await self._satisfied(eligible, snapshot.readback.observation, hook_authorized)
+        if compiler.restart_key and any(c.realization_key == compiler.restart_key[1] for c in commands):
+            self._consume_restart(compiler.restart_key)
         await self._execute(snapshot, batteries, local_sources, compiler.pending_sources)
-        return compiler.with_deferred_sources(plan)
+
+    def _restart_key(self, observation):
+        restart = self.restart
+        if restart and observation.progression_ready():
+            quantity = observation.progression.slayer_key_quantity
+            if quantity == 0:
+                return restart
+            if quantity is not None and quantity > 0:
+                self._consume_restart(restart)
+        return None
+
+    def _consume_restart(self, restart):
+        self.bridge.session_state["gate_key_restart"] = restart[1]
+        self.bridge.persist_session_state()
 
     def _notifications(self, compiler, receipts):
         for index, receipt in enumerate(receipts):
@@ -1158,10 +1232,18 @@ class RoomDelivery:
                     compiler.console(receipt.item, 0, ordinal, command, source_key=f"ap:{index}", acquisition=True)
                     compiler.commands[-1] = replace(compiler.commands[-1], required=False)
 
+    async def _unpaid_capacity(self, commands):
+        unpaid = []
+        for command in commands:
+            if not _ammo_capacity_rpc(command) or await self.ledger.capacity_grant_available(self.key, command):
+                unpaid.append(command)
+        return unpaid
+
     async def _missing_after_core_loss(self, rows, observation):
         contexts, replacements = {}, {}
         for row in rows:
-            if not row.plan.required or row.plan.replay is not ReplayPolicy.IDEMPOTENT or row.state is not CommandState.EFFECT_UNKNOWN:
+            if (not row.plan.required or row.plan.replay is not ReplayPolicy.IDEMPOTENT
+                    or row.state is not CommandState.EFFECT_UNKNOWN or _ammo_capacity_rpc(row.plan)):
                 continue
             if row.plan.context_id not in contexts:
                 contexts[row.plan.context_id] = await self.ledger.saved_context(self.key, row.plan.context_id)
@@ -1204,47 +1286,138 @@ class RoomDelivery:
             after = page[-1].source_id
         return sources
 
-    async def _satisfied(self, receipts, observation, hook_authorized):
-        def satisfied(item_id):
-            if item_id == MEAT_HOOK:
-                return hook_authorized and observation.is_owned(item_id)
-            return item_id in self.definitions and (
-                classify_item_definition(self.definitions[item_id]) == "no_op" or observation.is_owned(item_id))
-
-        indices = tuple(i for i, receipt in receipts.items() if satisfied(receipt.item))
-        for start in range(0, len(indices), 256):
-            await self.coordinator.satisfy(indices[start:start + 256], b"inventory_snapshot")
+    async def _satisfied(self, receipts, observation, compiler):
+        hook_authorized = observation.is_owned(MEAT_HOOK) and _hook_authorized(
+            compiler.context, await self._rows((CommandState.CONFIRMED,)))
+        ammo_stages = {source: stage for stage, source in enumerate(compiler.by_item.get(7770092, ()))}
+        indices = [i for i, receipt in receipts.items() if self._receipt_owned(
+            receipt.item, observation, hook_authorized, ammo_stages.get(f"ap:{i}"))]
+        await self._satisfy_indices(indices, b"inventory_snapshot")
         await self._satisfy_access(receipts)
 
     async def _satisfy_access(self, receipts):
-        for item_id in sorted({r.item for r in receipts.values()} & ACCESS_IDS.keys()):
-            result = await observe_optional(self.transport, 55, self.namespace, UUID(self.coordinator.context.save_binding_id).bytes,
-                                            stage_id=item_id)
-            scope = self.coordinator._evidence_scope(self.coordinator.context, self.namespace)
-            if result is not None and _access_observed(mission_access_observation(result), item_id, scope):
-                indices = tuple(index for index, receipt in receipts.items() if receipt.item == item_id)
-                for start in range(0, len(indices), 256):
-                    await self.coordinator.satisfy(indices[start:start + 256], b"native_mission_access")
+        access = [(i, ACCESS_IDS[r.item]) for i, r in receipts.items() if r.item in ACCESS_IDS]
+        if access:
+            rows = self.bridge.saves.campaign_projection()["rows"]
+            unlocked = {row["stage"] for row in rows if row["unlocked"]}
+            await self._satisfy_indices([i for i, stage in access if stage in unlocked], b"campaign_projection")
+            await self._observe_access_destination({stage for _, stage in access} & unlocked)
+
+    async def _observe_access_destination(self, stages):
+        context = self.coordinator.context
+        if not self.transport or not self.transport.supports(COMMAND_IDS["mission_access"]):
+            return
+        for stage in stages - self._access_diagnostics:
+            if STAGES[stage]["map"] != context.map_name:
+                continue
+            stage_id = STAGES[stage]["access_id"]
+            try:
+                result = await self.transport.observe(COMMAND_IDS["mission_access"], self.namespace,
+                                                      UUID(context.save_binding_id).bytes, stage_id=stage_id)
+                if result is not None:
+                    observation = mission_access_observation(result)
+                    expected = MissionAccess(observation.revision, stage_id, context.map_name)
+                    verified = (observation.destination_scope == self.coordinator._evidence_scope(context, self.namespace)
+                                and effect_confirmed(EffectExpectation(b"", observation.menu_scope, expected), observation))
+                    logger.info("CAMPAIGN_ACCESS_DESTINATION stage=%s verified=%s", stage_id, verified)
+            except (TransportError, TimeoutError, OSError, ValueError) as error:
+                logger.debug("CAMPAIGN_ACCESS_DESTINATION stage=%s unavailable=%s", stage_id, error)
+            self._access_diagnostics.add(stage)
+
+    def _receipt_owned(self, item, observation, hook_authorized, ammo_stage):
+        if item in ACCESS_IDS or item not in self.definitions:
+            return False
+        if item == MEAT_HOOK:
+            return hook_authorized
+        if item == 7770092:
+            return ammo_stage is not None and observation.confirms_repair(item, ammo_stage)
+        return classify_item_definition(self.definitions[item]) == "no_op" or observation.is_owned(item)
+
+    async def _satisfy_indices(self, indices, evidence):
+        for start in range(0, len(indices), 256):
+            await self.coordinator.satisfy(tuple(indices[start:start + 256]), evidence)
 
     async def _recover(self, snapshot):
-        for row in await self._rows():
-            if row.state in (CommandState.CONFIRMED, CommandState.REJECTED) or row.resolution is not None:
-                await self._ack(row)
-            elif row.state is CommandState.STALE:
-                await self.coordinator.recover(row.plan.command_id)
-                await self._ack(row)
-            elif _legacy_points(row):
-                await self._recover_legacy_points(row)
-            elif row.state in ACTIVE:
-                await self._recover_active(row, snapshot)
+        rows = await self._rows()
+        superseded = {row.plan.supersedes_id for row in rows if row.plan.supersedes_id}
+        for row in rows:
+            if row.plan.command_id not in superseded or not _mastery_mask(row.plan):
+                await self._recover_row(row, snapshot)
+
+    async def _recover_row(self, row, snapshot):
+        if row.state in (CommandState.CONFIRMED, CommandState.REJECTED) or row.resolution is not None:
+            await self._ack(row)
+        elif _ammo_capacity_rpc(row.plan) and snapshot.readback.observation.confirms_repair(*effect_identity(row.plan)):
+            await self._confirm_capacity(row)
+        elif row.state is CommandState.STALE:
+            await self.coordinator.recover(row.plan.command_id)
+            await self._ack(row)
+        elif _legacy_points(row):
+            await self._recover_legacy_points(row)
+        elif row.state in (*ACTIVE, CommandState.DEFERRED):
+            await self._recover_active(row, snapshot)
+
+    async def _confirm_capacity(self, row):
+        if row.attempt_count:
+            stored = await self.coordinator._attempt(row)
+            response = _stored_response(row.plan, stored, stored.result or stored.acceptance)
+            await self.coordinator._record(row, stored, CommandState.CONFIRMED, response,
+                                           proof=b"inventory_snapshot", missing_reason=None)
+        else:
+            change = CommandChange(row.plan.command_id, row.revision, CommandState.CONFIRMED, None, b"inventory_snapshot", None)
+            await self.ledger.apply(self.binding, (change,), (), ())
 
     async def _recover_active(self, row, snapshot):
         if row.attempt_count:
-            await self._recover_attempt(row, snapshot)
+            if not await self._recover_retained_grant(row, snapshot):
+                await self._recover_attempt(row, snapshot)
         elif row.plan.context_id != self.coordinator.context.context_id:
             original = await self.ledger.saved_context(self.key, row.plan.context_id)
             if not self.coordinator._same_context(original):
                 await self.coordinator.expire_unsent(row.plan.command_id)
+
+    async def _recover_retained_grant(self, row, snapshot):
+        if not (_mastery_mask(row.plan) or _ammo_capacity_rpc(row.plan)):
+            return False
+        stored = await self.coordinator._attempt(row)
+        response = await self._retained_response(row, stored)
+        if response is None:
+            return False
+        if _ammo_capacity_rpc(row.plan):
+            if not _capacity_dispatched(row, response):
+                return False
+            state = _capacity_state(row, snapshot.readback)
+        else:
+            state = _mastery_result(row.plan, response)
+        if state is None:
+            return False
+        proof = b"ammo_tier_below_stage" if state is CommandState.EFFECT_UNKNOWN and _ammo_capacity_rpc(row.plan) else b""
+        await self.coordinator._record(row, stored, state, response, proof=proof)
+        if state is CommandState.DEFERRED:
+            await self._retry_mastery(row, snapshot, response)
+        return True
+
+    async def _retained_response(self, row, stored):
+        response = _stored_response(row.plan, stored, stored.result or stored.acceptance)
+        if row.state is CommandState.EFFECT_UNKNOWN and (response is None or response.result is None):
+            raw = await self.ledger.retained_attempt_result(self.key, row.plan.command_id, stored.attempt.number)
+            response = _stored_response(row.plan, stored, raw) or response
+        if response and response.response["reply"]["dimensions"]["progress"] == Progress.TERMINAL:
+            return response
+        return None
+
+    async def _retry_mastery(self, row, snapshot, response):
+        mask = _mastery_mask(row.plan)
+        host = MASTERY_HOSTS[mask.bit_length() - 1]
+        if not snapshot.readback.observation.is_owned(host):
+            return
+        current = await self.ledger.command(self.key, row.plan.command_id)
+        if current.next_eligible_at and current.next_eligible_at > time.time_ns() // 1000:
+            return
+        replacement = await self.coordinator._replacement_plan(current, None)
+        replacement = replace(replacement, realization_key=f"mastery-host:{replacement.command_id}")
+        await self.ledger.resolve(self.binding, ManualResolution(row.plan.command_id, current.revision,
+                                  ResolutionAction.TRY_AGAIN, replacement, response.body))
 
     async def _recover_legacy_points(self, row):
         if row.state is CommandState.EFFECT_UNKNOWN:
@@ -1279,7 +1452,7 @@ class RoomDelivery:
 
     async def _ack(self, row):
         if (row.plan.command_id in self._acked or not row.attempt_count
-                or row.state not in (CommandState.CONFIRMED, CommandState.REJECTED, CommandState.EFFECT_UNKNOWN, CommandState.STALE)):
+                or row.state not in TERMINAL | {CommandState.DEFERRED}):
             return
         try:
             response = await self.coordinator.ack(row.plan.command_id)
@@ -1434,6 +1607,101 @@ def _matches_result(response, rule):
     return all(fields[key] == expected for key, expected in rule.items() if key in fields)
 
 
+def _mastery_mask(plan):
+    if plan.kind != "arsenal":
+        return 0
+    tag, payload = codec.decode_variant(COMMAND_IDS["arsenal"], plan.payload_revision, plan.payload)
+    mask = MASTERY_ITEM_BITS.get(effect_identity(plan)[0], 0)
+    return mask if tag == 4 and payload["masteries"] == mask else 0
+
+
+def _mastery_result(plan, response):
+    mask = _mastery_mask(plan)
+    result = response.result
+    if not mask or not result or not _full_grant_result(response):
+        return None
+    if result.get("kind") != 4 or not result.get("masteries_ap_after", 0) & mask:
+        return None
+    if result.get("outcome") in (0, 1, 2) and result.get("masteries_effective_after", 0) & mask:
+        return CommandState.CONFIRMED
+    return CommandState.DEFERRED if result.get("outcome") == 2 else None
+
+
+def _mastery_retry_at(command):
+    if command.plan.realization_key.startswith("mastery-host:"):
+        return command.next_eligible_at or time.time_ns() // 1000 + 30_000_000
+    return None
+
+
+def _full_grant_result(response):
+    dimensions = response.response["reply"]["dimensions"]
+    return (not response.response["error"] and not response.result.get("native_exception")
+            and (dimensions["progress"], dimensions["execution"], dimensions["retention"])
+            == (Progress.TERMINAL, Execution.ENTERED, Retention.FULL))
+
+
+def _ammo_capacity_rpc(plan):
+    if plan.kind != "command" or not plan.required or not plan.effect_key.startswith("7770092:"):
+        return False
+    tag, value = codec.decode_variant(COMMAND_IDS["command"], plan.payload_revision, plan.payload)
+    return tag == 1 and value["entity"] == f"ap_rpc_v3_7770092_{effect_identity(plan)[1]}"
+
+
+def _capacity_dispatched(command, response):
+    if not _dispatch_completed(command, response):
+        return False
+    result = response.result
+    return result is None or (result.get("kind"), result.get("outcome"), result.get("native_exception")) == (1, 1, 0)
+
+
+def _capacity_state(row, readback):
+    if readback is None:
+        return CommandState.DISPATCHED
+    observation = readback.observation
+    if observation.confirms_repair(*effect_identity(row.plan)):
+        return CommandState.CONFIRMED
+    if observation.get_state(7770092) == UNKNOWN and not _capacity_contradicted(row):
+        return CommandState.CONFIRMED
+    return CommandState.EFFECT_UNKNOWN
+
+
+def _capacity_contradicted(row):
+    if row.result == b"ammo_tier_below_stage":
+        return True
+    if not row.result.startswith(b'{"evidence":'):
+        return False
+    proof = json.loads(row.result).get("evidence", {}).get("observation", {})
+    item = proof.get("items", {}).get("7770092", {})
+    return item.get("state") in ("missing", "owned") and item["observed_stage"] <= effect_identity(row.plan)[1]
+
+
+def _stored_response(plan, stored, raw):
+    if not raw or not stored.attempt.reference:
+        return None
+    value, tail = codec._decode_type("command_response", raw, 0)
+    if value["reply"]["reference"] != codec.decode("command_reference", stored.attempt.reference):
+        return None
+    result = codec.decode(codec.COMMANDS[COMMAND_IDS[plan.kind]]["result"], raw[tail:]) if tail < len(raw) else None
+    return CommandResponse(value, result, raw)
+
+
+def _same_reply(previous, response):
+    if response is None:
+        return not previous
+    if previous == response.body:
+        return True
+    if not previous:
+        return False
+    try:
+        old, tail = codec._decode_type("command_response", previous, 0)
+    except ValueError:
+        return False
+    current = response.response
+    # querying a retained result updates its retrieval timestamp
+    execution = old["execution"] | {"retrieved_at_ms": current["execution"]["retrieved_at_ms"]}
+    return old | {"execution": execution} == current and previous[tail:] == response.body[tail:]
+
+
 def _inventory_confirmed(request, result):
     if request is None or result is None or result.get("native_exception", 0):
         return False
@@ -1531,11 +1799,6 @@ def _epoch_ownership(ownership, epoch, policies):
     return replace(ownership, acquisitions=acquisitions)
 
 
-def _access_observed(observation, item_id, scope):
-    access = MissionAccess(observation.revision, item_id, STAGES[ACCESS_IDS[item_id]]["map"])
-    return effect_confirmed(EffectExpectation(b"", scope, access), observation)
-
-
 def _persistent_missing(observation, item, stage):
     from doom_eap.contracts.inventory_domain import UNKNOWN
     if item == 7770904:
@@ -1595,7 +1858,9 @@ if TYPE_CHECKING:
     from doom_eap.runtime.inventory import InventoryOwnership, InventoryPlan
 
 
+MASTERY_HOSTS = (7770900, 7770900, 7770000, 7770000, 7770001, 7770001, 7770002,
+                 7770002, SUPER_SHOTGUN, 7770004, 7770004, 7770005, 7770005)
 TERMINAL = frozenset((CommandState.CONFIRMED, CommandState.REJECTED, CommandState.EFFECT_UNKNOWN, CommandState.STALE))
 COMMAND_IDS = {command["name"]: command_id for command_id, command in codec.COMMANDS.items()}
-REQUIRED_COMMANDS = (12, 18, 25, 29, 33, 37, 46, 53, 54, 55)
+REQUIRED_COMMANDS = (12, 18, 25, 29, 33, 37, 46, 53, 54)
 ACTIVE = (CommandState.PLANNED, CommandState.QUEUED, CommandState.DISPATCHED, CommandState.EFFECT_UNKNOWN)
