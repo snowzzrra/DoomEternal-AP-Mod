@@ -2216,7 +2216,8 @@ def _progressive_blood_punch(ownership, observation, ids):
 
 def _pending_effects(plan, obligations):
     blocked = _blocked_effects(obligations)
-    blocked.update((effect.item_id, effect.stage) for effect in obligations if effect.item_id in GATE_KEY_TO_MAP
+    blocked.update((effect.item_id, effect.stage) for effect in obligations
+                   if (effect.item_id in GATE_KEY_TO_MAP or effect.item_id == 7770092)
                    and effect.state is CommandState.CONFIRMED)
     return replace(plan, commands=tuple(command for command in plan.commands
                                        if (command.item_id, command.stage) not in blocked))
@@ -2560,6 +2561,8 @@ def _capacities(result):
     items = {}
     for item_id, family in fields:
         tier = result.get(f"{family}_tier_after", 255)
+        if item_id == 7770092 and tier == 255:
+            tier = result.get("ammo_tier_before", 255)
         if type(tier) is int and 0 <= tier <= 4:
             items[item_id] = _item(item_id, tier, stage=tier)
     return items
