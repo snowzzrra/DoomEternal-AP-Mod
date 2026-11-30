@@ -39,9 +39,12 @@ class IdentityMismatch(TransportError):
 
 
 class WireError(TransportError):
-    def __init__(self, result: int):
+    def __init__(self, result: int, operation: Operation):
         self.result = result
-        super().__init__(f"Core wire error: {result}")
+        self.operation = operation.name.lower()
+        self.reason = next((error["name"] for error in codec.SCHEMA["protocol"]["wire_errors"]
+                            if error["id"] == result), "unknown")
+        super().__init__(f"{self.operation}: {self.reason} ({result})")
 
 
 @dataclass(frozen=True)
@@ -235,7 +238,7 @@ class NativeTransport:
             raise ValueError("Invalid transport response header")
         data = await process.stdout.readexactly(response["payload_length"])
         if response["result"]:
-            raise WireError(response["result"])
+            raise WireError(response["result"], operation)
         return data
 
     async def _stop(self) -> None:

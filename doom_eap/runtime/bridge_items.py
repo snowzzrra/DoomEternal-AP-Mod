@@ -61,7 +61,7 @@ from doom_eap.runtime.inventory import (
     validate_session_receipt_prefix,
 )
 from doom_eap.runtime.ledger import LedgerError
-from doom_eap.runtime.native_transport import StaleNativeResult, TransportError
+from doom_eap.runtime.native_transport import StaleNativeResult, TransportError, WireError
 from doom_eap.runtime.observers import (
     BOOTSTRAP_ACTIONS,
     BOOTSTRAP_REVISION,
@@ -109,23 +109,38 @@ def compile_receipt_plan(request: ReceiptIntent, facts: ReceiptFeedbackFacts, st
     return ReceiptPlan(tuple(commands), plan.description)
 
 
+def _native_safe_gameplay(evidence):
+    return evidence is not None and evidence.state == "gameplay" and evidence.native_safe
+
+
 class ItemRuntime:
     def __init__(self, context):
         self.ctx = context
         self._ammo_publish_lock = asyncio.Lock()
         self._last_ammo_attempt = None
+        self._native_wait = None
 
     async def _owner_reconcile(self, evidence, *, selected=None):
-        from doom_eap.runtime.ledger import LedgerError
-        from doom_eap.runtime.native_transport import TransportError
         if self.ctx.room_delivery is None:
             return None, 'Return to DOOM and unpause within 30 seconds. Inventory resync is waiting for safe gameplay.'
         try:
-            return await self.ctx.room_delivery.reconcile(evidence, selected=selected)
+            result = await self.ctx.room_delivery.reconcile(evidence, selected=selected)
         except (LedgerError, TransportError, OSError, TimeoutError, WebSocketException) as error:
+            if isinstance(error, WireError) and error.reason == "capability_unavailable":
+                message = f"{player_text('common', 'waiting_for_game')} ({error.operation}: {error.reason})"
+                if self._native_wait != message:
+                    bridge_config.logger.info("DELIVERY_NATIVE_WAIT operation=%s reason=%s", error.operation, error.reason)
+                    bridge_config.emit_launcher_event("item_history_status", status="waiting", message=message)
+                self._native_wait = message
+                return None, message
+            self._native_wait = None
             bridge_config.logger.error("DELIVERY_BLOCKED error=%s", error)
             bridge_config.emit_launcher_event("item_history_status", status="blocked", message=player_text("launcher.items", "unavailable"))
             return None, player_text("launcher.items", "unavailable")
+        if self._native_wait and result[1] is None:
+            self._native_wait = None
+            bridge_config.emit_launcher_event("item_history_status", status="ready", message=player_text("common", "ready"))
+        return result
 
     async def _send_runtime_command(self, command, *, coalesce_key, expected_map=None, **options):
         from doom_eap.runtime.inventory import WeaponPointsBlocked
@@ -213,6 +228,10 @@ class ItemRuntime:
             owner = self.ctx.room_delivery
             context = owner.coordinator.context if owner and owner.coordinator else None
             if context is None:
+                return
+            evidence = bridge_saves.read_gameplay_save_evidence()
+            if not _native_safe_gameplay(evidence):
+                self._last_ammo_attempt = None
                 return
             connected = owner.can_spend and self.ctx._room_session_authoritative and owner.current()
             snapshot = owner.balance
@@ -1046,7 +1065,7 @@ class ItemRuntime:
         evidence = bridge_saves.read_gameplay_save_evidence()
         return read_transient_runtime(
             self.ctx.base_directory, self.ctx.state_key,
-            evidence is not None and evidence.state == "gameplay" and evidence.native_safe
+            _native_safe_gameplay(evidence)
             and not self.ctx.save_observer.readiness.frozen
             and getattr(getattr(self.ctx, "_checkpoint_recovery", None), "state", None) == CheckpointRecoveryState.READY,
         )
@@ -1100,9 +1119,7 @@ class ItemRuntime:
         if context is not None and context.campaign != "Base":
             return (await self.authored_map_runtime_ready(evidence))
         return bool(
-            evidence is not None
-            and evidence.state == "gameplay"
-            and evidence.native_safe
+            _native_safe_gameplay(evidence)
             and self.ctx.saves.has_authoritative_save_proof()
         )
 
