@@ -2,14 +2,19 @@
 
 import copy
 import hashlib
+import json
 import math
 import re
+from functools import cache
+from itertools import chain
+from typing import NamedTuple
 
-from doom_eap.content.enemy_species import validate_enemy_speed_percent
+from doom_eap.content.enemy_species import enemy_spawn_mask, validate_enemy_speed_percent
 from doom_eap.content.native_enemy_plan import native_body_name, native_recipe_metadata
 from tools.maps.ap_map_generator import entity_definition_index, find_entity_block_bounds
 from tools.maps.encounter_catalog import (
     ENTITY_HEADER,
+    ROOT,
     SPAWN_CLASSES,
     entity_records,
     list_items,
@@ -22,6 +27,7 @@ from tools.maps.native_enemy_inventory import _protection, _spawn_constraints
 
 MAX_POSITION_DIAGNOSTICS_PER_MAP = 512
 MAX_POSITION_DIAGNOSTICS = MAX_POSITION_DIAGNOSTICS_PER_MAP * 64
+_FORCED_TRAVERSAL = {'AIOVERRIDE_FORCE_MOVE_TO_TRAVERSAL', 'AIOVERRIDE_FORCE_TELEPORT_TO_TRAVERSAL'}
 
 
 class RecipeMaterializationError(ValueError):
@@ -392,27 +398,18 @@ def _functional_sources(source, cache=None):
     return properties, reachable, records
 
 
-def _entrance_endpoint_fullmatch(animation, edit, position):
-    if animation == 'monster_closet_rand' or re.fullmatch(r'sneaky_spawn_\d+', animation):
-        return dict(position)
-    jump = re.fullmatch(r'jump_forward_(\d+)(?:_(up|down)_(\d+))?', animation)
-    if not jump:
-        return None
-    forward = edit.get('spawnOrientation', {}).get('mat', {}).get('mat[0]', {'x': 1})
-    # animation distances are centimeters; map positions are meters.
-    result = {axis: position.get(axis, 0) + forward.get(axis, int(axis == 'x')) * int(jump[1]) / 100
-              for axis in ('x', 'y', 'z')}
-    if jump[2]:
-        result['z'] += int(jump[3]) / (100 if jump[2] == 'up' else -100)
-    return result if all(map(math.isfinite, result.values())) else None
+def _traversal_entrance(edit):
+    spawn = edit.get('spawnEditable', {})
+    animation = spawn.get('spawnAnim', '')
+    return (bool(edit.get('portal')) or spawn.get('aiStateOverride') in _FORCED_TRAVERSAL
+            or '/traversal/' in animation or '/traversals/' in animation
+            or animation.rsplit('/', 1)[-1].startswith('jump_forward_'))
 
 
-def _entrance_endpoint(edit):
+def _uses_spawn_origin(edit):
     animation = edit.get('spawnEditable', {}).get('spawnAnim', '').rsplit('/', 1)[-1]
-    position = edit.get('spawnPosition', {})
-    if 'spawnPosition' not in edit or not all(math.isfinite(position.get(axis, 0)) for axis in ('x','y','z')):
-        return None
-    return _entrance_endpoint_fullmatch(animation, edit, position)
+    return _traversal_entrance(edit) or (not edit.get('bindInfo') and
+        (animation == 'monster_closet_rand' or re.fullmatch(r'sneaky_spawn_\d+', animation)))
 
 
 def _ground_edit(name, records, verified):
@@ -587,22 +584,21 @@ def _choose_entrance_landing(anchors, choices, fallback_owners, floor_overrides,
     spawn = edit.get('spawnEditable', {})
     if _fixed_entrance_landing(name, floor_overrides, records, ground, choices, 'Cultist combat floor differs from the source'):
         return
-    if spawn.get('aiStateOverride') in {'AIOVERRIDE_FORCE_MOVE_TO_TRAVERSAL', 'AIOVERRIDE_FORCE_TELEPORT_TO_TRAVERSAL'}:
+    if spawn.get('aiStateOverride') in _FORCED_TRAVERSAL:
         target = _traversal_landing_target(name, positions, records, spawn)
         traversal = records.get(target, {})
         if (_is_traversal_landing(positions, target, traversal)):
             choices.setdefault(name, []).append(((0, target), target))
             return
-    if not needs_floor and edit.get('spawnEditable', {}).get('aiStateOverride') not in {
+    if _fixed_entrance_landing(name, portal_floors, records, ground, choices, 'Atlantica portal floor differs from the source'):
+        return
+    if name in positions and _uses_spawn_origin(edit):
+        choices.setdefault(name, []).append(((0, name), name))
+        return
+    if not needs_floor and spawn.get('aiStateOverride') not in {
             'AIOVERRIDE_PLAY_ENTRANCE_ANIMATION', 'AIOVERRIDE_PLAY_ENTRANCE_ANIMATION_WITH_CORRECTION',
             'AIOVERRIDE_ENTRANCE_ANIM_NO_ENEMIES', 'AIOVERRIDE_SPAWN_ANIM_IDLE',
             'AIOVERRIDE_FORCE_MOVE_TO_TRAVERSAL', 'AIOVERRIDE_FORCE_TELEPORT_TO_TRAVERSAL'}:
-        return
-    # the portal animation's name does not describe its final floor position.
-    if _fixed_entrance_landing(name, portal_floors, records, ground, choices, 'Atlantica portal floor differs from the source'):
-        return
-    if not edit.get('bindInfo') and _entrance_endpoint(edit) is not None:
-        choices.setdefault(name, []).append(((0, name), name))
         return
     return _nearest_entrance_landing(anchors, choices, edit, fallback_owners, name, owners, pickups, positions, recipe, scope)
 
@@ -628,7 +624,7 @@ def _entrance_landings(recipes, records, *, map_key=None):
                 for body in recipe['bodies'])
         for name in points[recipe['binding'].get('reference', '')]:
             _choose_entrance_landing(anchors, choices, fallback_owners, floor_overrides, ground, name, needs_floor, owners, pickups, portal_floors, positions, recipe, records, scope)
-    return {name:min(options)[1] for name,options in choices.items()}
+    return {name:min(options)[1] for name,options in choices.items()}, points
 
 
 def _body_definitions(recipe, settings):
@@ -651,11 +647,28 @@ def _body_definitions(recipe, settings):
             raise ValueError("Unexpected native partial credit definition")
 
 
+def _recipe_landing_position(recipe, original, landing):
+    entry, destination, masks = landing
+    positions = []
+    for body in recipe['bodies']:
+        mask = enemy_spawn_mask(body['spawn_type'])
+        if mask == recipe['logical_mask']:
+            positions.append(entry)
+        else:
+            positions.append(destination if mask in masks else original)
+    first = next(iter(positions), entry)
+    return first if all(position == first for position in positions) else None
+
+
 def _spawn_position(name, row, landing_positions, map_key, recipe):
     original = row['edit'].get('spawnPosition')
     if original is None:
         return None
-    final = {axis: landing_positions.get(name, original).get(axis, 0) for axis in ('x', 'y', 'z')}
+    position = _recipe_landing_position(recipe, original, landing_positions[name]) if name in landing_positions else original
+    if position is None:
+        return {'map': map_key, 'recipe': recipe['origin'], 'source': name[:160],
+                'position': None, 'relocated': None, 'reason': 'runtime_selected_position'}
+    final = {axis: position.get(axis, 0) for axis in ('x', 'y', 'z')}
     return {'map': map_key, 'recipe': recipe['origin'], 'source': name[:160],
             'position': final, 'relocated': final != {axis: original.get(axis, 0) for axis in ('x', 'y', 'z')}}
 
@@ -666,15 +679,13 @@ def _spawn_references(row, records):
     return [value for _, value in walk_values(row['edit']) if isinstance(value, str) and value in records]
 
 
-def _position_diagnostic_limit(map_key, diagnostics, compatible):
-    if diagnostics is None or compatible:
-        return 0
+def _position_diagnostic_limit(map_key, diagnostics):
     remaining = max(0, MAX_POSITION_DIAGNOSTICS_PER_MAP - sum(row['map'] == map_key for row in diagnostics))
     return min(len(diagnostics) + remaining, MAX_POSITION_DIAGNOSTICS)
 
 
-def _record_spawn_positions(reference, records, landing_positions, map_key, recipe, diagnostics, compatible):
-    limit = _position_diagnostic_limit(map_key, diagnostics, compatible)
+def _record_spawn_positions(reference, records, landing_positions, map_key, recipe, diagnostics):
+    limit = _position_diagnostic_limit(map_key, diagnostics)
     if not limit:
         return
     visited, pending, initial_count = set(), [reference], len(diagnostics)
@@ -754,23 +765,18 @@ def _materialize_native_recipe_definitions_library(definitions, generated, map_k
     return library, metadata, values
 
 
-def _materialize_native_recipe_definitions_anchor(helper, landing, names, point, records):
-    names.add(helper)
+def _landing_pose(landing, point, records):
     anchor = records[landing]
     edit = {key: anchor['edit'][key] for key in ('spawnPosition', 'spawnOrientation') if key in anchor['edit']}
-    endpoint = _entrance_endpoint(anchor['edit'])
-    if endpoint is not None:
-        edit['spawnPosition'] = endpoint
     if ('traversalEndpoint' in anchor['edit'] and
-            records[point]['edit'].get('spawnEditable', {}).get('aiStateOverride') in
-            {'AIOVERRIDE_FORCE_MOVE_TO_TRAVERSAL', 'AIOVERRIDE_FORCE_TELEPORT_TO_TRAVERSAL'}):
+            records[point]['edit'].get('spawnEditable', {}).get('aiStateOverride') in _FORCED_TRAVERSAL):
         endpoint = anchor['edit']['traversalEndpoint']
         matrix = anchor['edit'].get('spawnOrientation', {}).get('mat', {})
         edit['spawnPosition'] = {axis: anchor['edit']['spawnPosition'].get(axis, 0) + sum(
             endpoint.get(local, 0) * matrix.get(f'mat[{index}]', {}).get(axis, int(axis == local))
             for index, local in enumerate(('x', 'y', 'z'))) for axis in ('x', 'y', 'z')}
-        if not all(math.isfinite(value) for value in edit['spawnPosition'].values()):
-            raise ValueError('Native traversal landing is not finite')
+    if not all(map(math.isfinite, edit['spawnPosition'].values())):
+        raise ValueError('Native traversal landing is not finite')
     return edit
 
 
@@ -792,19 +798,91 @@ def _materialize_native_recipe_definitions_damage_percent(attributes, baseline, 
     return clone
 
 
-def _build_landing_definitions(generated, map_key, names, records, stage):
-    landing_positions = {}
-    for point, landing in sorted(_entrance_landings(stage['recipes'], records, map_key=map_key).items()):
-        helper = 'ap_v070_landing_' + _functional_token(point)
-        if helper in names:
-            raise ValueError('Duplicate native entrance landing')
-        edit = _materialize_native_recipe_definitions_anchor(helper, landing, names, point, records)
-        edit['spawnEditableShared'] = {'groupName': helper}
-        landing_positions[point] = edit.get('spawnPosition')
-        generated.append('entity {\n\tentityDef ' + helper + ' {\n\t\tinherit = "target/spawn";\n'
-            '\t\tclass = "idTarget_Spawn";\n\t\tedit = ' +
-            _render(edit, 2) + '\n\t}\n}')
-    return landing_positions
+@cache
+def _body_animation_webs():
+    bodies = json.loads((ROOT / 'content/catalog/native_enemy_assets.json').read_bytes())['bodies']
+    return {key: {asset['name'] for asset in body['assets']
+                  if asset['mapResourceType'] == 'animWeb' and asset['name'].startswith('animweb/characters/')}
+            for key, body in bodies.items()}
+
+
+def _donor_animation_webs(donors):
+    webs = {}
+    for (_, _, checksum), (_, record, _) in donors.items():
+        webs[checksum] = tuple(web + '/' for web in _body_animation_webs().get(checksum, ()))
+        if webs[checksum]:
+            continue
+        spawn = record['edit'].get('aiEditable', {}).get('spawnSettings', {})
+        family = re.match(r'animweb/characters/[^/]+/[^/]+/', spawn.get('entranceAnimPath', ''))
+        if family:
+            webs[checksum] = (family[0],)
+    return webs
+
+
+class _SpawnReplacement(NamedTuple):
+    traversal: bool
+    logical: str
+    physical: set[str]
+
+
+def _substitute_landings(recipes, points, records, requests):
+    bodies = {}
+    for recipe in recipes:
+        substitutes = {(body['spawn_type'], body['ai']['sha256']) for body in recipe['bodies']
+                       if enemy_spawn_mask(body['spawn_type']) != recipe['logical_mask']}
+        if not substitutes:
+            continue
+        binding = recipe['binding']
+        targets = points.get(binding.get('reference'), ())
+        for point in targets:
+            bodies.setdefault(point, set()).update(substitutes)
+        if binding['mode'] == 'event':
+            alias = 'ap_v070_request_r' + recipe['origin']
+            traversal = any(_traversal_entrance(records[point]['edit']) for point in targets)
+            replacement = _SpawnReplacement(traversal, recipe['selected_spawn_type'], set())
+            by_alias = requests.setdefault(binding['entity'], {})
+            by_alias.setdefault(alias, replacement).physical.update(kind for kind, _ in substitutes)
+    return bodies
+
+
+def _emit_landing(generated, names, helper, pose, target):
+    if helper in names:
+        raise ValueError('Duplicate native entrance landing')
+    names.add(helper)
+    edit = {**pose, 'spawnEditableShared': {'groupName': target}}
+    generated.append('entity {\n\tentityDef ' + helper + ' {\n\t\tinherit = "target/spawn";\n'
+        '\t\tclass = "idTarget_Spawn";\n\t\tedit = ' + _render(edit, 2) + '\n\t}\n}')
+
+
+def _destination_masks(bodies, animation, webs):
+    return sorted({enemy_spawn_mask(kind) for kind, donor in bodies if not animation.startswith(webs[donor])})
+
+
+def _emit_point_landings(generated, names, records, point, landing, bodies, webs):
+    helper = 'ap_v070_landing_' + _functional_token(point)
+    edit = records[point]['edit']
+    traversal = _traversal_entrance(edit)
+    anchor = point if traversal else landing
+    pose = _landing_pose(anchor, point, records)
+    _emit_landing(generated, names, helper, pose, anchor if records[anchor]['edit'].get('bindInfo') else helper)
+    destination = pose if landing == anchor else _landing_pose(landing, point, records)
+    animation = records[landing]['edit'].get('traversalAnim') or edit.get('spawnEditable', {}).get('spawnAnim', '')
+    masks = ()
+    if traversal or point != landing:
+        masks = _destination_masks(bodies, animation if traversal else '', webs)
+    for mask in masks:
+        marker = f'{helper}_{mask:016x}'
+        _emit_landing(generated, names, marker, destination, landing if records[landing]['edit'].get('bindInfo') else marker)
+    return pose['spawnPosition'], destination['spawnPosition'], masks
+
+
+def _build_landing_definitions(generated, map_key, names, records, stage, requests, donors):
+    recipes = [*stage['recipes'], *stage.get('compatibility_recipes', ()), *stage.get('counter_recipes', ())]
+    landings, points = _entrance_landings(recipes, records, map_key=map_key)
+    bodies = _substitute_landings(recipes, points, records, {} if requests is None else requests)
+    webs = _donor_animation_webs(donors)
+    return {point: _emit_point_landings(generated, names, records, point, landing, bodies.get(point, ()), webs)
+            for point, landing in sorted(landings.items())}
 
 
 def _append_functional_variants(clone, functional, functional_libraries, generated, name, names, source_names):
@@ -852,14 +930,13 @@ def _append_body_library(generated, names, prefix, recipe, recipe_definitions):
         _render({"entityDefs": values, "initialEntityDefs": values}, 2) + '\n\t}\n}')
 
 
-def _build_body_libraries(definitions, diagnostics, donor_indexes, donors, emitted_bodies, functional, functional_libraries, generated, landing_positions, map_key, names, reachable, records, settings, source_maps, stage):
+def _build_body_libraries(definitions, donor_indexes, donors, emitted_bodies, functional, functional_libraries, generated, names, reachable, settings, source_maps, stage):
     clones = {}
     for recipe, compatible, prefix in ([(recipe, False, 'ap_v070_bodies_r') for recipe in stage['recipes']] +
             [(recipe, True, 'ap_v070_compat_r') for recipe in stage.get('compatibility_recipes', [])] +
             [(recipe, True, 'ap_v070_counter_r') for recipe in stage.get('counter_recipes', [])]):
         recipe_definitions = []
         reference = recipe["binding"].get("reference", recipe["binding"].get("entity", ""))
-        _record_spawn_positions(reference, records, landing_positions, map_key, recipe, diagnostics, compatible)
         source_names = sorted(reachable(reference)) if recipe["family"] != "summon" else []
         if recipe["physical_count"] != len(recipe["bodies"]):
             raise ValueError("Native recipe body quantity differs")
@@ -879,7 +956,7 @@ def _validate_recipe_source(map_key, plan, source, stage):
         raise ValueError("Invalid native recipe fingerprint")
 
 
-def materialize_native_recipe_definitions(source, map_key, plan, source_maps, *, enemy_revision=2, diagnostics=None, source_records=None):
+def materialize_native_recipe_definitions(source, map_key, plan, source_maps, *, enemy_revision=2, diagnostics=None, source_records=None, traversal_requests=None):
     stage = plan["maps"][map_key]
     settings = {**stage, "revision": enemy_revision}
     _validate_recipe_source(map_key, plan, source, stage)
@@ -889,10 +966,16 @@ def materialize_native_recipe_definitions(source, map_key, plan, source_maps, *,
     if plan.get('revision', 0) >= 17:
         _materialize_native_recipe_definitions_groups(generated, stage)
     functional, reachable, records = _functional_sources(source, source_records)
-    landing_positions = _build_landing_definitions(generated, map_key, names, records, stage)
     functional_libraries = {}
     emitted_bodies = {}
-    _build_body_libraries(definitions, diagnostics, donor_indexes, donors, emitted_bodies, functional, functional_libraries, generated, landing_positions, map_key, names, reachable, records, settings, source_maps, stage)
+    body_libraries = []
+    _build_body_libraries(definitions, donor_indexes, donors, emitted_bodies, functional, functional_libraries, body_libraries, names, reachable, settings, source_maps, stage)
+    landing_positions = _build_landing_definitions(generated, map_key, names, records, stage, traversal_requests, donors)
+    generated.extend(body_libraries)
+    if diagnostics is not None:
+        for recipe in stage['recipes']:
+            binding = recipe['binding']
+            _record_spawn_positions(binding.get('reference', binding.get('entity', '')), records, landing_positions, map_key, recipe, diagnostics)
     if functional_libraries:
         functional_libraries[""] = []
     for source_name, variants in sorted(functional_libraries.items()):
@@ -1254,9 +1337,107 @@ def _materialize_recipe_binding(aliases, changes, map_key, names, owners, plan, 
     return _materialize_native_event(aliases, binding, changes, names, owners, profiles, recipe, source, source_index, source_records)
 
 
+_LABELLED_SPAWNS = {'spawnSingleAI', 'spawnAI', 'staggeredAISpawn', 'maintainAICount'}
+_SPAWN_GROUP_ARGS = {
+    'spawnSingleAI': ((0, 1, 2),), 'spawnAI': ((0, 2, 3),), 'staggeredAISpawn': ((0, 2, 3),),
+    'maintainAICount': ((0, 5, 6),), 'spawnArchvile': (('ENCOUNTER_SPAWN_ARCHVILE', 0, 2),),
+    'spawnBuffPod': (('ENCOUNTER_SPAWN_BUFF_POD', 0, 1),), 'spawnSpirit': (('ENCOUNTER_SPAWN_SPIRIT', 0, 2),),
+    'spawnPossessedAI': ((0, 1, 2), ('ENCOUNTER_SPAWN_SPIRIT', 3, 5)),
+}
+
+
+def _event_spawn_groups(call, path, requests):
+    args = list_items(call.get('args'))
+    for kind, point, label in _SPAWN_GROUP_ARGS.get(call['eventDef'], ()):
+        mask = args[kind]['eEncounterSpawnType_t'] if isinstance(kind, int) else kind
+        target = args[point]['entity']
+        if target in requests:
+            mask = requests[target].logical
+        group = args[label]['string']
+        # special calls carry their authored labels in the frozen recipe metadata.
+        field = (*path, 'args', f'item[{label}]', 'string') if call['eventDef'] in _LABELLED_SPAWNS else None
+        yield frozenset(mask.replace('|', ' ').split()), target, group, field
+
+
+def _traversal_wait_label(groups, matching, kind):
+    default = 'ap_v070_wait_' + kind.removeprefix('ENCOUNTER_SPAWN_').lower()
+    labels = {(group or default) if field and mask == {kind} else group for mask, _, group, field in matching}
+    if len(labels) != 1:
+        return None
+    shared, = labels
+    if any(shared == group_label and mask != {kind} for mask, _, group_label, _ in groups):
+        return None
+    return shared
+
+
+def _script_traversal_waits(row, script, requests):
+    active, groups, waits = [], [], []
+    for index, event in enumerate(list_items(row.get('events'))):
+        call = event['eventCall']
+        path = ('encounterComponent', 'entityEvents', f'item[{script}]', 'events', f'item[{index}]', 'eventCall')
+        producers = list(_event_spawn_groups(call, path, requests))
+        groups.extend(producers)
+        active.extend(producers)
+        if call['eventDef'] not in {'waitAIRemaining', 'waitKillCount', 'waitAIHealthLevel'}:
+            continue
+        args = call['args']
+        kind, label = args['item[0]']['eEncounterSpawnType_t'], args['item[2]']['string']
+        if kind != 'ENCOUNTER_SPAWN_ANY':
+            waits.append((path, kind, label, active.copy()))
+        elif call['eventDef'] == 'waitAIRemaining' and args['item[1]']['int'] == 0 and not label:
+            active.clear()
+    return groups, waits
+
+
+def _physical_wait_types(groups, matching, label, requests):
+    physical = set().union(*(requests[point].physical for _, point, _, _ in matching if point in requests))
+    for row in groups:
+        mask, point, group, _ = row
+        if row in matching or (label and label != group):
+            continue
+        other = mask.union(requests[point].physical) if point in requests else mask
+        if 'ENCOUNTER_SPAWN_ANY' in other or not physical.isdisjoint(other):
+            return set()
+    return physical
+
+
+def _wait_sources(active, kinds, label):
+    return [row for row in active if (not label or row[2] == label)
+            and (not kinds.isdisjoint(row[0]) or 'ENCOUNTER_SPAWN_ANY' in row[0])]
+
+
+def _rewrite_traversal_wait(path, kind, label, active, groups, requests):
+    kinds = set(kind.replace('|', ' ').split())
+    matching = _wait_sources(active, kinds, label)
+    if not any(requests[point].traversal for _, point, _, _ in matching if point in requests):
+        return {}
+    field = (*path, 'args', 'item[0]', 'eEncounterSpawnType_t')
+    shared = _traversal_wait_label(groups, matching, kind)
+    if shared:
+        edits = {source: shared for _, _, existing, source in matching if not existing}
+        return {**edits, field: 'ENCOUNTER_SPAWN_ANY', (*path, 'args', 'item[2]', 'string'): shared}
+    physical = _physical_wait_types(groups, matching, label, requests)
+    return {field: ' '.join(sorted(kinds | physical))} if physical - kinds else {}
+
+
+def _scope_traversal_waits(block, owner, requests):
+    rows = list_items(owner['edit']['encounterComponent']['entityEvents'])
+    scripts = [_script_traversal_waits(row, i, requests) for i, row in enumerate(rows)]
+    groups = list(chain.from_iterable(producers for producers, _ in scripts))
+    edits = {}
+    for index, (_, waits) in enumerate(scripts):
+        others = [g for j, (producers, _) in enumerate(scripts) if j != index for g in producers]
+        for path, kind, label, active in waits:
+            edits.update(_rewrite_traversal_wait(path, kind, label, active + others, groups, requests))
+    for field, value in edits.items():
+        block = _edit(block, field, value)
+    return block
+
+
 def materialize_native_recipe_calls(source, map_key, plan, source_maps, *, enemy_revision=2, diagnostics=None):
-    source_records = {}
-    prepared = materialize_native_recipe_definitions(source, map_key, plan, source_maps, enemy_revision=enemy_revision, diagnostics=diagnostics, source_records=source_records)
+    source_records, traversal_requests = {}, {}
+    prepared = materialize_native_recipe_definitions(source, map_key, plan, source_maps, enemy_revision=enemy_revision,
+        diagnostics=diagnostics, source_records=source_records, traversal_requests=traversal_requests)
     names = {name for name, _, _ in ENTITY_HEADER.findall(prepared)}
     changes, aliases = {}, []
     source_index = entity_definition_index(source)
@@ -1265,4 +1446,8 @@ def materialize_native_recipe_calls(source, map_key, plan, source_maps, *, enemy
     _append_refill_aliases(aliases, map_key, names, plan, source, source_records)
     for recipe in plan["maps"][map_key]["recipes"]:
         _materialize_recipe_binding(aliases, changes, map_key, names, owners, plan, profiles, recipe, source, source_index, source_records)
+    for name, requests in traversal_requests.items():
+        if any(request.traversal for request in requests.values()):
+            start, end, block = changes[name]
+            changes[name] = start, end, _scope_traversal_waits(block, owners[name], requests)
     return _materialize_native_recipe_calls_fragments(aliases, changes, map_key, plan, prepared, source)
