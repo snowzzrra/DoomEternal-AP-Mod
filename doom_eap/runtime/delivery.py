@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import time
+from contextlib import contextmanager
 from dataclasses import asdict, replace
 from enum import Enum, IntEnum
 from pathlib import Path
@@ -651,6 +652,7 @@ class DeliveryPlans:
         self.commands = []
         self.sources = {}
         self.by_item = {}
+        self.pending_sources = {}
         for acquisition in ownership.acquisitions:
             self.by_item.setdefault(acquisition.item_id, []).append(acquisition.source_key)
 
@@ -663,6 +665,15 @@ class DeliveryPlans:
         kind = SourceKind.DERIVED_FACT if key.startswith("derived:") else SourceKind.STARTING_GRANT
         self.sources[identity] = EffectSource(identity, kind, key, str(item_id).encode("ascii"))
         return None, identity
+
+    @contextmanager
+    def encoding(self, item_id, stage, source_key=None):
+        try:
+            yield
+        except (KeyError, TypeError, ValueError, OverflowError) as error:
+            source = self._source(item_id, stage, source_key)
+            self.pending_sources[source] = item_id
+            logger.warning("DELIVERY_ENCODING_DEFERRED item=%s stage=%s source=%s reason=%s", item_id, stage, source, error)
 
     def add(self, item_id, stage, ordinal, kind, tag, payload, *, source_key=None, acquisition=False, realization=None):
         receipt, local = self._source(item_id, stage, source_key)
@@ -706,29 +717,38 @@ class DeliveryPlans:
     def compile(self, plan, *, selected=None, hook_authorized=False):
         if plan.reconciliation is not None:
             for ordinal, command in enumerate(plan.reconciliation.commands):
-                self.persistent(command, ordinal)
-        for effect in plan.native_effects:
-            if effect.kind is NativeEffectKind.MASTERY:
-                self.add(effect.item_id, effect.stage, 0, "arsenal", 3, {"masteries": effect.mask})
-            else:
-                compiled = compile_item_delivery_plan(effect.item_id, self.definitions, stage=effect.stage)
-                for command in compiled.commands:
-                    self.console(effect.item_id, effect.stage, command.index, command.command)
+                with self.encoding(command.item_id, command.stage):
+                    self.persistent(command, ordinal)
+        self._compile_native_effects(plan.native_effects)
         for acquisition in plan.acquisitions:
-            if acquisition.item_id == 7770903:
-                self.add(acquisition.item_id, 0, 0, "weapon_points", 1, {"amount": 3},
-                         source_key=acquisition.source_key, acquisition=True)
-            for command in acquisition.commands:
-                self.console(acquisition.item_id, command.index, command.index, command.command,
+            with self.encoding(acquisition.item_id, 0, acquisition.source_key):
+                if acquisition.item_id == 7770903:
+                    self.add(acquisition.item_id, 0, 0, "weapon_points", 1, {"amount": 3},
                              source_key=acquisition.source_key, acquisition=True)
+                for command in acquisition.commands:
+                    self.console(acquisition.item_id, command.index, command.index, command.command,
+                                 source_key=acquisition.source_key, acquisition=True)
+        with self.encoding(MEAT_HOOK, 0):
+            self._plan_meat_hook(selected, hook_authorized)
         self._dependencies(plan.dependencies)
-        self._plan_meat_hook(selected, hook_authorized)
-        return tuple({c.command_id: c for c in self.commands}.values()), tuple(self.sources.values())
+        self.commands = list({c.command_id: c for c in self.commands
+                              if (c.receipt_index, c.local_source_id) not in self.pending_sources}.values())
+        return tuple(self.commands), tuple(s for s in self.sources.values() if (None, s.source_id) not in self.pending_sources)
+
+    def _compile_native_effects(self, effects):
+        for effect in effects:
+            with self.encoding(effect.item_id, effect.stage):
+                if effect.kind is NativeEffectKind.MASTERY:
+                    self.add(effect.item_id, effect.stage, 0, "arsenal", 4, {"masteries": effect.mask})
+                else:
+                    compiled = compile_item_delivery_plan(effect.item_id, self.definitions, stage=effect.stage)
+                    for command in compiled.commands:
+                        self.console(effect.item_id, effect.stage, command.index, command.command)
 
     def _plan_meat_hook(self, selected, authorized):
         if MEAT_HOOK not in self.by_item or (selected is not None and MEAT_HOOK not in selected):
             return
-        grant = any(c.kind == "command" and effect_identity(c)[0] == MEAT_HOOK for c in self.commands)
+        grant = any(c.required and c.kind == "command" and effect_identity(c)[0] == MEAT_HOOK for c in self.commands)
         authorize = self.observation.is_owned(SUPER_SHOTGUN) and not authorized
         receipt, _ = self._source(MEAT_HOOK, 0)
         if authorize:
@@ -739,18 +759,38 @@ class DeliveryPlans:
                     self.observation.get_state(MEAT_HOOK), grant, authorize)
 
     def _dependencies(self, dependencies):
-        by_effect = {effect_identity(c): c.command_id for c in self.commands}
+        by_effect = {effect_identity(c): c.command_id for c in self.commands if c.required}
+        self._defer_dependents(dependencies, by_effect)
         commands = []
         for command in self.commands:
             item_id, stage = effect_identity(command)
-            dependency = next((d for d in dependencies if (d.item_id, d.stage) == (item_id, stage)), None)
+            dependency = next((d for d in dependencies if command.required and (d.item_id, d.stage) == (item_id, stage)), None)
             if dependency is not None:
                 predecessor = by_effect.get((dependency.prerequisite_item_id, dependency.prerequisite_stage))
-                if predecessor is None and not self.observation.confirms_repair(dependency.prerequisite_item_id, dependency.prerequisite_stage):
-                    continue
                 command = replace(command, predecessor_id=predecessor)
             commands.append(command)
         self.commands = commands
+
+    def _defer_dependents(self, dependencies, by_effect):
+        while True:
+            previous = len(self.pending_sources)
+            for dependency in dependencies:
+                parent = dependency.prerequisite_item_id, dependency.prerequisite_stage
+                if (self._source(*parent) in self.pending_sources
+                        or (parent not in by_effect and not self.observation.confirms_repair(*parent))):
+                    self.pending_sources[self._source(dependency.item_id, dependency.stage)] = dependency.item_id
+            if len(self.pending_sources) == previous:
+                break
+
+    def with_deferred_sources(self, plan):
+        if not self.pending_sources:
+            return plan
+        return replace(
+            plan,
+            unresolved_item_ids=tuple(sorted(set(plan.unresolved_item_ids).union(self.pending_sources.values()))),
+            acquisitions=tuple(a for a in plan.acquisitions
+                               if self._source(a.item_id, 0, a.source_key) not in self.pending_sources),
+        )
 
 
 async def owner_room_exists(config, seed, team, slot, generation):
@@ -1030,8 +1070,7 @@ class RoomDelivery:
             if snapshot is None:
                 return None, 'Repair dispatched; context changed before ownership could be observed'
             await self._recover(snapshot)
-            plan = await self._plan(context, snapshot, evidence, selected)
-            await self._execute(snapshot)
+            plan = await self._plan_and_execute(context, snapshot, evidence, selected)
             after = await self._snapshot(context, evidence)
             if after is not None:
                 await self._recover(after)
@@ -1076,7 +1115,7 @@ class RoomDelivery:
             return True
         return False
 
-    async def _plan(self, context, snapshot, evidence, selected):
+    async def _plan_and_execute(self, context, snapshot, evidence, selected):
         epoch = await self.ledger.save_epoch(self.key)
         receipts, ownership = await self._ownership(epoch)
         sources = await self._sources()
@@ -1097,25 +1136,27 @@ class RoomDelivery:
                                  snapshot.readback.observation)
         hook_proof = _hook_authorization_key(compiler.context).encode()
         hook_authorized = any(row.state is CommandState.CONFIRMED and row.result == hook_proof for row in rows)
+        if selected is None:
+            self._notifications(compiler, receipts)
         commands, local_sources = compiler.compile(plan, selected=selected, hook_authorized=hook_authorized)
         commands = restore_confirmed(commands, rows)
-        if selected is None:
-            commands += self._notifications(compiler, receipts)
         commands = _link_restoration(commands, replacements)
         self.planned_ids = tuple(c.command_id for c in commands)
-        await self._store_plan(commands, local_sources)
-        await self._satisfied(receipts, snapshot.readback.observation, hook_authorized)
-        return plan
+        batteries = await self._store_plan(commands, local_sources)
+        eligible = {index: receipt for index, receipt in enumerate(receipts)
+                    if (index, None) not in compiler.pending_sources}
+        await self._satisfied(eligible, snapshot.readback.observation, hook_authorized)
+        await self._execute(snapshot, batteries, local_sources, compiler.pending_sources)
+        return compiler.with_deferred_sources(plan)
 
     def _notifications(self, compiler, receipts):
-        start = len(compiler.commands)
         for index, receipt in enumerate(receipts):
             if receipt.item not in self.definitions:
                 continue
-            for ordinal, command in enumerate(self.bridge.items.delivery_notification_commands(receipt.item, index)):
-                compiler.console(receipt.item, 0, ordinal, command, source_key=f"ap:{index}", acquisition=True)
-                compiler.commands[-1] = replace(compiler.commands[-1], required=False)
-        return tuple(compiler.commands[start:])
+            with compiler.encoding(receipt.item, 0, f"ap:{index}"):
+                for ordinal, command in enumerate(self.bridge.items.delivery_notification_commands(receipt.item, index)):
+                    compiler.console(receipt.item, 0, ordinal, command, source_key=f"ap:{index}", acquisition=True)
+                    compiler.commands[-1] = replace(compiler.commands[-1], required=False)
 
     async def _missing_after_core_loss(self, rows, observation):
         contexts, replacements = {}, {}
@@ -1131,18 +1172,19 @@ class RoomDelivery:
         return replacements
 
     async def _store_plan(self, commands, local_sources):
+        batteries = {}
         for start in range(0, len(commands), 256):
             missing = [c for c in commands[start:start + 256] if await self.ledger.command(self.key, c.command_id) is None]
             regular = []
             for command in missing:
                 item_id, _ = effect_identity(command)
-                if item_id in (7770016, 7770142):
-                    await self.coordinator.plan_battery(command, 2 if item_id == 7770142 else 1, self.namespace, sources=local_sources)
-                    await self._execute_command(await self.ledger.command(self.key, command.command_id))
+                if command.required and item_id in (7770016, 7770142):
+                    batteries[command.command_id] = command
                 else:
                     regular.append(command)
             await self.coordinator.plan(tuple(regular), sources=local_sources)
             await asyncio.sleep(0)
+        return batteries
 
     async def _epoch_obligations(self, rows, receipts, sources):
         contexts, obligations = {}, []
@@ -1169,20 +1211,18 @@ class RoomDelivery:
             return item_id in self.definitions and (
                 classify_item_definition(self.definitions[item_id]) == "no_op" or observation.is_owned(item_id))
 
-        for offset in range(0, len(receipts), 256):
-            indices = tuple(offset + i for i, receipt in enumerate(receipts[offset:offset + 256])
-                            if satisfied(receipt.item))
-            if indices:
-                await self.coordinator.satisfy(indices, b"inventory_snapshot")
+        indices = tuple(i for i, receipt in receipts.items() if satisfied(receipt.item))
+        for start in range(0, len(indices), 256):
+            await self.coordinator.satisfy(indices[start:start + 256], b"inventory_snapshot")
         await self._satisfy_access(receipts)
 
     async def _satisfy_access(self, receipts):
-        for item_id in sorted({r.item for r in receipts} & ACCESS_IDS.keys()):
+        for item_id in sorted({r.item for r in receipts.values()} & ACCESS_IDS.keys()):
             result = await observe_optional(self.transport, 55, self.namespace, UUID(self.coordinator.context.save_binding_id).bytes,
                                             stage_id=item_id)
             scope = self.coordinator._evidence_scope(self.coordinator.context, self.namespace)
             if result is not None and _access_observed(mission_access_observation(result), item_id, scope):
-                indices = tuple(index for index, receipt in enumerate(receipts) if receipt.item == item_id)
+                indices = tuple(index for index, receipt in receipts.items() if receipt.item == item_id)
                 for start in range(0, len(indices), 256):
                     await self.coordinator.satisfy(indices[start:start + 256], b"native_mission_access")
 
@@ -1218,10 +1258,7 @@ class RoomDelivery:
 
     async def _recover_attempt(self, row, snapshot):
         if row.state in (CommandState.PLANNED, CommandState.QUEUED):
-            if _waiting_for_shotgun(row.plan, snapshot):
-                return
-            await self.coordinator.send(row.plan.command_id)
-            row = await self.ledger.command(self.key, row.plan.command_id)
+            return
         proof = {}
         if row.plan.required and row.plan.replay is ReplayPolicy.IDEMPOTENT and row.plan.ammo_operation_id is None:
             attempts = await self.ledger.attempts(self.key, row.plan.command_id, row.attempt_count - 1, 1)
@@ -1251,23 +1288,37 @@ class RoomDelivery:
         if response is not None and response.response["error"] == 0:
             self._acked.add(row.plan.command_id)
 
-    async def _execute(self, snapshot):
+    async def _execute(self, snapshot, batteries, local_sources, pending_sources):
         rows = await self._rows((CommandState.PLANNED, CommandState.QUEUED), unresolved_only=True)
-        for row in _execution_batch(rows):
-            if _waiting_for_shotgun(row.plan, snapshot):
+        existing = {row.plan.command_id: row for row in rows
+                    if (row.plan.receipt_index, row.plan.local_source_id) not in pending_sources}
+        plans = [row.plan for row in existing.values()]
+        for command in _execution_batch(plans + list(batteries.values())):
+            if _waiting_for_shotgun(command, snapshot):
                 continue
             try:
+                if command.command_id in batteries:
+                    row = await self._plan_battery(command, local_sources)
+                else:
+                    row = existing[command.command_id]
                 await self._execute_command(row)
             except Conflict:
                 continue
             except (TransportError, TimeoutError):
-                if row.plan.required:
+                if command.required:
                     raise
                 return
             await asyncio.sleep(0)
 
+    async def _plan_battery(self, command, local_sources):
+        # each battery needs the balance left by the preceding grant
+        amount = 2 if effect_identity(command)[0] == 7770142 else 1
+        await self.coordinator.plan_battery(command, amount, self.namespace, sources=local_sources)
+        return await self.ledger.command(self.key, command.command_id)
+
     async def _execute_command(self, row):
-        await self.coordinator.prepare(row.plan.command_id, self.namespace)
+        if not row.attempt_count:
+            await self.coordinator.prepare(row.plan.command_id, self.namespace)
         await self.coordinator.send(row.plan.command_id)
         await self._finalize(row)
 
@@ -1513,8 +1564,9 @@ def _obligation_in_epoch(row, original, current):
     return row.plan.replay is ReplayPolicy.ADDITIVE
 
 
-def _execution_batch(rows):
-    return [row for row in rows if row.plan.required] + [row for row in rows if not row.plan.required][:64]
+def _execution_batch(plans):
+    ordered = sorted(plans, key=lambda p: (p.receipt_index is None, p.receipt_index, p.ordinal, p.command_id))
+    return [p for p in ordered if p.required] + [p for p in ordered if not p.required][:64]
 
 
 async def _execute(coordinator, room, control):
