@@ -138,7 +138,8 @@ def read_stage_restart(config, process_identity, namespace):
         if type(sequence) is not int or sequence < 0 or type(status) is not int or status not in (1, 2, 3):
             return None
         return {"sequence": sequence, "status": status, "map": campaign["restart_map"],
-                "stage_id": campaign["restart_stage_id"], "reason": campaign["restart_reason"]}
+                "stage_id": campaign["restart_stage_id"], "reason": campaign["restart_reason"],
+                "generation": campaign.get("generation_after")}
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -1007,6 +1008,7 @@ class SaveRuntime:
 
     async def synchronize_stage_restart(self, link):
 
+        self.ctx._delivery_restart = None
         data = getattr(self.ctx, "_connected_slot_data", None) or {}
         if data.get("runtime", {}).get("difficulty", {}).get("death_policy") != "restart_stage":
             return
@@ -1020,11 +1022,14 @@ class SaveRuntime:
         previous = previous if prior_identity == identity else None
         stage = next((row["title"] for row in self.campaign_projection()["rows"]
                       if current and STAGES[row["stage"]]["access_id"] == current["stage_id"]), player_text("stage_restart", "stage"))
-        for event in activity_events(previous, current, stage):
+        events = activity_events(previous, current, stage)
+        for event in events:
             bridge_config.logger.info("[Campaign] Restart %s: %s", event["status"], stage)
             bridge_config.emit_launcher_event("stage_restart", **event)
         if current is not None:
-            self.ctx._stage_restart_activity = identity, current
+            # campaign load generations can advance while the restart sequence stays published
+            self.ctx._stage_restart_activity = identity, current if events else previous
+            self.ctx._delivery_restart = self.ctx._stage_restart_activity
 
     async def _admitted_campaign_root(self):
 
