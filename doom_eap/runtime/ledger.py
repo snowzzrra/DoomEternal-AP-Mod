@@ -966,6 +966,8 @@ class Ledger:
             raise Conflict("attempt context differs from command context")
         if attempt.number != command["attempt_count"] + 1:
             raise Conflict("attempt number must follow the stored count")
+        if command["kind"] == "currencies" and attempt.reference:
+            self._check_pending_battery(binding.room)
         self._insert(
             "attempts",
             self._room_dict(binding.room),
@@ -998,6 +1000,16 @@ class Ledger:
             attempt_no=attempt.number,
         )
         return self._commit(binding.room)
+
+    def _check_pending_battery(self, room):
+        from doom_eap.runtime import ledger_schema
+
+        pending = self._connection.execute(
+            f"SELECT 1 FROM commands WHERE {ledger_schema._ROOM_WHERE} AND kind='currencies' "
+            "AND attempt_count>0 AND state IN ('planned','queued','dispatched') LIMIT 1",
+            ledger_schema._room_values(room)).fetchone()
+        if pending:
+            raise Conflict("Waiting for the preceding battery grant")
 
     async def apply(
         self,
@@ -1484,11 +1496,13 @@ class Ledger:
         return await self._submit(self._read_command, (room, command_id), False)
 
     def _read_command(self, room, command_id):
+        row = self._command(room, command_id)
+        return self._command_row(row) if row is not None else None
+
+    @staticmethod
+    def _command_row(row):
         from doom_eap.runtime import ledger_schema
 
-        row = self._command(room, command_id)
-        if row is None:
-            return None
         values = {name: row[name] for name in ledger_schema._COMMAND_FIELDS}
         values.update(replay=ReplayPolicy(row["replay"]), required=bool(row["required"]))
         return CommandRow(
@@ -1522,11 +1536,11 @@ class Ledger:
         placeholders = ",".join("?" for _ in states)
         resolution_filter = f"AND resolution IS NULL AND NOT ({_SUPERSEDED_COMMAND}) " if unresolved_only else ""
         rows = self._connection.execute(
-            f"SELECT command_id FROM commands c WHERE {ledger_schema._ROOM_WHERE} AND state IN ({placeholders}) "
+            f"SELECT * FROM commands c WHERE {ledger_schema._ROOM_WHERE} AND state IN ({placeholders}) "
             f"{resolution_filter}AND command_id>? ORDER BY command_id LIMIT ?",
             (*ledger_schema._room_values(room), *states, after_id or "", limit),
         ).fetchall()
-        return tuple(self._read_command(room, row["command_id"]) for row in rows)
+        return tuple(self._command_row(row) for row in rows)
 
     async def sources(self, room: RoomKey, after_id: str | None, limit: int) -> tuple[EffectSource, ...]:
         from doom_eap.runtime import ledger_schema

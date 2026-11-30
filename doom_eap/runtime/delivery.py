@@ -293,12 +293,19 @@ class DeliveryCoordinator:
                 return PreparedCommand(stored.attempt.envelope, stored.attempt.reference)
             if not await self._eligible(command):
                 raise Conflict("Delivery command is waiting for its context or dependency")
-            prepared = await self.transport.prepare(self._submission(command, namespace), command.plan.payload)
-            attempt = Attempt(command_id, 1, str(uuid4()), self.binding, command.plan.context_id,
-                              prepared.envelope, time.time_ns() // 1000 + 5_000_000,
-                              command.revision, prepared.reference)
-            await self.ledger.prepare(self.binding, attempt)
-            return prepared
+            return await self._prepare_attempt(command, namespace)
+
+    async def _prepare_attempt(self, command, namespace):
+        plan = command.plan
+        if plan.kind == "currencies":
+            _, grant = codec.decode_variant(COMMAND_IDS["currencies"], plan.payload_revision, plan.payload)
+            plan = await self._battery_plan(plan, grant["amount"], namespace)
+        prepared = await self.transport.prepare(self._submission(command, namespace), plan.payload)
+        attempt = Attempt(plan.command_id, 1, str(uuid4()), self.binding, plan.context_id,
+                          prepared.envelope, time.time_ns() // 1000 + 5_000_000,
+                          command.revision, prepared.reference)
+        await self.ledger.prepare(self.binding, attempt)
+        return prepared
 
     async def send(self, command_id: str) -> CommandResponse | None:
         async with self._lock:
@@ -392,7 +399,7 @@ class DeliveryCoordinator:
         stored = await self._attempt(command)
         if stored is not None and not await self._retry_ready(command, stored):
             return
-        replacement = await self._replacement_plan(command, stored)
+        replacement = self._replacement_plan(command)
         if stored is not None:
             replacement = replace(replacement, retry_limit=max(0, command.plan.retry_limit - 1))
         await self.ledger.resolve(self.binding, ManualResolution(
@@ -423,7 +430,9 @@ class DeliveryCoordinator:
         return command.next_eligible_at is None or command.next_eligible_at <= time.time_ns() // 1000
 
     async def _currency_expectation(self, command, stored):
-        _, grant = codec.decode_variant(COMMAND_IDS["currencies"], command.plan.payload_revision, command.plan.payload)
+        # the prepared envelope binds the balance observed immediately before this grant
+        _, offset = codec._decode_type("submission", stored.attempt.envelope, 0)
+        _, grant = codec.decode_variant(COMMAND_IDS["currencies"], command.plan.payload_revision, stored.attempt.envelope[offset:])
         original = await self.ledger.saved_context(self.binding.room, command.plan.context_id)
         reference = codec.decode("command_reference", stored.attempt.reference)
         return EffectExpectation(stored.attempt.reference, self._evidence_scope(original, reference["namespace_id"]),
@@ -554,13 +563,13 @@ class DeliveryCoordinator:
             response = await self._cancel(stored)
             replacement = None
             if action is ResolutionAction.TRY_AGAIN:
-                replacement = await self._replacement_plan(command, stored)
+                replacement = self._replacement_plan(command)
             evidence = response.body if response is not None else b""
             await self.ledger.resolve(self.binding, ManualResolution(
                 command_id, expected_revision, action, replacement, evidence))
             return replacement.command_id if replacement is not None else None
 
-    async def _replacement_plan(self, command, stored):
+    def _replacement_plan(self, command):
         replacement_id = str(uuid4())
         realization = f"restart:retry:{replacement_id}" if command.plan.realization_key.startswith("restart:") else replacement_id
         replacement = replace(command.plan, command_id=replacement_id, supersedes_id=command.plan.command_id,
@@ -568,15 +577,7 @@ class DeliveryCoordinator:
         if command.plan.kind == "weapon_points":
             return replace(replacement, predecessor_id=None, payload_revision=2,
                            payload=codec.encode_variant(COMMAND_IDS["weapon_points"], 2, 1, {"amount": 3}))
-        if command.plan.kind != "currencies":
-            return replacement
-        from doom_eap.runtime.inventory import namespace_id
-        namespace = (bytes(codec.decode("command_reference", stored.attempt.reference)["namespace_id"]) if stored and stored.attempt.reference else
-                     namespace_id(self.binding.room.seed, self.binding.room.team, self.binding.room.slot,
-                                  self.binding.room.generation_fp).encode("ascii"))
-        kind = COMMAND_IDS[command.plan.kind]
-        _, grant = codec.decode_variant(kind, command.plan.payload_revision, command.plan.payload)
-        return await self._battery_plan(replacement, grant["amount"], namespace)
+        return replacement
 
     async def _cancel(self, stored: AttemptRow | None) -> CommandResponse | None:
         if stored is None or not stored.attempt.reference:
@@ -848,6 +849,7 @@ class RoomDelivery:
     def __init__(self, bridge, config, definitions, policies, emit, *, publish_balance=None):
         self.bridge, self.config, self.definitions, self.policies, self.emit = bridge, config, definitions, policies, emit
         self.publish_balance = publish_balance
+        self._session = bridge.session_state
         self.ledger = None
         self.coordinator = None
         self.transport = None
@@ -857,11 +859,12 @@ class RoomDelivery:
                            bridge._connected_slot_data["native_generation_fingerprint"])
         self.path = Path(config.get("delivery_ledger_file") or Path(config["client_state_file"]).with_name("delivery.sqlite3")).resolve()
         self.lock = asyncio.Lock()
+        self._ingest_lock = asyncio.Lock()
         self.can_spend = False
         self.closed = False
         self.planned_ids = ()
         self.balance = {"available": 0, "consumed": 0, "authoritative": False}
-        self._acked = set()
+        self._acked = {}
 
     async def _open(self):
         if self.ledger is not None:
@@ -990,7 +993,7 @@ class RoomDelivery:
             self.coordinator.accounting = self.ammo
 
     def current(self):
-        return (not self.closed and self.bridge.room_seed_name == self.key.seed
+        return (not self.closed and self.bridge.session_state is self._session and self.bridge.room_seed_name == self.key.seed
                 and (self.bridge.team, self.bridge.slot) == (self.key.team, self.key.slot)
                 and self.bridge._connected_slot_data["native_generation_fingerprint"] == self.key.generation_fp)
 
@@ -1015,9 +1018,24 @@ class RoomDelivery:
                 await transport.close()
                 self.transport = None
         self.transport = transport
+        self._acked.clear()
         self.storage = AmmoStorage(self.bridge.send_msgs)
 
     async def ingest(self):
+        async with self._ingest_lock:
+            if self.current():
+                await self._ingest_history()
+
+    async def ingest_packet(self):
+        if self.coordinator is None:
+            return
+        try:
+            await self.ingest()
+        except (LedgerError, OSError) as error:
+            from doom_eap.runtime.bridge_config import logger
+            logger.warning("Receipt ingestion pending: %s", error)
+
+    async def _ingest_history(self):
         room = await self.ledger.room(self.key)
         history = self.bridge.items_received
         start = 0 if not getattr(self, "history_checked", False) else room.receipt_boundary
@@ -1027,6 +1045,8 @@ class RoomDelivery:
             await asyncio.sleep(0)
         self.history_checked = True
         boundary = (await self.ledger.room(self.key)).receipt_boundary
+        if not self.current():
+            return
         self.bridge.receipt_session.restore_boundary(boundary)
         self._project_receipt_history(boundary)
 
@@ -1065,11 +1085,11 @@ class RoomDelivery:
         scope = self.coordinator._evidence_scope(self.coordinator.context, self.namespace)
         return await observe_delivery(self.transport, scope, context, self.key.seed, evidence.epoch)
 
-    async def local_command(self, key, command, evidence, *, lease=None, receipt_index=None, expected_map=None, expected_generation=None):
+    async def local_command(self, key, command, evidence=None, *, lease=None, receipt_index=None, expected_map=None, expected_generation=None):
         """Persist a scoped runtime effect before sending; dispatch stays unverified."""
         tag, payload = console_payload(command)
         async with self.lock:
-            if not await self.ready(evidence):
+            if not await self.ready(_gameplay_evidence(evidence)):
                 return False
             if lease is not None and lease != self.bridge.runtime_lifecycle.map_epochs.published_materialization_lease:
                 return False
@@ -1111,6 +1131,7 @@ class RoomDelivery:
     async def reconcile(self, evidence, *, selected=None):
         async with self.lock:
             await self._ingest_existing_owner()
+            evidence = _gameplay_evidence(evidence)
             if not await self.ready(evidence):
                 return None, 'Return to DOOM and unpause within 30 seconds. Inventory resync is waiting for safe gameplay.'
             await self.ingest()
@@ -1368,7 +1389,9 @@ class RoomDelivery:
             await self.ledger.apply(self.binding, (change,), (), ())
 
     async def _recover_active(self, row, snapshot):
-        if row.attempt_count:
+        if row.state is CommandState.EFFECT_UNKNOWN and not row.plan.required and row.plan.kind == "command":
+            await self._ack(row)
+        elif row.attempt_count:
             if not await self._recover_retained_grant(row, snapshot):
                 await self._recover_attempt(row, snapshot)
         elif row.plan.context_id != self.coordinator.context.context_id:
@@ -1414,7 +1437,7 @@ class RoomDelivery:
         current = await self.ledger.command(self.key, row.plan.command_id)
         if current.next_eligible_at and current.next_eligible_at > time.time_ns() // 1000:
             return
-        replacement = await self.coordinator._replacement_plan(current, None)
+        replacement = self.coordinator._replacement_plan(current)
         replacement = replace(replacement, realization_key=f"mastery-host:{replacement.command_id}")
         await self.ledger.resolve(self.binding, ManualResolution(row.plan.command_id, current.revision,
                                   ResolutionAction.TRY_AGAIN, replacement, response.body))
@@ -1451,15 +1474,17 @@ class RoomDelivery:
                       state=current.state.value, revision=current.revision, receipt_index=row.plan.receipt_index)
 
     async def _ack(self, row):
-        if (row.plan.command_id in self._acked or not row.attempt_count
+        if (self._acked.get(row.plan.command_id) == row.revision or not row.attempt_count
                 or row.state not in TERMINAL | {CommandState.DEFERRED}):
             return
         try:
             response = await self.coordinator.ack(row.plan.command_id)
+        except IdentityMismatch:
+            response = None
         except (TransportError, OSError, TimeoutError):
             return
-        if response is not None and response.response["error"] == 0:
-            self._acked.add(row.plan.command_id)
+        if response is None or response.response["error"] in (CommandError.NONE, CommandError.NOT_FOUND):
+            self._acked[row.plan.command_id] = row.revision
 
     async def _execute(self, snapshot, batteries, local_sources, pending_sources):
         rows = await self._rows((CommandState.PLANNED, CommandState.QUEUED), unresolved_only=True)
@@ -1825,6 +1850,13 @@ def _obligation_in_epoch(row, original, current):
     if row.plan.ammo_operation_id is not None:
         return False
     return row.plan.replay is ReplayPolicy.ADDITIVE
+
+
+def _gameplay_evidence(evidence):
+    if evidence is None:
+        from doom_eap.runtime.bridge_saves import read_gameplay_save_evidence
+        return read_gameplay_save_evidence()
+    return evidence
 
 
 def _execution_batch(plans):

@@ -336,6 +336,8 @@ class CheckRuntime:
     def __init__(self, context):
         self.ctx = context
         self.wake = asyncio.Event()
+        self._checked_wake = asyncio.Event()
+        self._fortress_wake = asyncio.Event()
 
     async def request_support_condump(self):
         link = await self.ctx.items._native_game_link_async()
@@ -912,6 +914,10 @@ class CheckRuntime:
     async def tracker_loop(self):
         tasks = [asyncio.create_task(loop()) for loop in
                  (self._maintenance_loop, self._level_loop, self._file_wakes, self._native_wakes)]
+        tasks.extend(asyncio.create_task(self._publication_loop(wake, publish)) for wake, publish in (
+            (self._checked_wake, self._publish_checked_snapshot),
+            (self._fortress_wake, self.ctx.saves.synchronize_fortress_phase),
+        ))
         try:
             finished, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             await asyncio.gather(*finished)
@@ -961,6 +967,23 @@ class CheckRuntime:
             except TimeoutError:
                 pass
 
+    def wake_publications(self):
+        self._checked_wake.set()
+        self._fortress_wake.set()
+
+    async def _publication_loop(self, wake, publish):
+        while not self.ctx.exit_event.is_set():
+            wake.clear()
+            try:
+                if self._tracker_connected():
+                    await publish()
+            except StaleNativeResult:
+                pass
+            try:
+                await asyncio.wait_for(wake.wait(), 4.0)
+            except TimeoutError:
+                pass
+
     async def _file_wakes(self):
         previous = None
         while not self.ctx.exit_event.is_set():
@@ -969,6 +992,7 @@ class CheckRuntime:
             if current != previous:
                 previous = current
                 self.wake.set()
+                self.wake_publications()
             await asyncio.sleep(0.2)
 
     async def _native_wakes(self):
@@ -1226,9 +1250,6 @@ class CheckRuntime:
         evidence = bridge_saves.read_gameplay_save_evidence()
         await self.read_active_map_identity(evidence=evidence)
         work = self.ctx.runtime_lifecycle.capture_work()
-        await self.ctx.saves.synchronize_fortress_phase()
-        if not self._tracking_work_current(work):
-            return False
         self.snapshot_fast_travel_eligibility()
         marker = self.ctx.runtime_lifecycle.map_identity.cached_marker
         epoch = marker.get("gameplay_epoch") if isinstance(marker, Mapping) else None
@@ -1236,8 +1257,6 @@ class CheckRuntime:
         if job is None:
             if self._tracking_work_current(work):
                 self.ctx.items._schedule_item_delivery("tracker")
-                if self.ctx.server_checked_locations_ready and self.ctx._native_automap_published is None:
-                    await self.reconcile_checked_automap_cleanup("tracker")
             return False
         receipt_token = self.ctx.receipt_session.capture(self.ctx.state_key)
         try:
@@ -1282,35 +1301,6 @@ class CheckRuntime:
     async def _reconcile_checked_automap_cleanup_once(self, trigger):
         if not await self.ctx.items.runtime_effects_ready():
             return False
-        if self.ctx.server_checked_locations_ready:
-            checked = frozenset(getattr(self.ctx, "checked_locations", ()))
-            try:
-                link = await self.ctx.items._native_game_link_async()
-                revision = time.time_ns()
-                result = await self.ctx.items._native_call(link, "publish_checked_locations", checked, revision)
-                if (result.get("outcome") != 0 or result.get("revision") != revision
-                        or result.get("known") != 1 or result.get("native_fault") != 0):
-                    raise ValueError(f"automap outcome={result.get('outcome')} revision={result.get('revision')} expected={revision}")
-                publication = (result.get("pid"), result.get("process_created"),
-                               result.get("lifecycle_generation"), checked)
-                if publication != self.ctx._native_automap_published:
-                    bridge_config.log_item_event(
-                        "ITEM_AUTOMAP_SNAPSHOT_ACCEPTED", trigger=trigger, decision="accepted_publication",
-                        snapshot_revision=result.get("revision"), lifecycle_generation=result.get("lifecycle_generation"),
-                        checked_count=len(checked), native_fault=result.get("native_fault"),
-                        namespace=result.get("namespace"), process_id=result.get("pid"),
-                        process_created=result.get("process_created"), request_id=result.get("request_id"),
-                        native_build=result.get("build_id"),
-                        state_key=getattr(self.ctx, "state_key", None),
-                    )
-                    self.ctx._native_automap_published = publication
-            except (RuntimeError, OSError, ValueError) as error:
-                self.ctx._native_automap_published = None
-                bridge_config.log_item_event(
-                    "ITEM_AUTOMAP_SNAPSHOT_DEFERRED", trigger=trigger, decision="publication_unconfirmed",
-                    reason="native_snapshot_not_accepted", detail=str(error), checked_count=len(checked),
-                    state_key=getattr(self.ctx, "state_key", None),
-                )
         return await self.ctx.checked_visuals.reconcile(
             trigger, map_identity=self.ctx.runtime_lifecycle.map_identity,
             room_identity=self.ctx.get_ap_state_key(), state_key=self.ctx.state_key,
@@ -1319,6 +1309,44 @@ class CheckRuntime:
             native_stage=self._native_cleanup_stage,
             runtime_ready=True, rpc_ready=True, send=self.ctx.items._send_runtime_command,
         )
+
+    async def _publish_checked_snapshot(self):
+        if not self.ctx.server_checked_locations_ready:
+            return
+        checked = frozenset(self.ctx.checked_locations)
+        work = self.ctx.items._native_work_identity()
+        try:
+            if not await self.ctx.items.runtime_effects_ready():
+                return
+            link = await self.ctx.items._native_game_link_async()
+            admission = getattr(link, "save_admission", {})
+            key = (work, link.pid, admission["process_created"], admission["instance_id"],
+                   admission["lifecycle_generation"], checked)
+            if self.ctx._native_automap_published == key or work != self.ctx.items._native_work_identity():
+                return
+            revision = time.time_ns()
+            result = await self.ctx.items._native_call(link, "publish_checked_locations", checked, revision)
+            if (result.get("outcome") != 0 or result.get("revision") != revision
+                    or result.get("known") != 1 or result.get("native_fault") != 0):
+                raise ValueError(f"automap outcome={result.get('outcome')} revision={result.get('revision')} expected={revision}")
+            bridge_config.log_item_event(
+                "ITEM_AUTOMAP_SNAPSHOT_ACCEPTED", trigger="checked_snapshot", decision="accepted_publication",
+                snapshot_revision=result.get("revision"), lifecycle_generation=result.get("lifecycle_generation"),
+                checked_count=len(checked), native_fault=result.get("native_fault"),
+                namespace=result.get("namespace"), process_id=result.get("pid"),
+                process_created=result.get("process_created"), request_id=result.get("request_id"),
+                native_build=result.get("build_id"),
+                state_key=getattr(self.ctx, "state_key", None),
+            )
+            self.ctx._native_automap_published = (work, result.get("pid"), result.get("process_created"),
+                                                 result.get("instance_id"), result.get("lifecycle_generation"), checked)
+        except (RuntimeError, OSError, KeyError, ValueError) as error:
+            self.ctx._native_automap_published = None
+            bridge_config.log_item_event(
+                "ITEM_AUTOMAP_SNAPSHOT_DEFERRED", trigger="checked_snapshot", decision="publication_unconfirmed",
+                reason="native_snapshot_not_accepted", detail=str(error), checked_count=len(checked),
+                state_key=getattr(self.ctx, "state_key", None),
+            )
 
     async def _native_cleanup_stage(self):
         try:
@@ -1504,6 +1532,7 @@ class CheckRuntime:
         materialized_epoch = marker_data.get("gameplay_epoch")
         published = True
         self.ctx.runtime_lifecycle.record_lease_publication(materialized_epoch, published)
+        self.wake_publications()
         self.ctx.level_ready.queue(materialized_epoch, marker_data.get("path"))
         marker_mtime = marker_data.get("mtime_ns", 0)
         if self.ctx.runtime_lifecycle.observe_marker_timestamp(marker_mtime, evidence_epoch):
@@ -1902,13 +1931,20 @@ class CheckedVisuals:
         epoch, map_name, map_key = matched
         if not self._publication_ready(room_identity, checked_ready, checked, rpc_ready, epoch, map_name, trigger):
             return False
-        entries, send = await self._checked_entries(map_key, map_name, set(checked), native_stage, send)
+        snapshot = frozenset(checked)
+        entries, send = await self._checked_entries(map_key, map_name, snapshot, native_stage, send)
         if entries is None:
             return False
         prepared = True
-        now = time.monotonic()
-        for entry in sorted(entries, key=lambda item: item["location_id"]):
-            if not await self._reconcile_entry(entry, room_identity, map_name, epoch, now, trigger, state_key, send):
+
+        def repair_order(entry):
+            key = (epoch, room_identity, map_name, str(entry["location_id"]))
+            return key in self._retry, entry["location_id"]
+
+        for entry in sorted(entries, key=repair_order):
+            if snapshot != frozenset(checked):
+                return False
+            if not await self._reconcile_entry(entry, room_identity, map_name, epoch, trigger, state_key, send):
                 prepared = False
         return prepared
 
@@ -1972,13 +2008,13 @@ class CheckedVisuals:
             reason if status != "COMMAND_QUEUED_UNVERIFIED" else "<none>",
         )
 
-    async def _reconcile_entry(self, entry, room_identity, map_name, epoch, now, trigger, state_key, send):
+    async def _reconcile_entry(self, entry, room_identity, map_name, epoch, trigger, state_key, send):
         location_id = entry["location_id"]
         entity_name = checked_reconciliation_entity(entry)
         delivery_key = (room_identity, map_name, str(location_id))
         runtime_key = (epoch, *delivery_key)
         retry = self._retry.setdefault(runtime_key, {"attempt": 0, "deadline": 0.0})
-        if now < retry["deadline"]:
+        if time.monotonic() < retry["deadline"]:
             self._automap_cleanup_transition(
                 runtime_key,
                 "RETRY_WAIT",
@@ -2007,7 +2043,7 @@ class CheckedVisuals:
         ):
             retry["attempt"] += 1
             retry["queued"] = False
-            retry["deadline"] = now + min(
+            retry["deadline"] = time.monotonic() + min(
                 AUTOMAP_CLEANUP_RETRY_MAX_SECONDS,
                 AUTOMAP_CLEANUP_RETRY_BASE_SECONDS * (2 ** min(retry["attempt"] - 1, 3)),
             )
@@ -2020,7 +2056,7 @@ class CheckedVisuals:
             return False
         retry["attempt"] += 1
         retry["queued"] = True
-        retry["deadline"] = now + AUTOMAP_CLEANUP_RETRY_MAX_SECONDS
+        retry["deadline"] = time.monotonic() + AUTOMAP_CLEANUP_RETRY_MAX_SECONDS
         self._automap_cleanup_transition(
             runtime_key,
             "REPAIR_QUEUED",

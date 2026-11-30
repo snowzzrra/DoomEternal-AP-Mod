@@ -577,6 +577,7 @@ class DoomEternalContext(CommonContext):
         self.server_checked_locations_ready = isinstance(args.get("checked_locations"), list | tuple | set | frozenset)
         if self.server_checked_locations_ready:
             self.checked_locations.update(args["checked_locations"])
+            self.checks.wake_publications()
             self.checks.wake.set()
             if any(stage["completion_id"] in args["checked_locations"] for stage in STAGES.values()):
                 self.items._schedule_item_delivery("mission_complete")
@@ -651,6 +652,7 @@ class DoomEternalContext(CommonContext):
 
     def _complete_connected(self, placements):
         self.server_checked_locations_ready = True
+        self.checks.wake_publications()
         self.checks.wake.set()
         self.session_tasks.start(lambda: self.items.onboard_bootstrap("on_connect"))
         self.session_tasks.start(lambda: self._reconcile_server_checks("server_connected"))
@@ -706,6 +708,8 @@ class DoomEternalContext(CommonContext):
             success=packet_accepted,
             packet_received_monotonic_ns=packet_received_ns,
         )
+        if packet_accepted and self.room_delivery:
+            self.session_tasks.start(self.room_delivery.ingest_packet)
         self.items._schedule_item_delivery("packet")
 
     async def _reconcile_server_checks(self, trigger):
@@ -1125,7 +1129,8 @@ def _resync_correlation(ctx):
 
 
 async def _handle_session_control(ctx, control):
-    if await handle_delivery_control(getattr(ctx, "delivery_coordinator", None), control, bridge_config.emit_launcher_event):
+    handled = await handle_delivery_control(getattr(ctx, "delivery_coordinator", None), control, bridge_config.emit_launcher_event)
+    if handled and control.get("type") == "item_resolution":
         ctx.items._schedule_item_delivery("resolution")
     if control.get('type') == 'deathlink_grace':
         ctx.deathlink.reconfigure_grace(bridge_config.load_config().get('death_link_grace', 0),

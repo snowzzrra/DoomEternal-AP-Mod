@@ -156,7 +156,7 @@ class ItemRuntime:
                 return result.get("outcome") == 1
             if self.ctx.room_delivery is None:
                 return False
-            return await self.ctx.room_delivery.local_command(coalesce_key, command, bridge_saves.read_gameplay_save_evidence(),
+            return await self.ctx.room_delivery.local_command(coalesce_key, command,
                 lease=options.get("materialization_lease"), receipt_index=options.get("receipt_index"),
                 expected_map=expected_map, expected_generation=options.get("expected_generation"))
         except (LedgerError, TransportError, WeaponPointsBlocked, OSError, TimeoutError) as error:
@@ -314,7 +314,7 @@ class ItemRuntime:
             bridge_config.logger.exception("[Tracking] ITEM_DELIVERY_RUNNER_CRASH")
 
     async def process_pending_item_receipts(self, trigger):
-        _, error = await self._owner_reconcile(bridge_saves.read_gameplay_save_evidence())
+        _, error = await self._owner_reconcile(None)
         return error is None
 
     def _compatible_revision_sessions(self, candidates, sessions):
