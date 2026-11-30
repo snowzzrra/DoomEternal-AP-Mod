@@ -39,7 +39,7 @@ from doom_eap.contracts.receipt_delivery import (
 )
 from doom_eap.contracts.runtime_context import canonical_map_name, catalog_map_key
 from doom_eap.runtime import bridge_config, bridge_saves
-from doom_eap.runtime.campaign import STAGES
+from doom_eap.runtime.campaign import ACCESS_IDS, STAGES
 from doom_eap.runtime.deathlink import DeathLinkPublication
 from doom_eap.runtime.inventory import ReconciliationBlock
 from doom_eap.runtime.native_transport import StaleNativeResult
@@ -1204,8 +1204,11 @@ class CheckRuntime:
             return False
         # collected pickups stay hidden even while inventory reconciliation waits
         if self.ctx.level_ready.needs_preparation(job, "cleanup"):
-            await self.reconcile_checked_automap_cleanup("level_ready")
+            prepared = await self.reconcile_checked_automap_cleanup("level_ready")
             if not self._level_job_current(job, receipt_token):
+                return False
+            if not prepared:
+                self.ctx.level_ready.wait(job, "checked_cleanup_pending", domain="cleanup")
                 return False
             self.ctx.level_ready.prepared(job, "cleanup")
         if context_error:
@@ -1233,6 +1236,8 @@ class CheckRuntime:
         if job is None:
             if self._tracking_work_current(work):
                 self.ctx.items._schedule_item_delivery("tracker")
+                if self.ctx.server_checked_locations_ready and self.ctx._native_automap_published is None:
+                    await self.reconcile_checked_automap_cleanup("tracker")
             return False
         receipt_token = self.ctx.receipt_session.capture(self.ctx.state_key)
         try:
@@ -1275,11 +1280,17 @@ class CheckRuntime:
             self._cleanup_running = False
 
     async def _reconcile_checked_automap_cleanup_once(self, trigger):
+        if not await self.ctx.items.runtime_effects_ready():
+            return False
         if self.ctx.server_checked_locations_ready:
             checked = frozenset(getattr(self.ctx, "checked_locations", ()))
             try:
-                link = (await self.ctx.items._native_game_link_async())
-                result = (await self.ctx.items._native_call(link, 'publish_checked_locations', checked, time.time_ns()))
+                link = await self.ctx.items._native_game_link_async()
+                revision = time.time_ns()
+                result = await self.ctx.items._native_call(link, "publish_checked_locations", checked, revision)
+                if (result.get("outcome") != 0 or result.get("revision") != revision
+                        or result.get("known") != 1 or result.get("native_fault") != 0):
+                    raise ValueError(f"automap outcome={result.get('outcome')} revision={result.get('revision')} expected={revision}")
                 publication = (result.get("pid"), result.get("process_created"),
                                result.get("lifecycle_generation"), checked)
                 if publication != self.ctx._native_automap_published:
@@ -1294,6 +1305,7 @@ class CheckRuntime:
                     )
                     self.ctx._native_automap_published = publication
             except (RuntimeError, OSError, ValueError) as error:
+                self.ctx._native_automap_published = None
                 bridge_config.log_item_event(
                     "ITEM_AUTOMAP_SNAPSHOT_DEFERRED", trigger=trigger, decision="publication_unconfirmed",
                     reason="native_snapshot_not_accepted", detail=str(error), checked_count=len(checked),
@@ -1305,17 +1317,23 @@ class CheckRuntime:
             checked=getattr(self.ctx, "checked_locations", None),
             checked_ready=self.ctx.server_checked_locations_ready,
             native_stage=self._native_cleanup_stage,
-            runtime_ready=(await self.ctx.items.runtime_effects_ready()), rpc_ready=True, send=self.ctx.items._send_runtime_command,
+            runtime_ready=True, rpc_ready=True, send=self.ctx.items._send_runtime_command,
         )
 
     async def _native_cleanup_stage(self):
         try:
             link = await self.ctx.items._native_game_link_async()
             result = await self.ctx.items._native_call(link, "request", 24)
-            if result["status"] == 0 and result["loaded_id"]:
-                scope = result["scope"]
-                return result["loaded_id"], (str(UUID(bytes=bytes(scope["instance_id"]))), scope["lifecycle_generation"])
-        except (RuntimeError, OSError, ValueError):
+            scope = result["scope"]
+            generation = scope["lifecycle_generation"]
+            instance = UUID(bytes=bytes(scope["instance_id"]))
+            marker = self.ctx.runtime_lifecycle.map_identity.cached_marker or {}
+            expected = marker.get("native_scope")
+            if (result["status"] == 0 and result["loaded_id"] and generation > 0
+                    and generation == result["lifecycle_generation"]
+                    and (not expected or (instance, generation) == (UUID(expected[4]), expected[6]))):
+                return result["loaded_id"], (str(instance), generation)
+        except (RuntimeError, OSError, KeyError, TypeError, ValueError):
             pass
         return None, None
 
@@ -1821,6 +1839,7 @@ class CheckedVisuals:
 
     def rebind(self):
         self._epoch = None
+        self._stage = None
         self._local_observed = set()
 
     @property
@@ -1884,22 +1903,30 @@ class CheckedVisuals:
         if not self._publication_ready(room_identity, checked_ready, checked, rpc_ready, epoch, map_name, trigger):
             return False
         entries, send = await self._checked_entries(map_key, map_name, set(checked), native_stage, send)
-        changed = False
+        if entries is None:
+            return False
+        prepared = True
         now = time.monotonic()
         for entry in sorted(entries, key=lambda item: item["location_id"]):
-            changed = await self._reconcile_entry(
-                entry, room_identity, map_name, epoch, now, trigger, state_key, send,
-            ) or changed
-        return changed
+            if not await self._reconcile_entry(entry, room_identity, map_name, epoch, now, trigger, state_key, send):
+                prepared = False
+        return prepared
+
+    def _checked_map_entries(self, map_key, checked):
+        return [entry for location, entry in self._visuals.get(map_key, {}).items()
+                if location in checked and checked_reconciliation_entity(entry)]
 
     async def _checked_entries(self, map_key, map_name, checked, native_stage, send):
-        entries = [entry for location, entry in self._visuals.get(map_key, {}).items()
-                   if location in checked and checked_reconciliation_entity(entry)]
-        if not entries or map_key not in VARIANT_MAP_KEYS:
+        entries = self._checked_map_entries(map_key, checked)
+        if map_key not in VARIANT_MAP_KEYS:
             return entries, send
         stage_id, generation = await native_stage()
-        if stage_id is None:
-            return (), send
+        stage = STAGES.get(ACCESS_IDS.get(stage_id))
+        if stage is None or stage["map_key"] != map_key or generation is None:
+            return None, send
+        if self._stage != (stage_id, generation):
+            self._retry.clear()
+            self._stage = stage_id, generation
         return ([entry for entry in entries if CLEANUP_STAGE_IDS.get(entry["location_id"]) == stage_id],
                 partial(send, expected_generation=generation, expected_map=map_name))
 
@@ -1958,7 +1985,7 @@ class CheckedVisuals:
                 "queue_retry_backoff",
                 trigger=trigger,
             )
-            return False
+            return retry.get("queued", False)
         command_id = stable_command_key(
             "automap-cleanup",
             getattr(self, "_session", "session"),
@@ -1979,6 +2006,7 @@ class CheckedVisuals:
             operation=CHECKED_VISUAL_HIDE,
         ):
             retry["attempt"] += 1
+            retry["queued"] = False
             retry["deadline"] = now + min(
                 AUTOMAP_CLEANUP_RETRY_MAX_SECONDS,
                 AUTOMAP_CLEANUP_RETRY_BASE_SECONDS * (2 ** min(retry["attempt"] - 1, 3)),
@@ -1991,6 +2019,7 @@ class CheckedVisuals:
             )
             return False
         retry["attempt"] += 1
+        retry["queued"] = True
         retry["deadline"] = now + AUTOMAP_CLEANUP_RETRY_MAX_SECONDS
         self._automap_cleanup_transition(
             runtime_key,
