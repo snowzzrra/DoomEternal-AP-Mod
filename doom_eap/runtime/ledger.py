@@ -12,6 +12,8 @@ from enum import Enum
 from hashlib import sha256
 from pathlib import Path
 
+from doom_eap.contracts.receipt_delivery import GATE_KEY_TO_MAP
+
 _SUPERSEDED_COMMAND = """EXISTS (SELECT 1 FROM commands replacement
     WHERE replacement.supersedes_id=c.command_id AND
     (c.state IN ('stale','rejected') OR (c.replay='idempotent'
@@ -1645,18 +1647,19 @@ def _item_reason(status, receipt, commands, blocked_reason, resolution):
         return _waiting_item_reason(receipt, commands)
     if resolution is not None:
         return ItemReason.PLAYER_RESOLVED
-    return ItemReason.PLANNING if status is ItemStatus.RECEIVED else ItemReason.NONE
+    if status is ItemStatus.RECEIVED:
+        return ItemReason.CONTEXT if receipt["item"] in GATE_KEY_TO_MAP else ItemReason.PLANNING
+    return ItemReason.NONE
 
 
 def _waiting_item_reason(receipt, commands):
     pending = _pending_item_command(commands)
     if pending is None:
-        return ItemReason.CONTEXT if receipt["state"] == ReceiptState.DEFERRED else ItemReason.PLANNING
+        return ItemReason.EXECUTION if receipt["state"] == ReceiptState.DEFERRED else ItemReason.PLANNING
     dependency = next((command for command in commands if command["command_id"] == pending["predecessor_id"]), None)
     if dependency is not None and dependency["state"] != CommandState.CONFIRMED and dependency["resolution"] is None:
         return ItemReason.DEPENDENCY
-    return {CommandState.DEFERRED: ItemReason.CONTEXT, CommandState.STALE: ItemReason.CONTEXT,
-            CommandState.DISPATCHED: ItemReason.CONFIRMATION}.get(pending["state"], ItemReason.EXECUTION)
+    return ItemReason.CONFIRMATION if pending["state"] == CommandState.DISPATCHED else ItemReason.EXECUTION
 
 
 def _item_status(receipt, commands, blocked_reason):
