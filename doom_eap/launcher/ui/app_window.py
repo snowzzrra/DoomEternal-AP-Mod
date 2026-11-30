@@ -1719,7 +1719,7 @@ class LauncherUI(QMainWindow):
     def _action_activity(self, event, kind):
         status = str(event.get("status", ""))
         if kind == "stage_restart":
-            if status not in {"pending", "done", "failed"}:
+            if status not in {"pending", "failed"}:
                 return None
             return ("Ultra-Nightmare", self.COLORS["warn"],
                     player_text("stage_restart", status, stage=str(event.get("stage", ""))))
