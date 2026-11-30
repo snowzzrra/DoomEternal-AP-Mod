@@ -614,6 +614,8 @@ def _entrance_landings(recipes, records, *, map_key=None):
     choices = {}
     portal_floors = {'underwater_facility_arena_target_spawn_154': 'underwater_facility_arena_target_spawn_156',
                      'underwater_facility_arena_target_spawn_155': 'underwater_facility_arena_target_spawn_160'}
+    if map_key == 'e4m1_rig':
+        portal_floors['traversal_section_target_spawn_154'] = 'traversal_section_target_spawn_153'
     floor_overrides = {'game_target_spawn_950': 'game_target_spawn_735',
                        'game_target_spawn_340': 'game_target_spawn_735'} if map_key == 'e1m3_cult' else {}
     for recipe in recipes:
