@@ -190,29 +190,17 @@ class ItemsPresenter:
 
     @staticmethod
     def status(row: ItemRow) -> str:
-        resolved = row.status is ItemStatus.DELIVERED and row.resolution is Resolution.ACCEPTED_BY_PLAYER
-        if row.status is ItemStatus.DELIVERED and not resolved:
-            return ""
-        key = "player_resolved" if resolved else row.status.value
+        if row.status is ItemStatus.DELIVERED:
+            return text("launcher.items", "player_resolved") if row.resolution is Resolution.ACCEPTED_BY_PLAYER else ""
+        key = row.status.value
         if key in {"received", "waiting"}:
-            if row.item in FRAG_GRENADE_UPGRADES and row.reason_code is not ItemReason.CONTEXT:
+            if row.reason_code is ItemReason.CONTEXT:
+                return text("launcher.items", "waiting_for_mission")
+            unplanned = row.status is ItemStatus.RECEIVED and row.reason_code is ItemReason.PLANNING
+            if row.item in FRAG_GRENADE_UPGRADES and (unplanned or row.reason_code is ItemReason.DEPENDENCY):
                 return text("launcher.items", "waiting_for_frag_grenade")
-            # mission-bound items wait for their own mission, not for the game
-            return text("launcher.items", "waiting_for_mission") if row.reason_code is ItemReason.CONTEXT else text("common", "waiting_for_game")
+            return text("common", "waiting_for_game")
         return text("launcher.items", key)
-
-    def blocked_detail(self, row: ItemRow) -> str:
-        if row.status is not ItemStatus.BLOCKED:
-            return ""
-        key = {
-            ItemReason.ROOM_BLOCKED: "blocked_room",
-            ItemReason.REJECTED: "blocked_rejected",
-            ItemReason.EFFECT_UNKNOWN: "blocked_effect_unknown",
-        }.get(row.reason_code, "blocked_other")
-        detail = text("launcher.items", key)
-        if row.actions and not self.actions(row.ap_index):
-            detail += " " + text("launcher.items", "blocked_needs_game")
-        return detail
 
     @staticmethod
     def status_tone(row: ItemRow) -> str:
