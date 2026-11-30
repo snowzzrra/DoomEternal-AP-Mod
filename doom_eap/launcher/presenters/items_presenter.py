@@ -44,6 +44,8 @@ class ItemsPresenter:
         self.oldest: int | None = None
         self.resolution: ItemResolutionRequest | None = None
         self.submitted = False
+        self._batch = set()
+        self._batch_ok = True
         self.authority: Authority | None = None
         self.blocked_only = False
         self.local_item_id = None
@@ -56,6 +58,7 @@ class ItemsPresenter:
             self.blocked_only = blocked_only
             self.model = replace(self.model, room=room)
         if online != self.model.online:
+            self._batch.clear()
             self.pending = None
             self.resolution = None
             self.submitted = False
@@ -68,7 +71,7 @@ class ItemsPresenter:
             self.snapshot_watermark = self.watermark = self.oldest = None
             self.model = replace(self.model, rows=(), message="")
             self.resolution = None
-            self.submitted = False
+            self.submitted = bool(self._batch)
         initial = self.watermark is None or more
         self.pending = ItemsQuery(
             self.model.room,
@@ -92,7 +95,7 @@ class ItemsPresenter:
             self.model = replace(self.model, can_resolve=False, rows=(), more=False, attention_count=0)
             self.snapshot_watermark = self.watermark = self.oldest = None
             self.resolution = None
-            self.submitted = False
+            self.submitted = bool(self._batch)
             return None
         self.authority = event.authority
         if not event.online or event.authority is not Authority.LEDGER:
@@ -151,7 +154,7 @@ class ItemsPresenter:
             self.model = replace(self.model, can_resolve=allowed, can_spend=can_spend and allowed)
             if not allowed:
                 self.resolution = None
-                self.submitted = False
+                self.submitted = bool(self._batch)
 
     def actions(self, index: int | None = None) -> tuple[ItemAction, ...]:
         if not self.model.can_resolve or self.model.availability is not LedgerAvailability.AVAILABLE:
@@ -180,8 +183,33 @@ class ItemsPresenter:
         self.submitted = True
         return self.resolution
 
+    def retry_actions(self):
+        if self.submitted:
+            return ()
+        return tuple(action for action in self.actions()
+                     if action.kind is ResolutionAction.TRY_AGAIN and action not in self.local_actions)
+
+    def confirm_retries(self, room, actions):
+        if room != self.model.room:
+            return ()
+        available = set(self.retry_actions())
+        requests = tuple(ItemResolutionRequest(room, action, str(uuid4())) for action in dict.fromkeys(actions)
+                         if action in available)
+        if requests:
+            self.resolution = None
+            self._batch = {request.request_id for request in requests}
+            self._batch_ok = True
+            self.submitted = True
+        return requests
+
     def resolution_result(self, room, request_id, *, ok):
-        if self.resolution is None or (room, request_id) != (self.model.room, self.resolution.request_id):
+        if room == self.model.room and request_id in self._batch:
+            self._batch.remove(request_id)
+            self._batch_ok &= ok
+            if self._batch:
+                return True
+            ok = self._batch_ok
+        elif self.resolution is None or (room, request_id) != (self.model.room, self.resolution.request_id):
             return False
         self.resolution = None
         self.submitted = False

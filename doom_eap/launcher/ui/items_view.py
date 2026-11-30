@@ -43,6 +43,10 @@ class ItemsView(QWidget):
         self.blocked.setCheckable(True)
         self.blocked.toggled.connect(self._filter_changed)
         filters.addWidget(self.blocked)
+        self.retry_batch = QPushButton()
+        self.retry_batch.setObjectName("link")
+        self.retry_batch.clicked.connect(self._retry_visible)
+        filters.addWidget(self.retry_batch)
         layout.addLayout(filters)
         self.status = QLabel()
         self.status.setObjectName("empty")
@@ -110,6 +114,9 @@ class ItemsView(QWidget):
         self._render_rows()
         self._render_status()
         self._render_selection()
+        count = len(self.presenter.retry_actions())
+        self.retry_batch.setVisible(count > 1)
+        self.retry_batch.setText(f"{text('launcher.items', 'try_again')} ({count})")
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -294,6 +301,19 @@ class ItemsView(QWidget):
                     self._confirm()
                 else:
                     self._cancel()
+        self.render()
+
+    def _retry_visible(self):
+        room = self.presenter.model.room
+        actions = self.presenter.retry_actions()
+        if len(actions) < 2:
+            return
+        answer = QMessageBox.question(self, self.retry_batch.text(), text("launcher.items", "retry_warning"),
+                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                      QMessageBox.StandardButton.No)
+        if answer == QMessageBox.StandardButton.Yes:
+            for request in self.presenter.confirm_retries(room, actions):
+                self.resolution_requested.emit(request)
         self.render()
 
     def _confirm(self):
