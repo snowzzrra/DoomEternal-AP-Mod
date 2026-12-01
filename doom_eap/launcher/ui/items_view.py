@@ -1,6 +1,6 @@
 """Render Items and emit typed intentions; the presenter guards confirmation."""
 
-from PySide6.QtCore import QDateTime, QLocale, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QDateTime, QLocale, QSignalBlocker, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -32,6 +32,7 @@ class ItemsView(QWidget):
         self.item_classifications = {}
         self.row_actions = {}
         self.row_confirm = {}
+        self._rendered_rows = {}
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
@@ -54,6 +55,7 @@ class ItemsView(QWidget):
         self.status.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.status, 1)
         self.list = QListWidget()
+        self.list.setUniformItemSizes(True)
         self.list.setMouseTracking(True)
         self.list.setItemDelegate(ItemScanlines(self.list))
         self.list.setAccessibleName(text("launcher.navigation", "items"))
@@ -96,6 +98,8 @@ class ItemsView(QWidget):
         self.render()
 
     def _scroll(self, value):
+        if self.list.signalsBlocked():
+            return
         bar = self.list.verticalScrollBar()
         if value == bar.maximum() and self.presenter.model.more and not self.presenter.model.loading:
             self.request(more=True)
@@ -120,48 +124,59 @@ class ItemsView(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self._rendered_rows = None
         self.render()
 
-    def _rows_changed(self):
-        # the poll repeats every second; rebuilding every row widget each time stalls the window
-        signature = (repr(self.visible_rows()), self.presenter.resolution, self.presenter.submitted,
-                     self.presenter.model.more, self.presenter.model.loading)
-        if not self.isVisible() or signature == getattr(self, "_rendered_rows", None):
-            return False
-        self._rendered_rows = signature
-        return True
-
     def _render_rows(self):
-        if not self._rows_changed():
+        if not self.isVisible():
             return
-        selected = self.selected_index()
-        scroll = self.list.verticalScrollBar().value()
-        self.list.blockSignals(True)
-        self.list.clear()
-        self.row_actions = {}
-        self.row_confirm = {}
         rows = self.visible_rows()
-        for row in rows:
-            item = QListWidgetItem()
-            item.setData(Qt.ItemDataRole.UserRole, row.ap_index)
-            item.setSizeHint(QSize(0, 40))
-            item.setToolTip(text("launcher.items", "received_index", index=str(row.ap_index)))
-            if row.received_at is not None:
-                received = QDateTime.fromMSecsSinceEpoch(row.received_at // 1000).toLocalTime()
-                item.setToolTip(text("launcher.items", "received_time", index=str(row.ap_index),
-                                     time=self.locale().toString(received, QLocale.FormatType.ShortFormat)))
-            self.list.addItem(item)
-            widget = self._row(row)
-            widget.setToolTip(item.toolTip())
-            self.list.setItemWidget(item, widget)
-            if row.ap_index == selected:
-                self.list.setCurrentItem(item)
-        self.list.blockSignals(False)
-        self.list.verticalScrollBar().setValue(scroll)
+        indices = {row.ap_index for row in rows}
+        selected = self.selected_index()
+        bar = self.list.verticalScrollBar()
+        scroll = bar.value()
+        with QSignalBlocker(self.list):
+            for index in self._rendered_rows.keys() - indices:
+                item, _ = self._rendered_rows.pop(index)
+                self.list.takeItem(self.list.row(item))
+                self.row_actions.pop(index, None)
+                self.row_confirm.pop(index, None)
+            for position, row in enumerate(rows):
+                self._update_row(position, row)
+            if selected is not None and selected not in indices:
+                self.list.setCurrentRow(-1)
+            bar.setValue(scroll)
         self.list.setVisible(bool(rows))
         if rows and self.presenter.model.more and not self.presenter.model.loading:
             QTimer.singleShot(0, self._load_visible)
+
+    def _update_row(self, position, row):
+        model = self.presenter.model
+        pending = self.presenter.resolution
+        actionable = bool(row.actions) and model.can_resolve and model.availability is LedgerAvailability.AVAILABLE
+        confirming = pending is not None and pending.action in row.actions
+        signature = (
+            row, model.room, self.item_names.get(row.item), self.player_names.get(row.sender),
+            self.item_classifications.get(row.item), actionable, confirming, self.presenter.submitted and (actionable or confirming),
+        )
+        item, previous = self._rendered_rows.get(row.ap_index, (None, None))
+        if previous == signature:
+            return
+        if item is None:
+            item = QListWidgetItem()
+            item.setData(Qt.ItemDataRole.UserRole, row.ap_index)
+            item.setSizeHint(QSize(0, 40))
+            self.list.insertItem(position, item)
+        tooltip = text("launcher.items", "received_index", index=str(row.ap_index))
+        if row.received_at is not None:
+            received = QDateTime.fromMSecsSinceEpoch(row.received_at // 1000).toLocalTime()
+            tooltip = text("launcher.items", "received_time", index=str(row.ap_index),
+                           time=self.locale().toString(received, QLocale.FormatType.ShortFormat))
+        item.setToolTip(tooltip)
+        self.row_confirm.pop(row.ap_index, None)
+        widget = self._row(row)
+        widget.setToolTip(tooltip)
+        self.list.setItemWidget(item, widget)
+        self._rendered_rows[row.ap_index] = item, signature
 
     def visible_rows(self):
         return [row for row in self.presenter.model.rows
