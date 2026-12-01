@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import multiprocessing
 import os
 import queue
 import re
@@ -13,6 +14,8 @@ import threading
 import time
 import uuid
 from collections import deque
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import asdict
 from enum import Enum
@@ -70,6 +73,7 @@ from .launcher_reporting import (
 from .launcher_supervisor import BridgeSupervisor, LedgerReadAdapter
 from .launcher_workers import LauncherWorkCancelled, LauncherWorkers
 from .setup_progress import SetupStep
+from .ui import strings
 from .ui.strings import text as player_text
 
 
@@ -1708,7 +1712,6 @@ class LauncherController:
         return self.request_problem_report(logs=logs)
 
     def request_report_submission(self, payload: dict) -> bool:
-        # envio HTTP ainda sem ligação à interface; será adaptado para criar issues no GitHub
         endpoint = submission_endpoint(self.client_dir)
         if endpoint is None:
             raise RuntimeError('Sending reports is unavailable. Open Report a Problem in Help to save a copy.')
@@ -1824,13 +1827,14 @@ class LauncherController:
         if job is not None:
             job.check()
         stage = time.monotonic()
-        bundle = write_support_bundle(
-            destination, report, logs=diagnostic_logs, config=self.config, paths=self.user_paths,
+        archive = partial(
+            write_support_bundle, destination, report, logs=diagnostic_logs, config=self.config, paths=self.user_paths,
             application_dir=self.client_dir, session_start=self.session_start_time,
             last_setup_failure=self.last_setup_failure, last_connection_error=self.last_connection_error,
             support_condump=support_condump, support_diagnostics=support_diagnostics,
             archive_directory=self.user_paths.data_dir / 'support-bundles', injector_output=self._injector_output,
         )
+        bundle = archive() if job is None else self._write_support_archive(archive)
         timing = {"archive_ms": round((time.monotonic() - stage) * 1000),
                   "total_ms": round((time.monotonic() - started) * 1000), **timings}
         self._cleanup_support_capture(support_condump)
@@ -1840,6 +1844,20 @@ class LauncherController:
         else:
             self._setup_event("support_bundle_ready", job.event({"path": str(bundle)}))
         return bundle
+
+    @staticmethod
+    def _write_support_archive(archive):
+        # long redaction scans hold the interpreter lock needed by qt callbacks
+        with ExitStack() as resources:
+            try:
+                worker = resources.enter_context(ProcessPoolExecutor(
+                    max_workers=1, mp_context=multiprocessing.get_context("spawn"),
+                    initializer=strings.configure_language, initargs=(strings._locale, ""),
+                ))
+                result = worker.submit(archive)
+            except OSError:
+                return archive()
+            return result.result()
 
     def _request_support_condump(self, *, job=None) -> dict[str, object]:
         """Attempt one diagnostic condump, recording closed-game availability."""
