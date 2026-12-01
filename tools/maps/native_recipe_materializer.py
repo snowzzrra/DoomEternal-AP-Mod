@@ -582,7 +582,7 @@ def _is_traversal_landing(positions, target, traversal):
 def _choose_entrance_landing(anchors, choices, fallback_owners, floor_overrides, ground, name, needs_floor, owners, pickups, portal_floors, positions, recipe, records, scope):
     edit = records[name]['edit']
     spawn = edit.get('spawnEditable', {})
-    if _fixed_entrance_landing(name, floor_overrides, records, ground, choices, 'Cultist combat floor differs from the source'):
+    if _fixed_entrance_landing(name, floor_overrides, records, ground, choices, 'Encounter floor differs from the source'):
         return
     if spawn.get('aiStateOverride') in _FORCED_TRAVERSAL:
         target = _traversal_landing_target(name, positions, records, spawn)
@@ -616,8 +616,11 @@ def _entrance_landings(recipes, records, *, map_key=None):
                      'underwater_facility_arena_target_spawn_155': 'underwater_facility_arena_target_spawn_160'}
     if map_key == 'e4m1_rig':
         portal_floors['traversal_section_target_spawn_154'] = 'traversal_section_target_spawn_153'
-    floor_overrides = {'game_target_spawn_950': 'game_target_spawn_735',
-                       'game_target_spawn_340': 'game_target_spawn_735'} if map_key == 'e1m3_cult' else {}
+    floor_overrides = {
+        'e1m3_cult': dict.fromkeys(('game_target_spawn_950', 'game_target_spawn_340'), 'game_target_spawn_735'),
+        'e5m1_spear': dict.fromkeys(('ai_combat_target_spawn_348', 'ai_combat_target_spawn_353',
+                                    'ai_combat_target_spawn_371'), 'ai_combat_target_spawn_189'),
+    }.get(map_key, {})
     for recipe in recipes:
         needs_floor = recipe['selected_spawn_type'] in {
             'ENCOUNTER_SPAWN_CACODEMON', 'ENCOUNTER_SPAWN_PAIN_ELEMENTAL', 'ENCOUNTER_SPAWN_LOST_SOUL',
