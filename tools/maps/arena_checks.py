@@ -53,12 +53,16 @@ def _script_hook(block, source, check):
     return _edit(block, path, value)
 
 
-def _target_hook(block, check):
-    record, = entity_records(block, include_names={block.split("entityDef ", 1)[1].split()[0]})
-    if record["class"] != "idTarget_Count":
+def _target_hook(block, source, check):
+    name = source["target"]
+    record, = entity_records(block, include_names={name})
+    targets = [target for target in extract_target_names(block) if target != check]
+    if "release_targets" in source:
+        if record["class"] != "idTrigger" or targets != source["release_targets"]:
+            raise ValueError(f"{name}: arena release trigger or targets differ")
+    elif record["class"] != "idTarget_Count":
         raise ValueError("Arena completion join must be a native count relay")
-    targets = extract_target_names(block)
-    return replace_targets_block(block, [check, *[target for target in targets if target != check]])
+    return replace_targets_block(block, [check, *targets])
 
 
 def suppress_arena_check(arena):
@@ -82,7 +86,7 @@ def compile_arena_checks(text, arenas, placements, *, notifications=True):
         existing.add(check)
         for source in arena["completion"]:
             if "target" in source:
-                _replace_entity(text, source["target"], lambda block, check=check: _target_hook(block, check), index, changes)
+                _replace_entity(text, source["target"], lambda block, source=source, check=check: _target_hook(block, source, check), index, changes)
             else:
                 _replace_entity(text, source["manager"],
                                 lambda block, source=source, check=check: _script_hook(block, source, check), index, changes)
