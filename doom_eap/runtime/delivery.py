@@ -407,7 +407,7 @@ class DeliveryCoordinator:
             stored.result if stored else b"unsent"))
 
     async def _replacement_allowed(self, plan):
-        if plan.realization_key.startswith("restart:"):
+        if plan.realization_key.startswith("restart:") or plan.effect_key.startswith("0:0:runtime:automap-cleanup-"):
             return plan.context_id == self.context.context_id
         return plan.kind != "weapon_points" or await self.ledger.owns_points_grant(self.binding, plan)
 

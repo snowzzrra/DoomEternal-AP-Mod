@@ -1225,6 +1225,23 @@ def ammo_refill_payload(snapshot, connected):
     return dict(balance=snapshot.get('available', 0) if known else 0, flags=int(bool(connected)) | (6 if known else 0))
 
 
+async def submit_native_feature(transport, scope, namespace, binding, command_type, revision, encoded):
+    submission = dict(reference=dict(scope=scope, namespace_id=namespace, command_id=str(uuid4()),
+                                     command_type=command_type, payload_revision=revision),
+                      save_binding=binding, deadline_ms=2000)
+    prepared = await transport.prepare(submission, encoded)
+    response = await transport.submit(prepared)
+    deadline = time.monotonic() + 5
+    while response.response['reply']['dimensions']['progress'] in (0, 1) and time.monotonic() < deadline:
+        await asyncio.sleep(.01)
+        response = await transport.query(prepared.reference)
+    dimensions = response.response['reply']['dimensions']
+    if response.response['error'] or dimensions['progress'] != 2 or response.result is None:
+        raise WeaponPointsBlocked('Native feature result is uncertain')
+    await transport.ack(prepared.reference, bytes(dimensions['result_token']))
+    return response.result
+
+
 class SentinelWeaponPoints:
     """Keep one v2 connection on the bridge's serialized native worker."""
     def __init__(self, probe: Path, pid: int, namespace: str, diagnostic=None, *, command_prefix=(), environment=None):
@@ -1297,10 +1314,7 @@ class SentinelWeaponPoints:
             result = await transport.read(dict(scope=scope, namespace_id=namespace, save_binding=binding,
                                                command_type=command_type, payload_revision=revision), encoded)
         else:
-            submission = dict(reference=dict(scope=scope, namespace_id=namespace, command_id=str(uuid4()),
-                                             command_type=command_type, payload_revision=revision),
-                              save_binding=binding, deadline_ms=2000)
-            result = await self._submit(submission, encoded)
+            result = await submit_native_feature(transport, scope, namespace, binding, command_type, revision, encoded)
         return self._result(command_type, result, transport.scope)
 
     async def _admit(self, command_type, tag, payload, variant):
@@ -1316,20 +1330,6 @@ class SentinelWeaponPoints:
         elif variant['admission'] == 'P' and command_type != COMBAT_OBSERVATION_COMMAND:
             namespace = b'0' * 64
         return namespace, binding
-
-    async def _submit(self, submission, encoded):
-        transport = self._transport
-        prepared = await transport.prepare(submission, encoded)
-        response = await transport.submit(prepared)
-        deadline = time.monotonic() + 5
-        while response.response['reply']['dimensions']['progress'] in (0, 1) and time.monotonic() < deadline:
-            await asyncio.sleep(.01)
-            response = await transport.query(prepared.reference)
-        dimensions = response.response['reply']['dimensions']
-        if response.response['error'] or dimensions['progress'] != 2 or response.result is None:
-            raise WeaponPointsBlocked('Native feature result is uncertain')
-        await transport.ack(prepared.reference, bytes(dimensions['result_token']))
-        return response.result
 
     def _result(self, command_type, result, scope):
         value = admission_result(result) if command_type == 12 else dict(result)

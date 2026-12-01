@@ -31,17 +31,15 @@ from doom_eap.contracts.foundation import load_foundation_contracts
 from doom_eap.contracts.goal_policy import GoalPolicy
 from doom_eap.contracts.publisher_contracts import PublisherEngine
 from doom_eap.contracts.receipt_delivery import (
-    CHECKED_VISUAL_HIDE,
-    MAP_ENTITY_SAFE,
     CheckObservation,
-    stable_command_key,
     valid_materialization_epoch,
 )
 from doom_eap.contracts.runtime_context import canonical_map_name, catalog_map_key
 from doom_eap.runtime import bridge_config, bridge_saves
+from doom_eap.runtime import sentinel_protocol_generated as codec
 from doom_eap.runtime.campaign import ACCESS_IDS, STAGES
 from doom_eap.runtime.deathlink import DeathLinkPublication
-from doom_eap.runtime.inventory import ReconciliationBlock
+from doom_eap.runtime.inventory import ReconciliationBlock, submit_native_feature
 from doom_eap.runtime.native_transport import StaleNativeResult
 from doom_eap.runtime.observers import (
     CONTEXT_BY_MAP,
@@ -1299,16 +1297,40 @@ class CheckRuntime:
             self._cleanup_running = False
 
     async def _reconcile_checked_automap_cleanup_once(self, trigger):
-        if not await self.ctx.items.runtime_effects_ready():
+        owner = self.ctx.room_delivery
+        work = self.ctx.items._native_work_identity()
+        if owner is None or not owner.current() or await owner._ready_gate():
             return False
+        evidence = bridge_saves.read_gameplay_save_evidence()
+        if not await self.ctx.items.runtime_effects_ready(evidence):
+            return False
+        link = await self.ctx.items._native_game_link_async()
+        scope, _ = await self.ctx.items.delivery_scope(evidence, link)
+        if scope is None or work != self.ctx.items._native_work_identity():
+            return False
+        expected = dict(pid=link.pid, process_created=int(scope[3]), instance_id=list(UUID(scope[4]).bytes), generation=scope[6])
+        binding = bytes.fromhex(link.save_admission["save_binding"])
         return await self.ctx.checked_visuals.reconcile(
             trigger, map_identity=self.ctx.runtime_lifecycle.map_identity,
-            room_identity=self.ctx.get_ap_state_key(), state_key=self.ctx.state_key,
+            room_identity=self.ctx.get_ap_state_key(),
             checked=getattr(self.ctx, "checked_locations", None),
             checked_ready=self.ctx.server_checked_locations_ready,
-            native_stage=self._native_cleanup_stage,
-            runtime_ready=True, rpc_ready=True, send=self.ctx.items._send_runtime_command,
+            native_stage=partial(self._native_cleanup_stage, link, expected),
+            runtime_ready=True, rpc_ready=True, send=partial(self._dispatch_checked_entity, owner, expected, binding, work),
         )
+
+    async def _dispatch_checked_entity(self, owner, expected, binding, work, entity, epoch):
+        transport = owner.transport
+        if (transport is None or transport.scope != expected or self.ctx.items._native_work_identity() != work
+                or self.ctx.runtime_lifecycle.materialization_lease(None) != epoch):
+            return False
+        try:
+            payload = codec.encode_variant(46, 1, 1, {"entity": entity})
+            result = await submit_native_feature(transport, expected, owner.namespace, binding, 46, 1, payload)
+            return result["outcome"] == 1 and result["native_exception"] == 0
+        except (RuntimeError, OSError, ValueError, KeyError) as error:
+            bridge_config.logger.warning("[Automap] Dispatch pending for %s: %s", entity, error)
+            return False
 
     async def _publish_checked_snapshot(self):
         if not self.ctx.server_checked_locations_ready:
@@ -1348,19 +1370,15 @@ class CheckRuntime:
                 state_key=getattr(self.ctx, "state_key", None),
             )
 
-    async def _native_cleanup_stage(self):
+    async def _native_cleanup_stage(self, link, expected):
         try:
-            link = await self.ctx.items._native_game_link_async()
-            result = await self.ctx.items._native_call(link, "request", 24)
+            result = await self.ctx.items._native_call(link, "request", 24, payload={"revision": 0})
             scope = result["scope"]
             generation = scope["lifecycle_generation"]
-            instance = UUID(bytes=bytes(scope["instance_id"]))
-            marker = self.ctx.runtime_lifecycle.map_identity.cached_marker or {}
-            expected = marker.get("native_scope")
             if (result["status"] == 0 and result["loaded_id"] and generation > 0
                     and generation == result["lifecycle_generation"]
-                    and (not expected or (instance, generation) == (UUID(expected[4]), expected[6]))):
-                return result["loaded_id"], (str(instance), generation)
+                    and scope["instance_id"] == expected["instance_id"] and generation == expected["generation"]):
+                return result["loaded_id"], (bytes(scope["instance_id"]), generation)
         except (RuntimeError, OSError, KeyError, TypeError, ValueError):
             pass
         return None, None
@@ -1857,10 +1875,9 @@ class SaveCheckObservations:
 
 
 class CheckedVisuals:
-    def __init__(self, catalog_maps, visuals, session, logger):
+    def __init__(self, catalog_maps, visuals, logger):
         self._catalog_maps = dict(catalog_maps)
         self._visuals = visuals
-        self._session = session
         self._logger = logger
         self._retry = {}
         self._status = {}
@@ -1923,7 +1940,7 @@ class CheckedVisuals:
             return False
         return True
 
-    async def reconcile(self, trigger, *, map_identity, room_identity, state_key, checked, checked_ready, runtime_ready, rpc_ready, native_stage, send):
+    async def reconcile(self, trigger, *, map_identity, room_identity, checked, checked_ready, runtime_ready, rpc_ready, native_stage, send):
         """Suppress confirmed AP entities for the current map."""
         matched = self._matching_marker(map_identity, runtime_ready)
         if matched is None:
@@ -1932,19 +1949,20 @@ class CheckedVisuals:
         if not self._publication_ready(room_identity, checked_ready, checked, rpc_ready, epoch, map_name, trigger):
             return False
         snapshot = frozenset(checked)
-        entries, send = await self._checked_entries(map_key, map_name, snapshot, native_stage, send)
+        entries = await self._checked_entries(map_key, snapshot, native_stage)
         if entries is None:
             return False
         prepared = True
 
         def repair_order(entry):
-            key = (epoch, room_identity, map_name, str(entry["location_id"]))
-            return key in self._retry, entry["location_id"]
+            location = entry["location_id"]
+            key = (epoch, room_identity, map_name, str(location))
+            return key in self._retry, (epoch, location) not in self._local_observed, location
 
         for entry in sorted(entries, key=repair_order):
             if snapshot != frozenset(checked):
                 return False
-            if not await self._reconcile_entry(entry, room_identity, map_name, epoch, trigger, state_key, send):
+            if not await self._reconcile_entry(entry, room_identity, map_name, epoch, trigger, send):
                 prepared = False
         return prepared
 
@@ -1952,19 +1970,18 @@ class CheckedVisuals:
         return [entry for location, entry in self._visuals.get(map_key, {}).items()
                 if location in checked and checked_reconciliation_entity(entry)]
 
-    async def _checked_entries(self, map_key, map_name, checked, native_stage, send):
+    async def _checked_entries(self, map_key, checked, native_stage):
         entries = self._checked_map_entries(map_key, checked)
         if map_key not in VARIANT_MAP_KEYS:
-            return entries, send
+            return entries
         stage_id, generation = await native_stage()
         stage = STAGES.get(ACCESS_IDS.get(stage_id))
         if stage is None or stage["map_key"] != map_key or generation is None:
-            return None, send
+            return None
         if self._stage != (stage_id, generation):
             self._retry.clear()
             self._stage = stage_id, generation
-        return ([entry for entry in entries if CLEANUP_STAGE_IDS.get(entry["location_id"]) == stage_id],
-                partial(send, expected_generation=generation, expected_map=map_name))
+        return [entry for entry in entries if CLEANUP_STAGE_IDS.get(entry["location_id"]) == stage_id]
 
     def record_local_ownership(self, location_id, *, map_identity, room_identity, event_mtime):
         """Bind local pickup cleanup ownership to current materialization epoch."""
@@ -2008,7 +2025,7 @@ class CheckedVisuals:
             reason if status != "COMMAND_QUEUED_UNVERIFIED" else "<none>",
         )
 
-    async def _reconcile_entry(self, entry, room_identity, map_name, epoch, trigger, state_key, send):
+    async def _reconcile_entry(self, entry, room_identity, map_name, epoch, trigger, send):
         location_id = entry["location_id"]
         entity_name = checked_reconciliation_entity(entry)
         delivery_key = (room_identity, map_name, str(location_id))
@@ -2018,31 +2035,13 @@ class CheckedVisuals:
             self._automap_cleanup_transition(
                 runtime_key,
                 "RETRY_WAIT",
-                "queue_retry_backoff",
+                "dispatch_retry_backoff",
                 trigger=trigger,
             )
-            return retry.get("queued", False)
-        command_id = stable_command_key(
-            "automap-cleanup",
-            getattr(self, "_session", "session"),
-            room_identity,
-            map_name,
-            location_id,
-            self._epoch,
-            retry["attempt"],
-        )
-        command = f"ai_ScriptCmdEnt {entity_name} activate"
-        if not await send(
-            command,
-            coalesce_key=command_id,
-            already_queued_ok=True,
-            state_key=state_key,
-            materialization_lease=epoch,
-            execution_class=MAP_ENTITY_SAFE,
-            operation=CHECKED_VISUAL_HIDE,
-        ):
+            return retry.get("dispatched", False)
+        if not await send(entity_name, epoch):
             retry["attempt"] += 1
-            retry["queued"] = False
+            retry["dispatched"] = False
             retry["deadline"] = time.monotonic() + min(
                 AUTOMAP_CLEANUP_RETRY_MAX_SECONDS,
                 AUTOMAP_CLEANUP_RETRY_BASE_SECONDS * (2 ** min(retry["attempt"] - 1, 3)),
@@ -2050,21 +2049,21 @@ class CheckedVisuals:
             self._automap_cleanup_transition(
                 runtime_key,
                 "RETRY",
-                "queue_unavailable",
+                "dispatch_unconfirmed",
                 trigger=trigger,
             )
             return False
         retry["attempt"] += 1
-        retry["queued"] = True
+        retry["dispatched"] = True
         retry["deadline"] = time.monotonic() + AUTOMAP_CLEANUP_RETRY_MAX_SECONDS
         self._automap_cleanup_transition(
             runtime_key,
-            "REPAIR_QUEUED",
+            "REPAIR_DISPATCHED",
             "model_presence_unverified",
             trigger=trigger,
         )
         self._logger.info(
-            "[Automap] Checked-state cleanup queued location=%s map=%s "
+            "[Automap] Checked-state cleanup dispatched location=%s map=%s "
             "epoch=%s trigger=%s target=%s",
             location_id,
             map_name,

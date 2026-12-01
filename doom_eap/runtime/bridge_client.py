@@ -870,7 +870,7 @@ class DoomEternalContext(CommonContext):
         self.runtime_lifecycle = RuntimeLifecycle()
         self.dlc_evidence = evaluate_dlc_availability(None)
         self.bootstrap = Bootstrap(bridge_config.logger)
-        self.checked_visuals = CheckedVisuals(bridge_checks.KNOWN_CATALOG_MAPS, bridge_checks.AUTOMAP_VISUALS_BY_MAP, uuid.uuid4().hex[:8], bridge_config.logger)
+        self.checked_visuals = CheckedVisuals(bridge_checks.KNOWN_CATALOG_MAPS, bridge_checks.AUTOMAP_VISUALS_BY_MAP, bridge_config.logger)
         self._native_automap_published = None
         self.server_checked_locations_ready = False
         self.fast_travel = FastTravel(bridge_checks.KNOWN_CATALOG_MAPS, bridge_checks.FAST_TRAVEL_MAP_KEYS, bridge_config.FAST_TRAVEL_MISSION_COMPLETE_IDS, bridge_config.logger)
