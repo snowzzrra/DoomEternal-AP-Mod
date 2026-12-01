@@ -81,6 +81,7 @@ from doom_eap.runtime.native_transport import (
     NativeTransport,
     PreparedCommand,
     TransportError,
+    wait_for_command,
 )
 from doom_eap.strings import text
 
@@ -336,18 +337,20 @@ class DeliveryCoordinator:
                 await self._record(command, stored, CommandState.DISPATCHED, response)
             return response
 
-    async def _query(self, command: CommandRow, stored: AttemptRow) -> CommandResponse | None:
+    async def _query(self, command: CommandRow, stored: AttemptRow, *, wait=False) -> CommandResponse | None:
         if not stored.attempt.reference:
             await self._record(command, stored, CommandState.EFFECT_UNKNOWN, None)
             return None
         try:
-            return await self.transport.query(stored.attempt.reference)
+            reference = stored.attempt.reference
+            response = await self.transport.query(reference)
+            return await wait_for_command(self.transport, reference, response) if wait else response
         except IdentityMismatch:
             await self._record(command, stored, CommandState.EFFECT_UNKNOWN, None)
             return None
 
     async def recover(self, command_id: str, *, expectation: EffectExpectation | None = None,
-                      evidence: NativeEffectEvidence | None = None) -> CommandResponse | None:
+                      evidence: NativeEffectEvidence | None = None, wait=False) -> CommandResponse | None:
         async with self._lock:
             await self.require_owner()
             command = await self._command(command_id)
@@ -362,7 +365,7 @@ class DeliveryCoordinator:
             expectation = await self._prepare_expectation(command, stored, expectation, evidence)
             if not _recoverable(command, evidence or expectation):
                 return None
-            response = await self._query(command, stored)
+            response = await self._query(command, stored, wait=wait)
             if response is not None:
                 await self._recover_response(command, stored, response, expectation, evidence)
             return response
@@ -424,7 +427,7 @@ class DeliveryCoordinator:
         if _refusal_state(response) is not CommandState.STALE:
             await self._record(command, stored, CommandState.EFFECT_UNKNOWN, response)
             return False
-        if command.plan.retry_limit == 0:
+        if command.plan.retry_limit == 0 and not _queue_full(response):
             await self._record(command, stored, CommandState.STALE, response)
             return False
         return command.next_eligible_at is None or command.next_eligible_at <= time.time_ns() // 1000
@@ -526,7 +529,7 @@ class DeliveryCoordinator:
             return state, "mastery_host", _mastery_retry_at(command)
         reason = state.value if state in (CommandState.EFFECT_UNKNOWN, CommandState.REJECTED) else None
         if state is CommandState.STALE and response is not None and _refusal_state(response) is CommandState.STALE:
-            if command.plan.retry_limit == 0:
+            if command.plan.retry_limit == 0 and not _queue_full(response):
                 return CommandState.REJECTED, "retry_limit", None
             return state, reason, time.time_ns() // 1000 + 5_000_000
         return state, reason, None
@@ -1472,6 +1475,7 @@ class RoomDelivery:
         if current.revision != row.revision:
             self.emit("delivery_progress", room=asdict(self.key), command_id=row.plan.command_id,
                       state=current.state.value, revision=current.revision, receipt_index=row.plan.receipt_index)
+        return current
 
     async def _ack(self, row):
         if (self._acked.get(row.plan.command_id) == row.revision or not row.attempt_count
@@ -1495,11 +1499,9 @@ class RoomDelivery:
             if _waiting_for_shotgun(command, snapshot):
                 continue
             try:
-                if command.command_id in batteries:
-                    row = await self._plan_battery(command, local_sources)
-                else:
-                    row = existing[command.command_id]
-                await self._execute_command(row)
+                row = await self._execution_row(command, existing, local_sources)
+                if not await self._execute_command(row):
+                    return
             except Conflict:
                 continue
             except (TransportError, TimeoutError):
@@ -1508,7 +1510,9 @@ class RoomDelivery:
                 return
             await asyncio.sleep(0)
 
-    async def _plan_battery(self, command, local_sources):
+    async def _execution_row(self, command, existing, local_sources):
+        if command.command_id in existing:
+            return existing[command.command_id]
         # each battery needs the balance left by the preceding grant
         amount = 2 if effect_identity(command)[0] == 7770142 else 1
         await self.coordinator.plan_battery(command, amount, self.namespace, sources=local_sources)
@@ -1517,8 +1521,9 @@ class RoomDelivery:
     async def _execute_command(self, row):
         if not row.attempt_count:
             await self.coordinator.prepare(row.plan.command_id, self.namespace)
-        await self.coordinator.send(row.plan.command_id)
-        await self._finalize(row)
+        submitted = await self.coordinator.send(row.plan.command_id)
+        current = await self._finalize(row, wait=True)
+        return current.state is not CommandState.DISPATCHED and not _queue_full(submitted)
 
     async def _balance(self):
         self.can_spend = await self.ammo.owner() in (None, self.ledger.profile_id)
@@ -1610,6 +1615,13 @@ def _terminal_state(response, expectation, evidence, inventory_request):
             and _inventory_confirmed(inventory_request, response.result)):
         return CommandState.CONFIRMED
     return CommandState.EFFECT_UNKNOWN
+
+
+_QUEUE_FULL = next(rule for rule in codec.SCHEMA["command_results"]["admission_refusals"] if rule["name"] == "queue_full")
+
+
+def _queue_full(response):
+    return response is not None and _matches_result(response, _QUEUE_FULL)
 
 
 def _refusal_state(response):

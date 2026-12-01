@@ -2031,6 +2031,8 @@ class CheckedVisuals:
         delivery_key = (room_identity, map_name, str(location_id))
         runtime_key = (epoch, *delivery_key)
         retry = self._retry.setdefault(runtime_key, {"attempt": 0, "deadline": 0.0})
+        if retry.get("dispatched"):
+            return True
         if time.monotonic() < retry["deadline"]:
             self._automap_cleanup_transition(
                 runtime_key,
@@ -2038,10 +2040,9 @@ class CheckedVisuals:
                 "dispatch_retry_backoff",
                 trigger=trigger,
             )
-            return retry.get("dispatched", False)
+            return False
         if not await send(entity_name, epoch):
             retry["attempt"] += 1
-            retry["dispatched"] = False
             retry["deadline"] = time.monotonic() + min(
                 AUTOMAP_CLEANUP_RETRY_MAX_SECONDS,
                 AUTOMAP_CLEANUP_RETRY_BASE_SECONDS * (2 ** min(retry["attempt"] - 1, 3)),
@@ -2053,9 +2054,7 @@ class CheckedVisuals:
                 trigger=trigger,
             )
             return False
-        retry["attempt"] += 1
         retry["dispatched"] = True
-        retry["deadline"] = time.monotonic() + AUTOMAP_CLEANUP_RETRY_MAX_SECONDS
         self._automap_cleanup_transition(
             runtime_key,
             "REPAIR_DISPATCHED",

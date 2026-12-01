@@ -76,7 +76,7 @@ from doom_eap.contracts.receipt_delivery import (
 from doom_eap.contracts.runtime_context import RuntimeContext, canonical_map_name
 from doom_eap.runtime import sentinel_protocol_generated as codec
 from doom_eap.runtime.ledger import CommandState, NetworkReceipt, Resolution
-from doom_eap.runtime.native_transport import NativeTransport, TransportError, WireError
+from doom_eap.runtime.native_transport import NativeTransport, TransportError, WireError, wait_for_command
 from doom_eap.runtime.observers import CONTEXT_BY_IDENTITY
 
 # the combat counters are kept per room, so this process-level read still carries the room namespace
@@ -1231,14 +1231,15 @@ async def submit_native_feature(transport, scope, namespace, binding, command_ty
                       save_binding=binding, deadline_ms=2000)
     prepared = await transport.prepare(submission, encoded)
     response = await transport.submit(prepared)
-    deadline = time.monotonic() + 5
-    while response.response['reply']['dimensions']['progress'] in (0, 1) and time.monotonic() < deadline:
-        await asyncio.sleep(.01)
-        response = await transport.query(prepared.reference)
+    response = await wait_for_command(transport, prepared.reference, response)
+    if response.pending:
+        response = await transport.cancel(prepared.reference)
     dimensions = response.response['reply']['dimensions']
-    if response.response['error'] or dimensions['progress'] != 2 or response.result is None:
+    if response.response['error'] or dimensions['progress'] != 2:
         raise WeaponPointsBlocked('Native feature result is uncertain')
     await transport.ack(prepared.reference, bytes(dimensions['result_token']))
+    if response.result is None:
+        raise WeaponPointsBlocked('Native feature result is uncertain')
     return response.result
 
 

@@ -59,6 +59,18 @@ class CommandResponse:
     result: dict[str, Any] | None
     body: bytes
 
+    @property
+    def pending(self) -> bool:
+        return not self.response["error"] and self.response["reply"]["dimensions"]["progress"] in (0, 1)
+
+
+async def wait_for_command(transport, reference, response):
+    deadline = time.monotonic() + 5
+    while response.pending and time.monotonic() < deadline:
+        await asyncio.sleep(.01)
+        response = await transport.query(reference)
+    return response
+
 
 class NativeTransport:
     def __init__(
