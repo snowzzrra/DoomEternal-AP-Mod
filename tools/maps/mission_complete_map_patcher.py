@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from doom_eap.content.content_catalog import load_content_catalog
+from doom_eap.content.master_levels import load_master_levels
 from doom_eap.contracts.publisher_contracts import (
     PublisherContract,
     map_publishers_for_owner,
@@ -576,23 +577,37 @@ def _patch_mission_complete_maps_audits(contract_items, generated_maps, mod_root
     return audits, terminal_audit
 
 
-def _patch_mission_complete_maps_return_audit(catalog, catalog_audit, contract_items, contract_maps, generated_maps, project_stage_return, root):
-    for key, path in generated_maps.items():
-        if key in contract_maps:
-            continue
-        text = path.read_text(encoding="utf-8")
-        patched, owners = patch_generated_map_text(key, text, root)
-        if patched != text:
-            path.write_text(patched, encoding="utf-8", newline="")
-        catalog_audit.update(owners)
+def _patch_contract_master_exit(text, contract, stage, publishers):
+    from tools.maps.master_levels import in_layer
+
+    key, owner = contract["map_key"], stage["completion_owner"]
+    grouped = map_publishers_for_owner(publishers, key, owner)
+    text, audit = _patch_declared_terminal_text(key, owner, grouped, text)
+    for name, layer in ((contract["ap_check"], stage["normal_layer"]), (owner, stage["layers"][0])):
+        bounds = find_entity_block_bounds(text, name)
+        if bounds is None:
+            raise ValueError(f"{key}: missing mission completion relay {name}")
+        start, end = bounds
+        text = text[:start] + in_layer(text[start:end], layer) + text[end:]
+    return text, {f"{key}:{owner}": audit}
+
+
+def _patch_mission_complete_maps_return_audit(catalog, catalog_audit, contract_maps, generated_maps, project_stage_return, root):
+    masters = load_master_levels(root)
     return_audit = {}
     for key, path in generated_maps.items():
         text = path.read_text(encoding="utf-8")
-        projected, changed = project_stage_return(catalog, key, text)
+        patched, owners = text, {}
+        if key not in contract_maps:
+            patched, owners = patch_generated_map_text(key, text, root)
+        elif stage := masters.get("ml_" + key):
+            patched, owners = _patch_contract_master_exit(text, contract_maps[key], stage, catalog.publishers)
+        catalog_audit.update(owners)
+        projected, changed = project_stage_return(catalog, key, patched)
         if projected != text:
             path.write_text(projected, encoding="utf-8", newline="")
         return_audit[key] = changed
-    unrelated_owners = {contract["owner"] for contract in contract_items.values() if "owner" in contract}
+    unrelated_owners = {contract["owner"] for contract in contract_maps.values() if "owner" in contract}
     unrelated_owners.update(name for names in return_audit.values() for name in names)
     return return_audit, unrelated_owners
 
@@ -630,8 +645,8 @@ def patch_mission_complete_maps(
     from tools.maps.unified_campaign import project_stage_return
     catalog = load_content_catalog(root)
     catalog_audit = {}
-    contract_maps = {contract["map_key"] for contract in contract_items.values()}
-    return_audit, unrelated_owners = _patch_mission_complete_maps_return_audit(catalog, catalog_audit, contract_items, contract_maps, generated_maps, project_stage_return, root)
+    contract_maps = {contract["map_key"]: contract for contract in contract_items.values()}
+    return_audit, unrelated_owners = _patch_mission_complete_maps_return_audit(catalog, catalog_audit, contract_maps, generated_maps, project_stage_return, root)
     unrelated_owners.update(audit["owner"] for audit in catalog_audit.values())
     unrelated = sum(
         _unrelated_entity_diff_count(
