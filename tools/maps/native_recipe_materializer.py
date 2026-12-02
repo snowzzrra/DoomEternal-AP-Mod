@@ -618,6 +618,8 @@ def _entrance_landings(recipes, records, *, map_key=None):
         portal_floors['traversal_section_target_spawn_154'] = 'traversal_section_target_spawn_153'
     floor_overrides = {
         'e1m3_cult': dict.fromkeys(('game_target_spawn_950', 'game_target_spawn_340'), 'game_target_spawn_735'),
+        'e4m1_rig': {'starting_platform_target_spawn_83': 'starting_platform_target_spawn_197',
+                     'starting_platform_target_spawn_166': 'starting_platform_target_spawn_162'},
         'e5m1_spear': dict.fromkeys(('ai_combat_target_spawn_348', 'ai_combat_target_spawn_353',
                                     'ai_combat_target_spawn_371'), 'ai_combat_target_spawn_189'),
     }.get(map_key, {})
@@ -709,6 +711,16 @@ def _record_spawn_positions(reference, records, landing_positions, map_key, reci
                             'position': None, 'relocated': None, 'reason': 'runtime_selected_position'})
 
 
+def _optional_zombie_markers(generated, recipes):
+    species = {body['species'] for recipe in recipes for body in recipe['bodies']}
+    if not (species.intersection({'zombie_tier_1', 'zombie_tier_3'}) and species - {'zombie_tier_1', 'zombie_tier_3'}):
+        return
+    for recipe in recipes:
+        if recipe['selected_spawn_type'] in {'ENCOUNTER_SPAWN_ZOMBIE_TIER_1', 'ENCOUNTER_SPAWN_ZOMBIE_TIER_3'}:
+            marker = 'ap_v070_optional_zombies_r' + recipe['origin']
+            generated.append('entity { entityDef ' + marker + ' { inherit = "info/null"; class = "idInfo"; edit = {} } }')
+
+
 def _materialize_native_recipe_definitions_groups(generated, stage):
     groups = {}
     for recipe in stage['recipes']:
@@ -717,11 +729,7 @@ def _materialize_native_recipe_definitions_groups(generated, stage):
             key = binding.get('owner', ''), binding['path'].split('.events.item[', 1)[0]
             groups.setdefault(key, []).append(recipe)
     for recipes in groups.values():
-        species = {body['species'] for recipe in recipes for body in recipe['bodies']}
-        if species.intersection({'zombie_tier_1', 'zombie_tier_3'}) and species - {'zombie_tier_1', 'zombie_tier_3'}:
-            for recipe in recipes:
-                marker = 'ap_v070_optional_zombies_r' + recipe['origin']
-                generated.append('entity { entityDef ' + marker + ' { inherit = "info/null"; class = "idInfo"; edit = {} } }')
+        _optional_zombie_markers(generated, recipes)
 
 
 def _materialize_native_recipe_definitions_baseline(attributes, body, donor_indexes, donors, emitted_bodies, name, names, reference, source_maps):
