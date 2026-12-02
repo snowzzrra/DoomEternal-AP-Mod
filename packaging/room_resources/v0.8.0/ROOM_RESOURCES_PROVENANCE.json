@@ -14,7 +14,7 @@
     "sha256": "d705e0ffcd6445e4c32b150cd3094276df07f62a008e682085364408a5f913ad",
     "size": 18714002
   },
-  "room_resource_input_fingerprint": "ec9e6045b9bf901060e19eb50160cff0f29a840a6b7ce5410249d2542ebbe88b",
+  "room_resource_input_fingerprint": "036756dab85001b5436a8ac745464ddadfb4eb1d6790d7d68839f36e72208688",
   "schema_version": 1,
   "source_hashes": {
     "content/catalog/actorpopulation/default_iconofsin-282d6be564ae.decl": "77c53e5b6b92d5f242bc219957fab4860f6d7e57ddba35e0d202350859ad1903",
@@ -267,7 +267,7 @@
     "doom_eap/contracts/save_observation.py": "01353a7421cf44b5fa260610a33fd01b701cb5b52f99e3387bf5fa8c495bd5c4",
     "doom_eap/launcher/launcher_core.py": "b55f31421c050e1d59cbe358f80cd26f371c0c49653dc8fa8909211cdc279f0d",
     "doom_eap/runtime/bridge_saves.py": "b6785ddfd099cfdd089ddea94ce800aa3064310e87616caeb48d71e01a767352",
-    "doom_eap/runtime/observers.py": "a1d3c1d97a17a8e2113142b99d7157a08c11d39490a4664d77c2a9f4dc3637ad",
+    "doom_eap/runtime/observers.py": "388838d59c17940da4258ff7552292d29cd99cc800a6d87734867445f840cb80",
     "doom_eap/strings.py": "3519ad447927ad1cfde111f222e5cc6be33ad9e996fdba1a0b0b74938239c575",
     "manifests/e1m1_intro.json": "016345ba0c46a82102201755528e5f20b3eab33013bc08958cae1e8b71bbda81",
     "manifests/e1m2_war.json": "5e45fe4cd5b1eb87e316fdd93a240b7028270f6ba1998292b48131d496ad2294",
@@ -444,7 +444,7 @@
     "tools/maps/master_levels.py": "b1e1b74a00c9699736250bbd7e7061a05ccce01be4cadaf084cf670845e4f769",
     "tools/maps/mission_complete_map_patcher.py": "49074ac9bf66b56d8a67a9d5db08ad4dff2f3ceec6018eea39d5d4712017765e",
     "tools/maps/native_enemy_inventory.py": "65b0fcca03f74c58a37e577b566521c7b030f5425d42e9ec72f71819717e18d0",
-    "tools/maps/native_recipe_materializer.py": "3e83a2ddf8329263c72bfba0a91faaf1a3aeffb06d6d765823d1be07d5899f43",
+    "tools/maps/native_recipe_materializer.py": "f5f231ae8e1eeefeb64cd003186ce012157ccd149742c91dd875ee82620b2ed9",
     "tools/maps/notification_formatting.py": "ca9aad1edd254b3577571428737445e16ff49fab67e77f6449cd46ad817ad447",
     "tools/maps/resource_priority.py": "c55111754b75786fd61aac618c6660bf21e0c9c5324a69cc0462d5440cc2909a",
     "tools/maps/shell_menu_visual.py": "7024a2619d04c2590c58aa70c9c9ec9132c3bdc567012d9d7a6de430c030be13",
@@ -465,10 +465,10 @@
       }
     },
     "mod": {
-      "base_commit_sha": "914d38b",
+      "base_commit_sha": "f06a86b",
       "source_state": {
         "byte_contract": "exact_file_bytes",
-        "fingerprint": "2cb983e267690908816828884a28a30786393c0bb35f8342e38fe90371d8664b",
+        "fingerprint": "59891c9ae520f94de86f6e999b15d72e0ad6ac6c29eaef233e384385d6dd5908",
         "kind": "working_tree_snapshot"
       }
     }
