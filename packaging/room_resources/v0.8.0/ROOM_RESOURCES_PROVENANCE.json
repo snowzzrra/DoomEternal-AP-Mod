@@ -457,7 +457,7 @@
   },
   "source_state": {
     "apworld": {
-      "base_commit_sha": "0d37d12b",
+      "base_commit_sha": "46860f06",
       "source_state": {
         "byte_contract": "exact_file_bytes",
         "fingerprint": "b0efd9895ba9d9603854c002d1000c9d11a8ccde0021349e74a52f631c7b92fd",
@@ -465,7 +465,7 @@
       }
     },
     "mod": {
-      "base_commit_sha": "b88d44d",
+      "base_commit_sha": "914d38b",
       "source_state": {
         "byte_contract": "exact_file_bytes",
         "fingerprint": "2cb983e267690908816828884a28a30786393c0bb35f8342e38fe90371d8664b",
