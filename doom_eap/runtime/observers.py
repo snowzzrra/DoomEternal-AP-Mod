@@ -360,6 +360,7 @@ class PublisherDispatch:
         self._observe = observer
         self._acknowledgements = {}
         self._in_flight = set()
+        self._slot_absent_logged = set()
         self._generation = 0
         self._facts = CheckObservation(frozenset(), frozenset(), frozenset(), False, False)
 
@@ -450,12 +451,15 @@ class PublisherDispatch:
                 )
                 return False
             if location_id not in self._facts.server_locations:
-                self._logger.warning(
-                    "[PUBLISHER] EFFECT_BLOCKED key=%s effect=location_check "
-                    "location_id=%s reason=slot_absent",
-                    publisher.key,
-                    location_id,
-                )
+                slot_key = (publisher.key, location_id)
+                if slot_key not in self._slot_absent_logged:
+                    self._logger.warning(
+                        "[PUBLISHER] EFFECT_BLOCKED key=%s effect=location_check "
+                        "location_id=%s reason=slot_absent",
+                        publisher.key,
+                        location_id,
+                    )
+                    self._slot_absent_logged.add(slot_key)
                 return False
         elif strategy == "campaign_goal":
             return self._record_goal_effect(publisher, effect_index, effect, effect_key, persist)
