@@ -5,9 +5,6 @@
 
 [What gets randomized](#1-what-gets-randomized) · [Player options](#2-player-options) · [Installation](#3-installation) · [How it works](#4-how-it-works) · [Version scope](#5-version-scope) · [Credits](#6-credits) · [License](#7-license)
 
-> [!NOTE]
-> Want to buy me a coffee? No need! But do leave your feedback. It's greatly appreciated.
-
 ## 1. What gets randomized
 
 Play DOOM Eternal in an [Archipelago](https://archipelago.gg/) multiworld.
