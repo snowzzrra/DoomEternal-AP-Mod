@@ -644,6 +644,19 @@ def _hook_authorized(context, rows):
     return any(row.state is CommandState.CONFIRMED and row.result == proof for row in rows)
 
 
+def _hook_realization(context, retry):
+    key = _hook_authorization_key(context)
+    return f"{key}:retry:{retry}" if retry else key
+
+
+def _hook_retry(context, rows):
+    key = _hook_authorization_key(context)
+    return sum(1 for row in rows
+               if _hook_authorization(row.plan)
+               and row.state in (CommandState.REJECTED, CommandState.EFFECT_UNKNOWN)
+               and (row.plan.realization_key == key or row.plan.realization_key.startswith(key + ":retry:")))
+
+
 def _hook_authorization_state(response):
     dimensions = response.response["reply"]["dimensions"]
     result = response.result or {}
@@ -751,7 +764,7 @@ class DeliveryPlans:
         tier = 2 if stage >= (2 if hammer_only else 3) else hammer
         self.add(item_id, stage, 0, "special", 1, {"crucible": int(not hammer_only), "hammer": hammer, "hammer_tier": tier})
 
-    def compile(self, plan, *, selected=None, hook_authorized=False):
+    def compile(self, plan, *, selected=None, hook_authorized=False, hook_retry=0):
         if plan.reconciliation is not None:
             for ordinal, command in enumerate(plan.reconciliation.commands):
                 with self.encoding(command.item_id, command.stage):
@@ -766,7 +779,7 @@ class DeliveryPlans:
                     self.console(acquisition.item_id, command.index, command.index, command.command,
                                  source_key=acquisition.source_key, acquisition=True)
         with self.encoding(MEAT_HOOK, 0):
-            self._plan_meat_hook(selected, hook_authorized)
+            self._plan_meat_hook(selected, hook_authorized, hook_retry)
         self._dependencies(plan.dependencies)
         self.commands = list({c.command_id: c for c in self.commands
                               if (c.receipt_index, c.local_source_id) not in self.pending_sources}.values())
@@ -782,18 +795,19 @@ class DeliveryPlans:
                     for command in compiled.commands:
                         self.console(effect.item_id, effect.stage, command.index, command.command)
 
-    def _plan_meat_hook(self, selected, authorized):
+    def _plan_meat_hook(self, selected, authorized, retry=0):
         if MEAT_HOOK not in self.by_item or (selected is not None and MEAT_HOOK not in selected):
             return
         grant = any(c.required and c.kind == "command" and effect_identity(c)[0] == MEAT_HOOK for c in self.commands)
-        authorize = self.observation.is_owned(SUPER_SHOTGUN) and not authorized
+        authorize = (self.observation.is_owned(SUPER_SHOTGUN) and not authorized
+                     and retry <= HOOK_AUTHORIZATION_RETRIES)
         receipt, _ = self._source(MEAT_HOOK, 0)
         if authorize:
             self.add(MEAT_HOOK, 0, 1, "arsenal", 1, {"mods": MEAT_HOOK_MOD},
-                     realization=_hook_authorization_key(self.context))
-        logger.info("MEAT_HOOK_PLAN slot=%s receipt=%s ssg_state=%s perk_state=%s grant_planned=%s authorize_planned=%s",
+                     realization=_hook_realization(self.context, retry))
+        logger.info("MEAT_HOOK_PLAN slot=%s receipt=%s ssg_state=%s perk_state=%s grant_planned=%s authorize_planned=%s retry=%s",
                     self.room.slot, receipt, self.observation.get_state(SUPER_SHOTGUN),
-                    self.observation.get_state(MEAT_HOOK), grant, authorize)
+                    self.observation.get_state(MEAT_HOOK), grant, authorize, retry)
 
     def _dependencies(self, dependencies):
         by_effect = {effect_identity(c): c.command_id for c in self.commands if c.required}
@@ -1223,7 +1237,8 @@ class RoomDelivery:
         hook_authorized = _hook_authorized(compiler.context, rows)
         if selected is None:
             self._notifications(compiler, receipts)
-        commands, local_sources = compiler.compile(plan, selected=selected, hook_authorized=hook_authorized)
+        commands, local_sources = compiler.compile(plan, selected=selected, hook_authorized=hook_authorized,
+                                                   hook_retry=_hook_retry(compiler.context, rows))
         commands = await self._unpaid_capacity(commands)
         commands = restore_confirmed(commands, rows)
         commands = _link_restoration(commands, replacements)
@@ -1905,6 +1920,7 @@ if TYPE_CHECKING:
 MASTERY_HOSTS = (7770900, 7770900, 7770000, 7770000, 7770001, 7770001, 7770002,
                  7770002, SUPER_SHOTGUN, 7770004, 7770004, 7770005, 7770005)
 TERMINAL = frozenset((CommandState.CONFIRMED, CommandState.REJECTED, CommandState.EFFECT_UNKNOWN, CommandState.STALE))
+HOOK_AUTHORIZATION_RETRIES = 20
 COMMAND_IDS = {command["name"]: command_id for command_id, command in codec.COMMANDS.items()}
 REQUIRED_COMMANDS = (12, 18, 25, 29, 33, 37, 46, 53, 54)
 ACTIVE = (CommandState.PLANNED, CommandState.QUEUED, CommandState.DISPATCHED, CommandState.EFFECT_UNKNOWN)
