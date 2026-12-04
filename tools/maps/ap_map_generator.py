@@ -1448,7 +1448,9 @@ def _generate_inert_location_visual_orientation(block, policy, visual):
     return bind_info_line, cleanup_name, orientation_line, reveal_flags
 
 
-def _generate_inert_location_visual_reconciliation_name(bind_info_line, cleanup_name, position, visual):
+def _generate_inert_location_visual_reconciliation_name(bind_info_line, cleanup_name, position, visual, bind_helpers):
+    if not bind_helpers:
+        bind_info_line = ""
     reconciliation_name = visual.get("reconciliation_entity")
     if cleanup_name and not reconciliation_name:
         location_match = re.fullmatch(
@@ -1525,7 +1527,7 @@ def _generate_inert_location_visual_reconciliation_name(bind_info_line, cleanup_
     return cleanup, reconciliation
 
 
-def generate_inert_location_visual(block, policy):
+def generate_inert_location_visual(block, policy, *, bind_helpers=True):
     """Create rendered marker plus local-removal and reconciliation targets."""
     visual = policy.get("independent_visual")
     if not visual:
@@ -1558,7 +1560,7 @@ def generate_inert_location_visual(block, policy):
         if think_decl else ""
     )
     bind_info_line, cleanup_name, orientation_line, reveal_flags = _generate_inert_location_visual_orientation(block, policy, visual)
-    cleanup, reconciliation = _generate_inert_location_visual_reconciliation_name(bind_info_line, cleanup_name, position, visual)
+    cleanup, reconciliation = _generate_inert_location_visual_reconciliation_name(bind_info_line, cleanup_name, position, visual, bind_helpers)
     return f'''entity {{
 {layers}\tentityDef {visual["entity_name"]} {{
 {inherit_line}\t\tclass = "{entity_class}";
