@@ -350,7 +350,12 @@ class SaveChecks:
         self._masteries = {key: False for key in self._mastery_entries} if populate else {}
         self._challenges = {key: False for key in self._challenge_entries} if populate else {}
 
-    def observe_masteries(self, records, path, slot_directory, observations: SaveCheckObservationPort, *, authoritative):
+    @staticmethod
+    def _first_sample_pending(entries, location_ids):
+        return frozenset(key for key, entry in entries.items() if entry["location_id"] in location_ids)
+
+    def observe_masteries(self, records, path, slot_directory, observations: SaveCheckObservationPort, *,
+                          authoritative, first_sample_locations):
         if not authoritative:
             return
         completion_states = {
@@ -365,6 +370,7 @@ class SaveChecks:
             completion_states,
             self._mastery_entries,
             slot_directory,
+            first_sample_pending=self._first_sample_pending(self._mastery_entries, first_sample_locations),
         )
         for unlockable in self._mastery_entries:
             self._masteries.setdefault(unlockable, False)
@@ -455,10 +461,7 @@ class SaveChecks:
             completion_states,
             save_entries,
             slot_directory,
-            first_sample_pending=frozenset(
-                key for key, entry in save_entries.items()
-                if entry["location_id"] in first_sample_locations
-            ),
+            first_sample_pending=self._first_sample_pending(save_entries, first_sample_locations),
         )
         for unlockable, record in records.items():
             entry = self._challenge_entries.get(unlockable)
@@ -846,8 +849,11 @@ class SaveRuntime:
     def observe_weapon_masteries(self, records, path):
         slot_directory = self.observation_slot_for_source(path)
         self.select_save_observation_slot(slot_directory)
+        if not self.ctx.server_checked_locations_ready:
+            return
         self.ctx.save_checks.observe_masteries(records, path, slot_directory, self.save_check_observations(),
-            authoritative=self.has_authoritative_save_proof())
+            authoritative=self.has_authoritative_save_proof(),
+            first_sample_locations=frozenset(self.ctx.server_locations) - frozenset(self.ctx.checked_locations))
 
     def observe_mission_challenges(self, records, path):
         slot_directory = self.observation_slot_for_source(path)
@@ -1578,11 +1584,11 @@ class SaveObserver:
     def observation_is_current(self, token):
         return token == self.capture_observation()
 
-    def duration_is_current(self, selected):
-        return selected.cache_key == self._duration_cache_key
+    def duration_is_current(self, selected, checked_ready):
+        return (selected.cache_key, checked_ready) == self._duration_cache_key
 
-    def accept_duration(self, selected):
-        self._duration_cache_key = selected.cache_key
+    def accept_duration(self, selected, checked_ready):
+        self._duration_cache_key = selected.cache_key, checked_ready
 
     def observe_record(self, kind, slot, unlockable, record):
         """Remember a decoded record and report whether its diagnostic changed."""

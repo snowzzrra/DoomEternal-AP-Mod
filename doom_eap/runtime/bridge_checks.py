@@ -407,7 +407,7 @@ class CheckRuntime:
             # newest-mtime game.details reader while in menus.
             return True
         path = selected.path
-        if self.ctx.save_observer.duration_is_current(selected):
+        if self.ctx.save_observer.duration_is_current(selected, self.ctx.server_checked_locations_ready):
             return True
 
         receipt_token = self.ctx.receipt_session.capture(self.ctx.state_key)
@@ -431,7 +431,7 @@ class CheckRuntime:
         if not observation_current() or current != selected:
             return True
         self.ctx.death_observer.probe_succeeded()
-        self.ctx.save_observer.accept_duration(selected)
+        self.ctx.save_observer.accept_duration(selected, self.ctx.server_checked_locations_ready)
         self.ctx.saves.observe_weapon_masteries(snapshot["mastery_records"], selected)
         self.ctx.saves.observe_mission_challenges(
             snapshot["mission_challenge_records"], selected
