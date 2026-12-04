@@ -1,6 +1,7 @@
 import json
 import re
 
+from doom_eap.content.content_catalog import REPO_ROOT, load_content_catalog
 from doom_eap.content.master_levels import load_master_levels
 from tools.maps.ap_map_generator import (
     append_target_to_named_entity,
@@ -113,8 +114,9 @@ def _share_pickup(text, primary, checks, placements, notifications):
         return bounds
 
     # a partial server acknowledgement must leave the same pickup available for another touch.
-    targets = [f"AP_CHECK_ML_{code}" for code in checks]
     trigger_block = text[slice(*span(trigger))].replace("triggerOnce = true;", "triggerOnce = false;")
+    targets = [name for name in extract_target_names(trigger_block) if name not in (remove, f"AP_CHECK_ML_{primary}")]
+    targets.extend(f"AP_CHECK_ML_{code}" for code in checks)
     cleanup = replace_targets_block(text[slice(*span(remove))], [visual, trigger])
     edits = [(*span(trigger), replace_targets_block(trigger_block, targets)), (*span(remove), ""),
              (*span(hide), cleanup.replace(f"entityDef {remove} ", f"entityDef {hide} "))]
@@ -134,7 +136,7 @@ def _share_pickup(text, primary, checks, placements, notifications):
     return re.sub(rf"\b(?:{trigger}|{visual})\b", lambda match: match[0] + "_shared", text)
 
 
-def project_retired_pickups(text, map_key, reservations, active, *, placements=None, notifications=True):
+def project_retired_pickups(text, map_key, reservations, active, *, placements=None, notifications=True, root=REPO_ROOT):
     shared = {}
     for retired, row in reservations.items():
         if row["map_key"] != map_key or "replacement_id" not in row:
@@ -142,21 +144,22 @@ def project_retired_pickups(text, map_key, reservations, active, *, placements=N
         text = _omit_retired_pickup(text, retired)
         if retired in active:
             shared.setdefault(row["replacement_id"], []).append(retired)
+    stage = load_master_levels(root).get("ml_" + map_key, {})
+    text = _project_pickup_overrides(text, stage, shared)
     for primary, extra in shared.items():
         checks = [code for code in (primary, *extra) if code in active]
         text = _share_pickup(text, primary, checks, placements or {}, notifications)
     return text
 
 
-def _project_room_pickups(text, manifest, config, placements, root, notifications):
-    if placements:
-        from doom_eap.content.content_catalog import load_content_catalog
-
-        reserved = load_content_catalog(root).reserved_location_ids
-        key = config["map_key"]
-        text = project_retired_pickups(text, key, reserved, placements, placements=placements, notifications=notifications)
-        manifest.update({f"AP_CHECK_ML_{code}": code for code in placements.keys() & reserved.keys()
-                         if reserved[code]["map_key"] == key and "replacement_id" in reserved[code]})
+def _project_room_pickups(text, manifest, stage, placements, root, notifications):
+    if not placements:
+        return _project_pickup_overrides(text, stage, {}), manifest
+    reserved = load_content_catalog(root).reserved_location_ids
+    key = stage["map_key"]
+    text = project_retired_pickups(text, key, reserved, placements, placements=placements, notifications=notifications, root=root)
+    manifest.update({f"AP_CHECK_ML_{code}": code for code in placements.keys() & reserved.keys()
+                     if reserved[code]["map_key"] == key and "replacement_id" in reserved[code]})
     return text, manifest
 
 
@@ -205,6 +208,40 @@ def reveal_pickup(text, pickup, shared, gate_callers):
     return append_target_to_named_entity(text, pickup["gate_relay"], f"ap_independent_ml_{code}")
 
 
+def _restore_bound_pickup(text, code, stage, restore, shared):
+    relay = f"ap_restore_ml_{code}"
+    trigger = f"ap_independent_ml_{code}"
+    visual = f"ap_location_visual_{code}"
+    start, end = find_entity_block_bounds(text, restore["remove"])
+    block = text[start:end]
+    targets = [name for name in extract_target_names(block) if name not in (trigger, visual)]
+    if not shared:
+        targets.extend((trigger, visual))
+    text = text[:start] + replace_targets_block(block, targets) + text[end:]
+    if f"entityDef {relay} {{" in text:
+        return text
+    start, end = find_entity_block_bounds(text, restore["source_entity"])
+    text = text[:start] + require_layer(text[start:end], stage["normal_layer"]) + text[end:]
+    bounds = find_entity_block_bounds(text, trigger)
+    mover = bind_parent_from_source({}, text[slice(*bounds)])["bind_parent"]
+    # the checkpoint hides the crane and disables the bomb that would raise the bound pickup.
+    text = append_target_to_named_entity(text, restore["activate"], relay)
+    text = append_target_to_named_entity(text, restore["show"], visual)
+    return text + _render_relay(relay, [mover], 0, stage["layers"][0])
+
+
+def _project_pickup_overrides(text, stage, shared):
+    for pickup in stage.get("pickups", ()):
+        code = pickup["location_id"]
+        if position := pickup.get("marker_position"):
+            start, end = find_entity_block_bounds(text, f"ap_automap_location_{code}")
+            helper = generate_automap_location_helper("", code, {"independent_position": position})
+            text = text[:start] + in_layer(helper.rstrip(), stage["layers"][0]) + text[end:]
+        if restore := pickup.get("reload"):
+            text = _restore_bound_pickup(text, code, stage, restore, code in shared)
+    return text
+
+
 def compile_master_pickups(text, source, config, model, placements, root, notifications):
     manifest = {}
     for stage in load_master_levels(root).values():
@@ -226,4 +263,5 @@ def compile_master_pickups(text, source, config, model, placements, root, notifi
                 text = text[:present[0]] + replacement + text[present[1]:]
             text += pickup_entities(original, pickup, stage, model, placements, notifications)
             manifest[pickup["ap_check"]] = pickup["location_id"]
-    return _project_room_pickups(text, manifest, config, placements, root, notifications)
+        return _project_room_pickups(text, manifest, stage, placements, root, notifications)
+    return text, manifest

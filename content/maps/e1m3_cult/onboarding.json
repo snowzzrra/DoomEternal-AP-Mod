@@ -1,6 +1,9 @@
 {
   "schema_version": 1,
   "map_key": "e1m3_cult",
+  "reserved_ids": [
+    {"id": 7772131, "replacement_id": 7772132, "reusable": false, "reason": "The hook copy restores the crane Dopefish on reload."}
+  ],
   "status": "frozen_baseline",
   "source": {
     "path": "vanillamaps/e1m3_cult.map",

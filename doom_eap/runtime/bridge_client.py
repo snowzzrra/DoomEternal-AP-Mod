@@ -72,15 +72,16 @@ class RoomCheckedVisuals(CheckedVisuals):
                 groups.setdefault(primary, set()).update({primary, retired} & active)
         self.shared_checks = tuple(groups.items())
 
+    def physical_checked_ids(self, checked):
+        physical = set(checked)
+        for primary, group in self.shared_checks:
+            physical.difference_update(group)
+            if group.issubset(checked):
+                physical.add(primary)
+        return frozenset(physical)
+
     def _checked_map_entries(self, map_key, checked):
-        if self.shared_checks:
-            checked = set(checked)
-            for primary, group in self.shared_checks:
-                if group <= checked:
-                    checked.add(primary)
-                else:
-                    checked.discard(primary)
-        return super()._checked_map_entries(map_key, checked)
+        return super()._checked_map_entries(map_key, self.physical_checked_ids(checked))
 
 
 class SessionTasks:

@@ -103,11 +103,15 @@
     {
       "content_revision": "0.8.0",
       "reason": "Integration of arena checks and standard Master Level pickups"
+    },
+    {
+      "content_revision": "0.8.0",
+      "reason": "Use one Master Level pickup for the crane Dopefish and its checkpoint restore."
     }
   ],
   "asset_package_contract_sha256": "ef3a4dc42ee3979a6f025bfe3789a411a735c7d474666b114b170d5c6ec8f996",
   "content_revision": "0.8.0",
-  "manifest_sha256": "96ff53239db5d1f66572c6a703badefbd0dad308734374e1677a001d2c863121",
+  "manifest_sha256": "8e2ef0fa3c21c5d005e37d29a7f5c8ac9b97044c3040cc2a139b31d0c54af211",
   "map_key": "e1m3_cult",
   "physical_ap_ids": [
     7770046,
@@ -139,7 +143,6 @@
     7770487,
     7770497,
     7770517,
-    7772131,
     7772132,
     7772133,
     7772134,

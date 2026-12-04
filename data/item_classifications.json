@@ -2,7 +2,7 @@
   "schema_version": 1,
   "item_mapping_revision": 9,
   "source": "Archipelago/worlds/doometernal/items.py",
-  "source_sha256": "9c0679c8e0230fc313ae347510c97369a615ebd267b518d93ac19d20eb5b6a72",
+  "source_sha256": "6a29d700798e6ef569c606e40d9960966cfe4a92058cc701827b62f1500ec9e3",
   "items": {
     "7770000": {
       "name": "Heavy Cannon",

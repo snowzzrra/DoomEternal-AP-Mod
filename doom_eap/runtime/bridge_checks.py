@@ -1335,7 +1335,7 @@ class CheckRuntime:
     async def _publish_checked_snapshot(self):
         if not self.ctx.server_checked_locations_ready:
             return
-        checked = frozenset(self.ctx.checked_locations)
+        checked = self.ctx.checked_visuals.physical_checked_ids(self.ctx.checked_locations)
         work = self.ctx.items._native_work_identity()
         try:
             if not await self.ctx.items.runtime_effects_ready():
