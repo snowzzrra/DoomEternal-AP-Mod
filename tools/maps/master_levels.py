@@ -5,6 +5,7 @@ from doom_eap.content.master_levels import load_master_levels
 from tools.maps.ap_map_generator import (
     append_target_to_named_entity,
     apply_entity_edits,
+    bind_parent_from_source,
     build_independent_targets,
     build_universal_physical_policy,
     entity_definition_index,
@@ -53,6 +54,9 @@ def normal_check_assemblies(config):
         if policy.get("preserve_original_visual"):
             names.add(source)
         yield code, trigger, names
+    for encounter in config.get("secret_encounters", []):
+        code = encounter["location_id"]
+        yield code, None, {f"ap_automap_location_{code}"}
 
 
 def gate_normal_checks(text, config, layer):
@@ -93,8 +97,10 @@ def pickup_entities(source, pickup, stage, model, placements, notifications):
     policy.update({key: pickup[key] for key in ("reveal_entity", "gate_relay") if key in pickup})
     policy["independent_entity_name"] = f"ap_independent_ml_{code}"
     policy["independent_targets"] = build_independent_targets(source, check, policy)
+    if not pickup.get("static_position"):
+        policy = bind_parent_from_source(policy, source)
     result = generate_independent_pickup_trigger(pickup["source_entity"], check, source, policy)
-    result += generate_inert_location_visual(source, policy)
+    result += generate_inert_location_visual(source, policy, bind_helpers=False)
     result += in_layer(generate_automap_location_helper(source, code, policy), stage["layers"][0])
     result += generate_event_relay(check, code, "", completion_targets=policy["completion_targets"],
                                     include_notification=notifications)
@@ -104,9 +110,11 @@ def pickup_entities(source, pickup, stage, model, placements, notifications):
     return result
 
 
-def reveal_pickup(text, pickup, shared):
+def reveal_pickup(text, pickup, shared, gate_callers):
     if "reveal_entity" not in pickup:
         return text
+    if caller := gate_callers.get(pickup["gate_relay"]):
+        text = append_target_to_named_entity(text, caller, pickup["gate_relay"])
     code, source = pickup["location_id"], pickup["source_entity"]
     bounds = find_entity_block_bounds(text, pickup["reveal_entity"])
     if bounds is None:
@@ -140,7 +148,7 @@ def compile_master_pickups(text, source, config, model, placements, root, notifi
                 raise ValueError(f"Master Level pickup source missing: {name}")
             original = source[bounds[0]:bounds[1]]
             shared = stage["layers"][0] not in original
-            text = reveal_pickup(text, pickup, shared)
+            text = reveal_pickup(text, pickup, shared, config.get("master_level_gate_callers", {}))
             present = find_entity_block_bounds(text, name)
             if present is not None:
                 replacement = require_layer(text[slice(*present)], stage["normal_layer"]) if shared else ""
