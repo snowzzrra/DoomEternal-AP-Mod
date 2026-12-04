@@ -34,9 +34,10 @@ continue from the last checkpoint as usual. A lethal DeathLink counts as a death
 
 **Include Master Levels** adds the six standard Master Levels (Cultist Base, ARC Complex,
 Taras Nabad, Super Gore Nest, Mars Core and World Spear). Each one has its own Access item,
-can appear in any seed regardless of the Mission Pool, and keeps its original enemies:
-the Enemy Randomizer and Killsanity don't apply there. Their checks are the Mission
-Complete, the large hidden pickups and, depending on Arena Checks, each arena you clear.
+can appear in any seed regardless of the Mission Pool, and keeps its original enemies
+even with the Enemy Randomizer on. Kills in Master Levels count toward Killsanity during play.
+Master Level checks are the Mission Complete, the large hidden pickups and, depending
+on Arena Checks, each arena you clear.
 The goal **Complete N Master Levels** asks for N different ones; the extra requirement
 **Complete all Master Levels** asks for all of them.
 
@@ -101,8 +102,8 @@ respawns and mission replays. It records physical deaths rather than multiplying
 a kill by the number of enemies it replaced.
 The HUD displays the current total and next target below **Items Found**.
 
-**Kill Rewards: Auto** estimates campaign kills, adds 10%, divides by Kills per Check
-and rounds down, up to 50 rewards.
+**Kill Rewards: Auto** excludes Master Levels from its campaign kill estimate. It adds
+10% to the estimate, divides by Kills per Check and rounds down, up to 50 rewards.
 
 A reward is in logic once the missions you can reach and complete add up to its
 target: the sum of their kill estimates, plus 10% for the fights you repeat after
