@@ -3,9 +3,9 @@
   "apworld_ref": "f31ba77973534bf7bab562f771457b059fc181c3",
   "resource_version": "v0.8.0",
   "resource_sha256": {
-    "base_mod.zip": "e9839a02e9f5cfc0c689d8b435afb975e6794a2e079076f7e3112db7b3754edf",
+    "base_mod.zip": "e8d12ff6cfde22c6d2f5a63f1957520dfa4857e25e32cdb4b7cd7069cc0651e9",
     "room_payloads.zip": "d705e0ffcd6445e4c32b150cd3094276df07f62a008e682085364408a5f913ad",
-    "room_payload_manifest.json": "35bb5d40a59b677c33706e6d0f86686bae0c5681f6251536f9f60efaeb7fcadc"
+    "room_payload_manifest.json": "a9e2b8d89ea0c6b23fe15fcc3aea43ca27562d815993f822682f793d83281956"
   },
   "valid_cases": [
     {
