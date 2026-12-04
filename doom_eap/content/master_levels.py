@@ -1,5 +1,14 @@
 import json
 from dataclasses import replace
+from functools import cache
+
+
+@cache
+def retired_pickups():
+    from .content_catalog import load_content_catalog
+
+    return {code: row for code, row in load_content_catalog().reserved_location_ids.items()
+            if "replacement_id" in row}
 
 
 def load_master_levels(root):

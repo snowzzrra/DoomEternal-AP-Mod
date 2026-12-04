@@ -89,6 +89,77 @@ def omit_inactive_normal_checks(text, map_key, inactive, root):
     return remove_target_references(apply_entity_edits(text, changes), removed)
 
 
+def _omit_retired_pickup(text, code):
+    prefixes = ("ap_independent_ml_", "ap_location_visual_", "ap_remove_location_visual_",
+                "ap_hide_location_visual_", "ap_automap_location_", "AP_CHECK_ML_", "ap_event_", "ap_notify_location_")
+    if f"entityDef ap_independent_ml_{code} {{" not in text:
+        return text
+    index = entity_definition_index(text)
+    bounds = (find_entity_block_bounds(text, prefix + str(code), index=index) for prefix in prefixes)
+    return apply_entity_edits(text, [(*span, "") for span in bounds if span])
+
+
+def _share_pickup(text, primary, checks, placements, notifications):
+    trigger = f"ap_independent_ml_{primary}"
+    visual = f"ap_location_visual_{primary}"
+    remove = f"ap_remove_location_visual_{primary}"
+    hide = f"ap_hide_location_visual_{primary}"
+    index = entity_definition_index(text)
+
+    def span(name):
+        bounds = find_entity_block_bounds(text, name, index=index)
+        if bounds is None:
+            raise ValueError(f"Shared Master Level pickup entity missing: {name}")
+        return bounds
+
+    # a partial server acknowledgement must leave the same pickup available for another touch.
+    targets = [f"AP_CHECK_ML_{code}" for code in checks]
+    trigger_block = text[slice(*span(trigger))].replace("triggerOnce = true;", "triggerOnce = false;")
+    cleanup = replace_targets_block(text[slice(*span(remove))], [visual, trigger])
+    edits = [(*span(trigger), replace_targets_block(trigger_block, targets)), (*span(remove), ""),
+             (*span(hide), cleanup.replace(f"entityDef {remove} ", f"entityDef {hide} "))]
+    additions = []
+    for code in checks:
+        check = f"AP_CHECK_ML_{code}"
+        relay = generate_event_relay(check, code, "", include_notification=notifications)
+        relay = relay.replace("count = 1;", "count = 1;\n\t\t\treuseable = true;")
+        if code == primary:
+            edits.append((*span(check), relay))
+        else:
+            additions.extend((relay, generate_check_event(code)))
+            if notifications:
+                additions.append(generate_pickup_notification(code, placements.get(code)))
+    text = apply_entity_edits(text, edits) + "".join(additions)
+    # separate names keep an individual pickup's saved removal from consuming the shared one.
+    return re.sub(rf"\b(?:{trigger}|{visual})\b", lambda match: match[0] + "_shared", text)
+
+
+def project_retired_pickups(text, map_key, reservations, active, *, placements=None, notifications=True):
+    shared = {}
+    for retired, row in reservations.items():
+        if row["map_key"] != map_key or "replacement_id" not in row:
+            continue
+        text = _omit_retired_pickup(text, retired)
+        if retired in active:
+            shared.setdefault(row["replacement_id"], []).append(retired)
+    for primary, extra in shared.items():
+        checks = [code for code in (primary, *extra) if code in active]
+        text = _share_pickup(text, primary, checks, placements or {}, notifications)
+    return text
+
+
+def _project_room_pickups(text, manifest, config, placements, root, notifications):
+    if placements:
+        from doom_eap.content.content_catalog import load_content_catalog
+
+        reserved = load_content_catalog(root).reserved_location_ids
+        key = config["map_key"]
+        text = project_retired_pickups(text, key, reserved, placements, placements=placements, notifications=notifications)
+        manifest.update({f"AP_CHECK_ML_{code}": code for code in placements.keys() & reserved.keys()
+                         if reserved[code]["map_key"] == key and "replacement_id" in reserved[code]})
+    return text, manifest
+
+
 def pickup_entities(source, pickup, stage, model, placements, notifications):
     code, check = pickup["location_id"], pickup["ap_check"]
     source = in_layer(source, stage["layers"][0])
@@ -155,4 +226,4 @@ def compile_master_pickups(text, source, config, model, placements, root, notifi
                 text = text[:present[0]] + replacement + text[present[1]:]
             text += pickup_entities(original, pickup, stage, model, placements, notifications)
             manifest[pickup["ap_check"]] = pickup["location_id"]
-    return text, manifest
+    return _project_room_pickups(text, manifest, config, placements, root, notifications)

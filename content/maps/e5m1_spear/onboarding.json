@@ -1,6 +1,9 @@
 {
   "schema_version": 2,
   "map_key": "e5m1_spear",
+  "reserved_ids": [
+    {"id": 7772308, "replacement_id": 7772305, "reusable": false, "reason": "Master Level rooms share the Ancient Bridge Pipe 2-Up."}
+  ],
   "runtime_map": "game/dlc2/e5m1_spear/e5m1_spear",
   "supported_game_revision": "Steam 6.66 Rev 3.1",
   "source_sha256": "c4f1c3aaffea62a164860fee001254888696f7585cb18878e872175864418eb6",

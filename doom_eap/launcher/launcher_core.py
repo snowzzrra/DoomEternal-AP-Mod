@@ -16,6 +16,7 @@ from typing import Any
 
 from doom_eap.content.compiler_identity import load_compiler_source_identity
 from doom_eap.content.killsanity_plan import milestone_ids
+from doom_eap.content.master_levels import retired_pickups
 from doom_eap.content.physical_options import (
     PHYSICAL_OPTION_KEYS,
     PHYSICAL_OPTIONS,
@@ -355,6 +356,7 @@ class SeedManifest:
     @classmethod
     def _from_resolved_room(cls, snapshot, known_location_ids, static_content_digest, resolved):
         unknown = set(snapshot.active_location_ids) - known_location_ids - _resolved_kill_ids(snapshot.slot_data)
+        unknown.difference_update(retired_pickups())
         if unknown:
             raise SlotAdmissionError("slot_reference", 'Room contains unknown location IDs: {value_0}'.format(value_0=f'{sorted(unknown)}'))
         return cls._create_resolved(
@@ -741,6 +743,9 @@ class RoomCompiler:
             }
             self._placement_receipt_strings(per_item, by_name, locale, item_receipt_text)
             for record in placements:
+                if record.location_id in retired_pickups():
+                    key = f"#str_ap_location_{record.location_id}"
+                    by_name.setdefault(key, {"name": key, "text": record.location_name})
                 sent_key = f"#str_ap_location_sent_{record.location_id}"
                 by_name[sent_key] = {
                     "name": sent_key,
@@ -863,7 +868,8 @@ class RoomCompiler:
     def _placement_entity_policies(self, placements, options, resolved):
         placement_by_id = {record.location_id: record for record in placements}
         from doom_eap.content.content_catalog import load_content_catalog
-        inactive_aliases = {spec.ap_check: spec.location_id for spec in load_content_catalog().physical_locations
+        catalog = load_content_catalog()
+        inactive_aliases = {spec.ap_check: spec.location_id for spec in catalog.physical_locations
                             if spec.policy.get("legacy_alias_of") and spec.location_id not in placement_by_id}
         timer_transform = self._room_timer_transform(options or {}, resolved)
         options = self._compile_options(options or {})
@@ -873,14 +879,15 @@ class RoomCompiler:
             placement_by_id, selected_groups if economy_enabled else None
         )
         fortress_labels_written = False
-        return placement_by_id, inactive_aliases, timer_transform, options, selected_groups, economy_enabled, fortress_member_suffix, fortress_labels, fortress_labels_written
+        return placement_by_id, catalog.reserved_location_ids, inactive_aliases, timer_transform, options, selected_groups, economy_enabled, fortress_member_suffix, fortress_labels, fortress_labels_written
 
     def _apply_placement_entity(self, member, content, policies, *, temporary_root=None):
+        from tools.maps.master_levels import project_retired_pickups
         from tools.maps.notification_formatting import placement_sent_key
 
         decompressor = self._verified_decompressor()
         assembled = {}
-        placement_by_id, inactive_aliases, timer_transform, options, selected_groups, economy_enabled, fortress_member_suffix, fortress_labels, fortress_labels_written = policies
+        placement_by_id, reservations, inactive_aliases, timer_transform, options, selected_groups, economy_enabled, fortress_member_suffix, fortress_labels, fortress_labels_written = policies
         notification_header = re.compile(
             r'(entityDef\s+ap_notify_location_(\d+)\s*\{.*?'
             r'header\s*=\s*")#str_ap_location_sent(";)',
@@ -893,6 +900,7 @@ class RoomCompiler:
             decoded = temporary_dir / "decoded.entities"
             recompressed = temporary_dir / "output.entities"
             text = self._decode_placement_entities(compressed, content, decompressor, decoded, member)
+            text = project_retired_pickups(text, Path(member).stem, reservations, placement_by_id)
 
             replace_header = self._placement_header_rewriter(placement_by_id, placement_sent_key)
 

@@ -16,6 +16,7 @@ from websockets.exceptions import WebSocketException
 
 from doom_eap.content.item_classification import packaged_item_names
 from doom_eap.content.killsanity_plan import milestone_ids
+from doom_eap.content.master_levels import retired_pickups
 from doom_eap.contracts.challenge_registry import canonical_map_name
 from doom_eap.contracts.foundation import compile_item_delivery_plan, load_foundation_contracts, load_primitive_registry
 from doom_eap.contracts.goal_policy import CAMPAIGN_GOAL_CONTRACT
@@ -58,6 +59,28 @@ from doom_eap.strings import text as player_text
 import CommonClient as APCommonClient
 import Utils
 from CommonClient import ClientCommandProcessor, CommonContext, get_base_parser, gui_enabled
+
+
+class RoomCheckedVisuals(CheckedVisuals):
+    shared_checks = ()
+
+    def bind_pickups(self, active, reservations):
+        groups = {}
+        for retired in active & reservations.keys():
+            primary = reservations[retired].get("replacement_id")
+            if primary is not None:
+                groups.setdefault(primary, set()).update({primary, retired} & active)
+        self.shared_checks = tuple(groups.items())
+
+    def _checked_map_entries(self, map_key, checked):
+        if self.shared_checks:
+            checked = set(checked)
+            for primary, group in self.shared_checks:
+                if group <= checked:
+                    checked.add(primary)
+                else:
+                    checked.discard(primary)
+        return super()._checked_map_entries(map_key, checked)
 
 
 class SessionTasks:
@@ -732,10 +755,13 @@ class DoomEternalContext(CommonContext):
     def _start_location_scouts(self, args, slot_data):
         self.server_checked_locations_ready = False
         try:
-            active = self.location_setup.begin(args, bridge_config._doom_location_ids(), milestone_ids(slot_data["killsanity"]))
+            reservations = retired_pickups()
+            supported = bridge_config._doom_location_ids() | reservations.keys()
+            active = self.location_setup.begin(args, supported, milestone_ids(slot_data["killsanity"]))
         except ValueError as error:
             self._fail_placement_scout(str(error))
             return
+        self.checked_visuals.bind_pickups(active, reservations)
         self.locations_info.clear()
         if not active:
             self._try_complete_location_scouts()
@@ -870,7 +896,7 @@ class DoomEternalContext(CommonContext):
         self.runtime_lifecycle = RuntimeLifecycle()
         self.dlc_evidence = evaluate_dlc_availability(None)
         self.bootstrap = Bootstrap(bridge_config.logger)
-        self.checked_visuals = CheckedVisuals(bridge_checks.KNOWN_CATALOG_MAPS, bridge_checks.AUTOMAP_VISUALS_BY_MAP, bridge_config.logger)
+        self.checked_visuals = RoomCheckedVisuals(bridge_checks.KNOWN_CATALOG_MAPS, bridge_checks.AUTOMAP_VISUALS_BY_MAP, bridge_config.logger)
         self._native_automap_published = None
         self.server_checked_locations_ready = False
         self.fast_travel = FastTravel(bridge_checks.KNOWN_CATALOG_MAPS, bridge_checks.FAST_TRAVEL_MAP_KEYS, bridge_config.FAST_TRAVEL_MISSION_COMPLETE_IDS, bridge_config.logger)

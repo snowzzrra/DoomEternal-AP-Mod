@@ -31,11 +31,15 @@
     {
       "content_revision": "0.8.0",
       "reason": "Integration of arena checks and standard Master Level pickups"
+    },
+    {
+      "content_revision": "0.8.0",
+      "reason": "Retire the Ancient Bridge Pipe 1-Up from the World Spear Master Level."
     }
   ],
   "asset_package_contract_sha256": "5e6e9aaacd11591988a4dc4aebd5243b7518880349298b38b93594f7cde2cd53",
   "content_revision": "0.8.0",
-  "manifest_sha256": "61df70cf0a303d5cf6a812e6cdfcc5dd0a70432a3da0fd7ca03047ec00b2bab0",
+  "manifest_sha256": "a08c8e21ade677979fd05dd838d7dabc5b6cb6a79f0b8a860d95175c3bd0097a",
   "map_key": "e5m1_spear",
   "physical_ap_ids": [
     7770458,
@@ -55,7 +59,6 @@
     7772305,
     7772306,
     7772307,
-    7772308,
     7772309,
     7772310,
     7772311,
