@@ -1,20 +1,20 @@
 {
   "base_mod": {
-    "sha256": "e58fa488b282c721c9dd602e71721627075ca0643fcc39fb3f1997ade0249dc2",
-    "size": 14002321
+    "sha256": "7fa6e1a1ad9dd75b6c948c3fe0f5e5f3849a4bb1303e0bb1dfa14fb10954e661",
+    "size": 14002123
   },
   "compiler_input_byte_contract": "first_party_utf8_lf_v1",
   "inputs_count": 437,
   "release_version": "0.8.0",
   "room_payload_manifest": {
-    "sha256": "01af9e26624188dff6eddaf2da317995bdddf9f6ebd450859c2d15d0bf0c4afd",
+    "sha256": "7b550114c113122a34a80226a03d30864fa29aa6f5d2277ae3b083448b3c2080",
     "size": 30936
   },
   "room_payloads": {
     "sha256": "d705e0ffcd6445e4c32b150cd3094276df07f62a008e682085364408a5f913ad",
     "size": 18714002
   },
-  "room_resource_input_fingerprint": "9d351f2394d2b1b5047bf874387239ead63f2ecb4aa6eb6d549fa89ad0d555f2",
+  "room_resource_input_fingerprint": "3632576f7b5ca42acbb0b84df1105e2accd1625abe1c4e5c140ea38eec2d7877",
   "schema_version": 1,
   "source_hashes": {
     "content/catalog/actorpopulation/default_iconofsin-282d6be564ae.decl": "77c53e5b6b92d5f242bc219957fab4860f6d7e57ddba35e0d202350859ad1903",
@@ -38,7 +38,7 @@
     "content/catalog/fast_travel_anchors.json": "e79c4b44074593174a765101960ab3e3df6b927ecbc9e7e73387416ab37e3314",
     "content/catalog/fortress.json": "2ef974b5ab9a8577477147dd519a34875ffc2ff6dd37bbd8bc7569b03337aefc",
     "content/catalog/killsanity_estimates.json": "43d529d09bf1f25a992e63a6d99833d01dea18d15d416994ee40fcfa46ce57c5",
-    "content/catalog/master_levels.json": "e9f7d25718082168fcaa9dc46932727877bb2556e90c2c04fb6b016bf678708d",
+    "content/catalog/master_levels.json": "3be9bee3269b893f7aec8c0dfbb45d6925e2094f878adc1ba07d47d98302c0c9",
     "content/catalog/native_enemy_assets.json": "1ad0cf08a8288e28c6ce5b29489380be07f514bc92b1dd029f5ea71c8f32d26f",
     "content/catalog/region_topology.json": "0244e7a1bb52c2f47e939a5f08c7e2a5342ed007b0c4445d5a86a1fc0e066752",
     "content/catalog/secret_encounter_timers.json": "376397784d5378a6d2c1f1578e4a1999230c20f87c1ff7ba00e4f7c428bd0806",
@@ -58,7 +58,7 @@
     "content/maps/e1m3_cult/assets.json": "d5a5b17e739d51433f329a87e994b4778a2f552f73c8f591b38354a8618711c5",
     "content/maps/e1m3_cult/descriptor.json": "6788822ea2428624c9f5d2027633687db574a19f7d04440ca6da78bb35cb7028",
     "content/maps/e1m3_cult/locations.json": "fc5fac6b168a5df8a9b30ea7142f0eafb4511173334c4d41222e9597619264e3",
-    "content/maps/e1m3_cult/onboarding.json": "32143fbdfaf89e08b83948f15304236127a8135663c3420d973ccb6fd7a740c3",
+    "content/maps/e1m3_cult/onboarding.json": "430354685a0b26a47d19e64a373183196b0ff7d266a3f149daa1ad84e43ba110",
     "content/maps/e1m3_cult/publishers.json": "800c16cd396198e860b7e91b5a032dfba4a5ea956c2cd00a7b10613cd2c1e7e1",
     "content/maps/e1m3_cult/runtime.json": "dffed3c0c464cb2af2495ee467976b04b22447103f2eaea98bf82920ce2413a7",
     "content/maps/e1m4_boss/assets.json": "d5a5b17e739d51433f329a87e994b4778a2f552f73c8f591b38354a8618711c5",
@@ -189,7 +189,7 @@
     "data/campaign_sources/unmaykr_progress.decl": "45f16256aa32ebea9534612320bd90c5c1fc8f398596cdc44307b361424cf7e2",
     "data/campaign_stages.json": "7e496ff35d663a436f908025245e053db2155b1d57efbdb4ec889c1cc7e4b754",
     "data/challenge_location_registry.json": "b8c76324053bc0a33e7b83ab15acea16ab40e660b9243c0a62a73f7a4e209fa8",
-    "data/checked_location_visuals.json": "5756528daebaf3e2e59eee845d747bda3e3c97e6bede2e19f62203ace3d4dce7",
+    "data/checked_location_visuals.json": "c295da0b7b40e4c5d720c952c950afe7baa12dca814ffff1a8bd79a9d14a1903",
     "data/content_identity.json": "3a93a9d276e24f368cecf76e609867bd1b1c997db7ebe28671c2be6fd0af1626",
     "data/contextual_location_names.json": "d94cb728d64d006d32af93e4600685b6b4b32c96766fba97fc78e495c36ce6a3",
     "data/devinv_sources/tag/e4m1_rig.decl": "bddcb02c136895c470bbd88a03216086a2e00406bd6fe1d80f347d7f0a797660",
@@ -203,18 +203,18 @@
     "data/fast_travel.json": "d7d4b58f7c8e651a838605cea34506b3781e88a02cfa9d543416c4e4dd7450e4",
     "data/fortress_battery_labels.json": "fe9ab0fc491b4d1801d2061981a01efa22962eaec68c3c2b48a46b75e3d23ff7",
     "data/foundation_contracts.json": "6622e64a89913785436c98db72120ba19de1562d4d7fa0ec9cb8a9d574341f7a",
-    "data/item_classifications.json": "0b6ac802c5cd19a8cd4dd2beafcf7fbaf8c6ab9a97b8fb0a7b08bd651d15a58a",
+    "data/item_classifications.json": "0aee673f763a35cbe23be37efce1d3085ee05bb4e2818ba9d77e6226f9d3e70a",
     "data/item_replay_policies.json": "288ad66b5571d1c18f1612eb920b860ec220568ffce78cbf124fdae3cf3223c3",
     "data/item_runtime_contracts.json": "e2c1cafeaaba0d9a2a8234b8761833fdc8e86eb91769fea41da62438e00003f8",
     "data/items.json": "0fe6c7d8a87bea46444016e00be8a11fbf5c34f74b623980afc86426f18a25de",
     "data/location_feedback_policies.json": "ebdddb4d8744c7cd391a245bbb6537f8353566eb60e6149e567fec11a31233d3",
-    "data/location_names.json": "61f3d591707e53bdbea9409efffc6f6c828e92dba4440e7840d09bd5b642952b",
+    "data/location_names.json": "738ffbe1b48f88e9ed8ef93df3d6f55123b25fc3602e60840338badae18b54c7",
     "data/map_sources.json": "4a86467de786d38768b26f1fbad8a4f374a17e2beda9778cffd0b887e0d4b6ff",
     "data/mission_complete_map_contracts.json": "f1b4cfbf45f7960cc4f2bfa765a4ffc35ce72641092e87a566df0b8266edb2e9",
     "data/observer_contracts.json": "3e604750ef57c6164eeb30edd785e1efc286062b981c51efddd040bfe74a4b98",
     "data/options_schema.json": "42d4ebf8f6404dcb4921b3ba0d68e2f901a350516f6c352be3d0a3539f43359f",
     "data/perk_candidates.json": "0d989a009c6907a3930f874312caeaf377b14e6069f50a478961b2e316a7ba71",
-    "data/physical_pickups.json": "32154a848c62249b1923ae770dbc60b2cbfea3d7b8734039e2ddb768870918fb",
+    "data/physical_pickups.json": "5ce3888b68f97683252ed138b67e8147399181ca8e1fb1f28e7599947b52720d",
     "data/publisher_contracts.json": "14156d2c9f80760619a06d12223a9118c37c4a07b8d7c1fb173252600c0e81f1",
     "data/report_endpoint.json": "156af67e8895f050917c8d50493b4f88a699a9abcd7128b32f60240f4deed3f3",
     "data/runtime_contexts.json": "154593d920ef448b74b9c8dc5ea21af421ba82025114495038494d266960b440",
@@ -249,7 +249,7 @@
     "doom_eap/content/option_text.py": "a5e979bc11e67414bca549eaddf5ba8c947293205f211cdd120ef5e22ecb6084",
     "doom_eap/content/options_foundation.py": "681b2688c6f0ed76642df5cc2f8963a59721ab2cd89c6893eda3e690a13490f9",
     "doom_eap/content/physical_options.py": "7a1405263a26cd966d9ca78628bef2ca0ffb3b926089c5ef891ea449de051716",
-    "doom_eap/content/projection_manifest.json": "28f5b51d7bafbbfb3ac555b3868a936ca33afe82797adef76f822a2f7586c730",
+    "doom_eap/content/projection_manifest.json": "072ea9926dd65987c7206f0dd2f0ab9194dd44484e6231a0dcf190c8d43647d9",
     "doom_eap/content/recipe_codec.py": "cd8e7a236e1a95a3f40b49a438d1ee0d24bdc72fae3f24ff88ac4486b93c7d50",
     "doom_eap/content/secret_encounter_timers.json": "376397784d5378a6d2c1f1578e4a1999230c20f87c1ff7ba00e4f7c428bd0806",
     "doom_eap/content/slot_catalog.json": "a6232c39055e99485dfe6caf5c7bdea1fb298f0203a53e0d1f967ad22283cd5e",
@@ -271,7 +271,7 @@
     "doom_eap/strings.py": "3519ad447927ad1cfde111f222e5cc6be33ad9e996fdba1a0b0b74938239c575",
     "manifests/e1m1_intro.json": "016345ba0c46a82102201755528e5f20b3eab33013bc08958cae1e8b71bbda81",
     "manifests/e1m2_war.json": "5e45fe4cd5b1eb87e316fdd93a240b7028270f6ba1998292b48131d496ad2294",
-    "manifests/e1m3_cult.json": "baa89ca24e959fbcd67e8e6c37a9d998519880ff917176d2342a86ccffb6b571",
+    "manifests/e1m3_cult.json": "c2f184de8466f3adc846e7cd7e6c97c2e19de3d952ac48c2c6d340f77531cb53",
     "manifests/e1m4_boss.json": "5b167d5dcbd0576f473c8650ce6f80bcb50c478ba47018438bbe73db1b477922",
     "manifests/e2m1_nest.json": "c9950f0a92cce6a061bedf68876f60a35852f880a431d1a4e5807f0fba9370d0",
     "manifests/e2m2_base.json": "47301afa39d30ffa6fdfd60da324732332ad94e36fa69815219532ad3f976205",
@@ -441,7 +441,7 @@
     "tools/maps/intro_skip.py": "68c84327cb9b811e5aeb06c9adfbd9506e5de505c356e9926b6619acdf32261c",
     "tools/maps/logic_decl_patcher.py": "cb7c7801f8a0d665a81d7ba8ab0fe7303e4e6d56999672fb41093d9aa6d61651",
     "tools/maps/map_semantic_baseline.py": "a45d7c578c6068a85fe5ead1772fd3de93d22a42b50a71a0221db7f61e719323",
-    "tools/maps/master_levels.py": "d311806c888e4a591563b9365bf3b1a4202d41b4144aa9fc22cc2d3859a8d438",
+    "tools/maps/master_levels.py": "6231506aec937c9e5d88863cf2c0bce113335ddb467b321896b2bc8b9d18aa9f",
     "tools/maps/mission_complete_map_patcher.py": "49074ac9bf66b56d8a67a9d5db08ad4dff2f3ceec6018eea39d5d4712017765e",
     "tools/maps/native_enemy_inventory.py": "65b0fcca03f74c58a37e577b566521c7b030f5425d42e9ec72f71819717e18d0",
     "tools/maps/native_recipe_materializer.py": "f5f231ae8e1eeefeb64cd003186ce012157ccd149742c91dd875ee82620b2ed9",
@@ -457,18 +457,18 @@
   },
   "source_state": {
     "apworld": {
-      "base_commit_sha": "afc7dcbf",
+      "base_commit_sha": "755e31ac",
       "source_state": {
         "byte_contract": "exact_file_bytes",
-        "fingerprint": "41936018056c8dbf642894ab3a1b70962cde355aacbbeb2ff328d36344ad796d",
+        "fingerprint": "87f33c83d63369250784e158c9a3e376846db757f78bcdbf16d4e0217ce5d405",
         "kind": "working_tree_snapshot"
       }
     },
     "mod": {
-      "base_commit_sha": "ce8f1f5",
+      "base_commit_sha": "dc5dd21",
       "source_state": {
         "byte_contract": "exact_file_bytes",
-        "fingerprint": "383a2892d74888c264ea5f8c5d54750fb95b80c79f5d8e625404b1ee694e6f55",
+        "fingerprint": "4ef250603ec59b09e7de1fa97f95bca23612c997950ec8c303bd2d27b0cb1bb7",
         "kind": "working_tree_snapshot"
       }
     }
