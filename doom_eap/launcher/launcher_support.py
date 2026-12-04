@@ -19,7 +19,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from doom_eap.launcher.launcher_platform import publish_file, redact_secrets
+from doom_eap.launcher.launcher_platform import launcher_user_paths, publish_file, redact_secrets
 from doom_eap.launcher.ui.strings import text as player_text
 from doom_eap.runtime.ledger import Ledger, LedgerError, RoomKey
 
@@ -559,22 +559,26 @@ def _log_freshness(stat_result: os.stat_result, session_start: float | None=None
     return 'historical_stale ({value_0} days old)'.format(value_0=f'{age_days}'), iso_time
 
 
-def _collect_log_tail(paired, role, archive_name, provenance, session_start, tails):
+def _collect_log_tail(paired, role, archive_name, provenance, session_start, tails, *, empty_reason='not_found'):
     selected: Path | None = None
     attempted: list[str] = []
+    reason = 'not_found'
     for pair in paired:
         if role >= len(pair):
             return
         candidate = pair[role]
         attempted.append(_safe_path(candidate))
         try:
-            if candidate.is_file() and candidate.stat().st_size > 0:
+            if not candidate.is_file():
+                continue
+            if candidate.stat().st_size > 0:
                 selected = candidate
                 break
+            reason = empty_reason
         except OSError:
             return
     if selected is None:
-        provenance[archive_name] = {'status': 'unavailable', 'reason': 'not_found', 'candidate_paths': attempted}
+        provenance[archive_name] = {'status': 'unavailable', 'reason': reason, 'candidate_paths': attempted}
         return
     try:
         stat_res = selected.stat()
@@ -615,6 +619,13 @@ def _support_log_tails(
         paired = tuple(candidates[index:index + 2] for index in range(0, len(candidates), 2))
         for role, archive_name in enumerate(names):
             _collect_log_tail(paired, role, archive_name, provenance, session_start, tails)
+    name = "session_supervisor.log"
+    state_dirs = _configured_paths(getattr(paths or launcher_user_paths(), "state_dir", None))
+    candidates = tuple(root / name for root in state_dirs)
+    _collect_log_tail(((path,) for path in candidates), 0, name, provenance, session_start, tails, empty_reason="empty")
+    details = provenance.setdefault(name, {'status': 'unavailable', 'reason': 'unreadable'})
+    if details['status'] == 'unavailable':
+        details['candidate_paths'] = [_safe_path(path) for path in candidates]
     return tails, provenance
 
 
