@@ -2,6 +2,9 @@
   "map_key": "e2m1_nest",
   "level": "e2m1_nest",
   "region": "Super Gore Nest",
+  "master_level_gate_callers": {
+    "master_level_target_relay_781": "master_level_target_relay_798"
+  },
   "entities": {
     "AP_CHECK_PICKUPS_PROGRESS_PRAETOR_TOKEN_1_E2M1": 7770176,
     "AP_CHECK_PICKUPS_PROGRESS_PRAETOR_TOKEN_2_E2M1": 7770177,
