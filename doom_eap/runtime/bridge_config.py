@@ -998,6 +998,10 @@ GAME_NAME = _CONTENT_IDENTITY["game"]
 AMMO_REFILL_REQUEST_FILENAME = "AP_REFILL_REQUEST.txt"
 AMMO_REFILL_REQUEST_RE = re.compile(r"^AP_REFILL_REQUEST(?:_(\d+))*\.txt$")
 DOOM_LOCATION_NAMES = _doom_location_names()
+SLAYER_GATE_COMPLETIONS = {
+    name.removesuffix(" - Slayer Gate Complete"): location_id for location_id, name in DOOM_LOCATION_NAMES.items()
+    if name.endswith(" - Slayer Gate Complete")
+}
 HELL_ON_EARTH_LOCATION_IDS = frozenset(
     loc_id for loc_id, name in DOOM_LOCATION_NAMES.items()
     if name.startswith("Hell on Earth - ")

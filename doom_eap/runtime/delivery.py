@@ -412,6 +412,8 @@ class DeliveryCoordinator:
     async def _replacement_allowed(self, plan):
         if plan.realization_key.startswith("restart:") or plan.effect_key.startswith("0:0:runtime:automap-cleanup-"):
             return plan.context_id == self.context.context_id
+        if plan.required and plan.effect_key.startswith(GATE_KEY_PREFIXES):
+            return self._same_context(await self.ledger.saved_context(self.binding.room, plan.context_id))
         return plan.kind != "weapon_points" or await self.ledger.owns_points_grant(self.binding, plan)
 
     async def _retry_ready(self, command, stored):
@@ -628,11 +630,6 @@ def _log_hook_result(slot, command, state, response):
 
 def _hook_authorization(plan):
     return plan.kind == "arsenal" and plan.effect_key.startswith(f"{MEAT_HOOK}:")
-
-
-def _waiting_for_shotgun(plan, snapshot):
-    return (plan.required and plan.effect_key.startswith(f"{MEAT_HOOK}:")
-            and not snapshot.readback.observation.is_owned(SUPER_SHOTGUN))
 
 
 def _hook_authorization_key(context):
@@ -971,7 +968,7 @@ class RoomDelivery:
         if bytes(admission["save_binding"]).hex() != expected_binding:
             return self._blocked("save_binding_changed")
         self._blocked_gate = None
-        self.restart = self._verified_restart(link, scope)
+        self.restart_visit = self._verified_restart(link, scope)
         await self._open()
         await self._context(link, scope, identity, admission)
         return True
@@ -988,7 +985,7 @@ class RoomDelivery:
             return None
         item = next((item for item, key in GATE_KEY_TO_MAP.items() if key == stage), None)
         token = f"restart:{scope[4]}:{event['stage_id']}:{event['sequence']}"
-        return (item, token) if item and token != self.bridge.session_state.get("gate_key_restart") else None
+        return (item, token) if item else None
 
     async def _context(self, link, scope, identity, admission):
         epoch = await self.ledger.save_epoch(self.key)
@@ -1093,10 +1090,18 @@ class RoomDelivery:
         live = frozenset(index for index in range(len(receipts)) if self.bridge.receipt_session.packet_is_live_tail(index))
         ownership = ownership_from_ledger(receipts, self.bridge.receipt_session.resolved_starting_ownership, live_receipt_indices=live)
         effective = self.bridge.items.effective_delivery_ownership(receipts)
-        ownership = replace(ownership, reconciliation_item_ids=tuple(i for i in effective.reconciliation_item_ids if i in self.definitions),
+        ownership = replace(ownership, reconciliation_item_ids=tuple(i for i in effective.reconciliation_item_ids
+                                                                     if i in self.definitions and not self._gate_checked(i)),
                             blood_punch_upgrades=effective.blood_punch_upgrades,
                             acquisitions=tuple(a for a in ownership.acquisitions if a.item_id in self.definitions))
         return receipts, ownership
+
+    def _gate_checked(self, item):
+        if item not in GATE_KEY_TO_MAP:
+            return False
+        from doom_eap.runtime.bridge_config import SLAYER_GATE_COMPLETIONS
+        title = STAGES[GATE_KEY_TO_MAP[item]]["name"]
+        return SLAYER_GATE_COMPLETIONS.get(title) in self.bridge.checked_locations
 
     async def _snapshot(self, context, evidence):
         scope = self.coordinator._evidence_scope(self.coordinator.context, self.namespace)
@@ -1227,11 +1232,26 @@ class RoomDelivery:
         return compiler.with_deferred_sources(plan)
 
     async def _planning_obligations(self, epoch, rows, receipts, sources, restart):
-        obligations = (await self._epoch_obligations(rows, receipts, sources) if epoch is not None
-                       else _obligations(rows, receipts, sources))
-        if restart:
-            return tuple(o for o in obligations if not (o.item_id == restart[0] and o.state in TERMINAL))
-        return obligations
+        contexts, obligations = {}, []
+        for row in rows:
+            value = obligation(row, receipts, sources)
+            if value is None or (restart and value.item_id == restart[0] and value.state in TERMINAL):
+                continue
+            if await self._obligation_applies(epoch, row, value, contexts):
+                obligations.append(value)
+        return tuple(obligations)
+
+    async def _obligation_applies(self, epoch, row, value, contexts):
+        visit_only = (value.item_id in GATE_KEY_TO_MAP and value.state is CommandState.CONFIRMED
+                      and not (self.restart_visit and value.item_id == self.restart_visit[0]))
+        if epoch is None and not visit_only:
+            return True
+        context_id = row.plan.context_id
+        if context_id not in contexts:
+            contexts[context_id] = await self.ledger.saved_context(self.key, context_id)
+        if visit_only:
+            return self.coordinator._same_context(contexts[context_id])
+        return _obligation_in_epoch(row, contexts[context_id], self.coordinator.context)
 
     async def _compile_and_execute(self, plan, compiler, receipts, rows, replacements, snapshot, selected):
         hook_authorized = _hook_authorized(compiler.context, rows)
@@ -1241,7 +1261,7 @@ class RoomDelivery:
                                                    hook_retry=_hook_retry(compiler.context, rows))
         commands = await self._unpaid_capacity(commands)
         commands = restore_confirmed(commands, rows)
-        commands = _link_restoration(commands, replacements)
+        commands = _link_restoration(commands, _stale_gate_keys(rows) | replacements)
         self.planned_ids = tuple(c.command_id for c in commands)
         batteries = await self._store_plan(commands, local_sources)
         if compiler.restart_key and any(c.realization_key == compiler.restart_key[1] for c in commands):
@@ -1249,8 +1269,8 @@ class RoomDelivery:
         await self._execute(snapshot, batteries, local_sources, compiler.pending_sources)
 
     def _restart_key(self, observation):
-        restart = self.restart
-        if restart and observation.progression_ready():
+        restart = self.restart_visit
+        if restart and restart[1] != self.bridge.session_state.get("gate_key_restart") and observation.progression_ready():
             quantity = observation.progression.slayer_key_quantity
             if quantity == 0:
                 return restart
@@ -1306,17 +1326,6 @@ class RoomDelivery:
             await self.coordinator.plan(tuple(regular), sources=local_sources)
             await asyncio.sleep(0)
         return batteries
-
-    async def _epoch_obligations(self, rows, receipts, sources):
-        contexts, obligations = {}, []
-        for row in rows:
-            if row.plan.context_id not in contexts:
-                contexts[row.plan.context_id] = await self.ledger.saved_context(self.key, row.plan.context_id)
-            if _obligation_in_epoch(row, contexts[row.plan.context_id], self.coordinator.context):
-                value = obligation(row, receipts, sources)
-                if value is not None:
-                    obligations.append(value)
-        return tuple(obligations)
 
     async def _sources(self):
         sources, after = {}, None
@@ -1471,7 +1480,7 @@ class RoomDelivery:
                                            proof=row.result, missing_reason="weapon_points_attempt_unconfirmed")
 
     async def _recover_attempt(self, row, snapshot):
-        if row.state in (CommandState.PLANNED, CommandState.QUEUED):
+        if row.state in (CommandState.PLANNED, CommandState.QUEUED) and not await self._retained_gate_key(row):
             return
         proof = {}
         if row.plan.required and row.plan.replay is ReplayPolicy.IDEMPOTENT and row.plan.ammo_operation_id is None:
@@ -1482,6 +1491,15 @@ class RoomDelivery:
                 proof = dict(expectation=EffectExpectation(attempts[0].attempt.reference, snapshot.readback.after_scope,
                                                            InventoryEffect(item_id, stage)), evidence=snapshot.readback)
         await self._finalize(row, **proof)
+
+    async def _retained_gate_key(self, row):
+        if not row.plan.required or not row.plan.effect_key.startswith(GATE_KEY_PREFIXES):
+            return False
+        stored = await self.coordinator._attempt(row)
+        if stored is None or not stored.attempt.reference:
+            return False
+        response = await self.coordinator._query(row, stored)
+        return response is not None and response.response["error"] == CommandError.NONE
 
     async def _finalize(self, row, **proof):
         await self.coordinator.recover(row.plan.command_id, **proof)
@@ -1511,7 +1529,7 @@ class RoomDelivery:
                     if (row.plan.receipt_index, row.plan.local_source_id) not in pending_sources}
         plans = [row.plan for row in existing.values()]
         for command in _execution_batch(plans + list(batteries.values())):
-            if _waiting_for_shotgun(command, snapshot):
+            if self._waiting_for_inventory(command, snapshot.readback.observation):
                 continue
             try:
                 row = await self._execution_row(command, existing, local_sources)
@@ -1524,6 +1542,14 @@ class RoomDelivery:
                     raise
                 return
             await asyncio.sleep(0)
+
+    def _waiting_for_inventory(self, plan, observation):
+        if not plan.required:
+            return False
+        if plan.effect_key.startswith(GATE_KEY_PREFIXES):
+            item, _ = effect_identity(plan)
+            return self._gate_checked(item) or not observation.is_proven_missing(item)
+        return plan.effect_key.startswith(f"{MEAT_HOOK}:") and not observation.is_owned(SUPER_SHOTGUN)
 
     async def _execution_row(self, command, existing, local_sources):
         if command.command_id in existing:
@@ -1853,22 +1879,34 @@ def _epoch_ownership(ownership, epoch, policies):
 
 def _persistent_missing(observation, item, stage):
     from doom_eap.contracts.inventory_domain import UNKNOWN
+    if item in GATE_KEY_TO_MAP:
+        # a missing key can mean the player spent it before the native instance closed
+        return False
     if item == 7770904:
         return item in observation.stage_masks and not observation.stage_masks[item] & (1 << stage)
     return observation.get_state(item) != UNKNOWN and not observation.confirms_repair(item, stage)
 
 
+def _stale_gate_keys(rows):
+    superseded = {row.plan.supersedes_id for row in rows}
+    return {row.plan.command_id: row.plan.effect_key for row in rows
+            if row.state is CommandState.STALE and row.plan.required and row.plan.effect_key.startswith(GATE_KEY_PREFIXES)
+            and row.plan.command_id not in superseded and not row.plan.realization_key.startswith("restart:")}
+
+
 def _link_restoration(commands, replacements):
     by_effect = {effect: original for original, effect in replacements.items()}
-    return tuple(replace(command, supersedes_id=command.supersedes_id or by_effect.get(command.effect_key)) for command in commands)
+    linked = []
+    for command in commands:
+        previous = by_effect.get(command.effect_key)
+        if previous and previous != command.command_id and not command.supersedes_id:
+            command = replace(command, supersedes_id=previous)
+        linked.append(command)
+    return tuple(linked)
 
 
 def _planning_rows(rows, replacements):
     return [row for row in rows if row.plan.command_id not in replacements]
-
-
-def _obligations(rows, receipts, sources):
-    return tuple(value for row in rows if (value := obligation(row, receipts, sources)) is not None)
 
 
 def _obligation_in_epoch(row, original, current):
@@ -1919,6 +1957,7 @@ if TYPE_CHECKING:
 
 MASTERY_HOSTS = (7770900, 7770900, 7770000, 7770000, 7770001, 7770001, 7770002,
                  7770002, SUPER_SHOTGUN, 7770004, 7770004, 7770005, 7770005)
+GATE_KEY_PREFIXES = tuple(f"{item}:" for item in GATE_KEY_TO_MAP)
 TERMINAL = frozenset((CommandState.CONFIRMED, CommandState.REJECTED, CommandState.EFFECT_UNKNOWN, CommandState.STALE))
 HOOK_AUTHORIZATION_RETRIES = 20
 COMMAND_IDS = {command["name"]: command_id for command_id, command in codec.COMMANDS.items()}

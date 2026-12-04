@@ -2511,7 +2511,6 @@ def _rune_status(entries):
 
 def _delivery_items(inventory, special, runes, progress, context):
     items = _weapons(inventory) | _equipment(inventory) | _capacities(inventory) | _perks(inventory)
-    items.update(_gate_keys(inventory, context, context.campaign))
     if progress is not None:
         items.update(_progression_items(progress, context, context.campaign))
     if special is not None:
