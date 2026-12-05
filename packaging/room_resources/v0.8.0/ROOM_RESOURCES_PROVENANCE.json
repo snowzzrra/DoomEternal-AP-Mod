@@ -465,10 +465,10 @@
       }
     },
     "mod": {
-      "base_commit_sha": "dc5dd21",
+      "base_commit_sha": "016fa50",
       "source_state": {
         "byte_contract": "exact_file_bytes",
-        "fingerprint": "4ef250603ec59b09e7de1fa97f95bca23612c997950ec8c303bd2d27b0cb1bb7",
+        "fingerprint": "48546ed8313f88c12c4ac597b0bffed61ef43448755f809dec64ebb7d1af3de2",
         "kind": "working_tree_snapshot"
       }
     }
