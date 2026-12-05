@@ -33,13 +33,6 @@ ROUTES = {
         ('className = "idLogicNodeModelRollCredits";', 'credits = "dlc2";',
          "stage_3_target_campaign_complete_1"),
     ),
-    "the_holt_ending": (
-        "e4m3_mcity_patch2", DECL + "dlc/e4m3_mcity/e4m3_mcity_art_cinematics_seraphim_death/seraphim_death_info_logic.decl",
-        "23b205de918ae01f5432e77cd73f974c80273c9b675f550e2d0e3badbb526a30",
-        (3891148376, 76270236, 1, 1037894397, 0, 117100117, 0),
-        ('scene = "maps/dlc1/e4m3_mcity/seraphim_death";', 'value = "cinEnd";',
-         'soundStateToSet = "music_ghost_states/credits_end";', '"game_target_relay_1";'),
-    ),
 }
 
 

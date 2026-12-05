@@ -19,6 +19,10 @@ selection. Slayer Gate keys follow the missions and enabled gates, including DLC
 Choose your **Goal** and any **Additional Victory Requirements** before
 generation. The launcher shows the tasks you still need during play.
 
+**Skip Cutscenes** skips the openings of Hell on Earth, UAC Atlantica and The World Spear,
+and the endings and credits of Final Sin and The Dark Lord. Samur's death scene always
+plays in The Holt. With the option on, the game skips the DLC1 campaign credits.
+
 **Campaign Difficulty** controls the game's difficulty. **Logic Difficulty** controls
 the equipment Archipelago expects you to have before a fight. These are separate choices.
 In Relaxed and Standard logic, missions from the second half of the seed expect a way to

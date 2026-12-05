@@ -9315,7 +9315,7 @@
     },
     {
       "default": true,
-      "description": "Skip the opening cutscenes of Hell on Earth, UAC Atlantica and The World Spear.\nAlso skip the ending cutscenes and credits of Final Sin, The Dark Lord (Davoth) and The Holt.",
+      "description": "Skip the opening cutscenes of Hell on Earth, UAC Atlantica and The World Spear.\nSkip the endings and credits of Final Sin and The Dark Lord (Davoth).\nIn The Holt, Samur's death scene plays and the DLC1 campaign credits are skipped.",
       "display_name": "Skip Cutscenes",
       "group": "Game Options",
       "key": "skip_cutscenes",
@@ -9493,5 +9493,5 @@
   ],
   "schema_version": 3,
   "source": "Archipelago/worlds/doometernal/options.py",
-  "source_sha256": "aad01cde8b1ba6e4bc5975c7fe3d0caf8c86fc435fe6867336b94b0eae138554"
+  "source_sha256": "055c2e329e0be319002d4c875800f8e2cc06d02bdda243d281f35f2aaa733847"
 }

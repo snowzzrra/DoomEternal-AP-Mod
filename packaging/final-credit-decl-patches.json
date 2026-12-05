@@ -45,21 +45,6 @@
     ]
   },
   {
-    "map": "the_holt_ending",
-    "resource": "e4m3_mcity_patch2/generated/decls/logicentity/maps/game/dlc/e4m3_mcity/e4m3_mcity_art_cinematics_seraphim_death/seraphim_death_info_logic.decl",
-    "source_sha256": "23b205de918ae01f5432e77cd73f974c80273c9b675f550e2d0e3badbb526a30",
-    "result_sha256": "f7937e88a19be77f69d164a70698575813f355463f0149622c6b0b7136772d38",
-    "edge": [
-      3891148376,
-      76270236,
-      1,
-      1037894397,
-      0,
-      117100117,
-      0
-    ]
-  },
-  {
     "map": "the_holt",
     "resource": "gameresources_patch2/generated/decls/campaign/campaign/dlc1.decl",
     "source_sha256": "bf1c077fad4c482bfc718cc9bbdda5e6b0dcaa265e50b8c2a06e71f75a5a4d8e",
