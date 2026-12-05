@@ -1,20 +1,20 @@
 {
   "base_mod": {
-    "sha256": "7fa6e1a1ad9dd75b6c948c3fe0f5e5f3849a4bb1303e0bb1dfa14fb10954e661",
-    "size": 14002123
+    "sha256": "2a96d7a71ce0b543f1d23293f71e57c18665cb0ecaf485f65c09647c5d4a5b5d",
+    "size": 13996894
   },
   "compiler_input_byte_contract": "first_party_utf8_lf_v1",
-  "inputs_count": 437,
+  "inputs_count": 436,
   "release_version": "0.8.0",
   "room_payload_manifest": {
-    "sha256": "7b550114c113122a34a80226a03d30864fa29aa6f5d2277ae3b083448b3c2080",
-    "size": 30936
+    "sha256": "d4047e171c949afd0efe8f56384fc8d2ca583d162f5fc164b288c2e4ae3ac558",
+    "size": 30786
   },
   "room_payloads": {
     "sha256": "d705e0ffcd6445e4c32b150cd3094276df07f62a008e682085364408a5f913ad",
     "size": 18714002
   },
-  "room_resource_input_fingerprint": "3632576f7b5ca42acbb0b84df1105e2accd1625abe1c4e5c140ea38eec2d7877",
+  "room_resource_input_fingerprint": "773e68c2ca0e04ccd577ca12686dadef4a0f3e74662353628e188c29699afc8c",
   "schema_version": 1,
   "source_hashes": {
     "content/catalog/actorpopulation/default_iconofsin-282d6be564ae.decl": "77c53e5b6b92d5f242bc219957fab4860f6d7e57ddba35e0d202350859ad1903",
@@ -212,7 +212,7 @@
     "data/map_sources.json": "4a86467de786d38768b26f1fbad8a4f374a17e2beda9778cffd0b887e0d4b6ff",
     "data/mission_complete_map_contracts.json": "f1b4cfbf45f7960cc4f2bfa765a4ffc35ce72641092e87a566df0b8266edb2e9",
     "data/observer_contracts.json": "3e604750ef57c6164eeb30edd785e1efc286062b981c51efddd040bfe74a4b98",
-    "data/options_schema.json": "42d4ebf8f6404dcb4921b3ba0d68e2f901a350516f6c352be3d0a3539f43359f",
+    "data/options_schema.json": "4563873bb3cba35de7a049267cfd0faf2cf6ffaa76392dfd4e7e7dfa2518e90c",
     "data/perk_candidates.json": "0d989a009c6907a3930f874312caeaf377b14e6069f50a478961b2e316a7ba71",
     "data/physical_pickups.json": "5ce3888b68f97683252ed138b67e8147399181ca8e1fb1f28e7599947b52720d",
     "data/publisher_contracts.json": "14156d2c9f80760619a06d12223a9118c37c4a07b8d7c1fb173252600c0e81f1",
@@ -222,9 +222,9 @@
     "data/scripted_location_contracts.json": "9c29f77d5267fd9be3718b05acc7078ec8f7f55019cf5f38c6f4b5f01c791ef2",
     "data/snapshots/ice_logic_decl_patch.json": "930096474b7e67c4011575c4e04d47ee8607adb09c8f7dc99113b4df69db5fb8",
     "data/start_inventory_catalog.json": "3feb6d6c4706c34d4309f0fcaf6edcac53d691cebed65ec3338aab64287049bb",
-    "data/strings/en.json": "b0cfb4c9ffbbb3bc7829d47bb3c726652e51f37bbecf6b533c833077827b441a",
+    "data/strings/en.json": "c7f82fa3fe3c1d07d2ce92fa1d4903014a642b7d4135e707c547ba76a71df374",
     "data/strings/languages.json": "554056781083fe115c1d914862a460a0504e2c38063e6ecbc62d99eee709bbca",
-    "data/strings/pt-BR.json": "1809c8588c6da9147a848abd9dda84cff70db4a704ce3e8810b10c5198e5a359",
+    "data/strings/pt-BR.json": "eb7442b437203670a12c2fa5c52b0d5234ca6bc6479db06eeb55394e4b6b1d0e",
     "doom_eap/content/__init__.py": "b8dbf0cbfa7f820a23cbfb4f86902a7bacf21ed8ec714ccafd76391caff5c77a",
     "doom_eap/content/arena_checks.py": "b3150faa20f9eb6870488915d25cfcbb8221235994648ccb06ad69836482f20a",
     "doom_eap/content/automap_visual_registry.py": "2aa7167dab3502763f45dbeb3a4ac0fb242fa43561f422535ac45388695865e1",
@@ -363,7 +363,6 @@
     "packaging/mod_assets/e4m3_mcity/art/pickups/codex.tga$streamed$mtlkind=albedo": "6716b617263a8b16ab9af28edd69dd976aaf42ec237f81e6bd8763c746564f1a",
     "packaging/mod_assets/e4m3_mcity/generated/decls/material2/art/pickups/codex.decl": "f2f33d9d52bae5502d621882e67a8fc7254a85c70909011fcd094147f7eef3f7",
     "packaging/mod_assets/e4m3_mcity_patch1/swf/hud/hud_score.swf": "3fa23163fc15fc9c03ef20b5cebcdb058f5ceb236266767b4f84afda160f5f96",
-    "packaging/mod_assets/e4m3_mcity_patch2/generated/decls/logicentity/maps/game/dlc/e4m3_mcity/e4m3_mcity_art_cinematics_seraphim_death/seraphim_death_info_logic.decl": "f7937e88a19be77f69d164a70698575813f355463f0149622c6b0b7136772d38",
     "packaging/mod_assets/e5m1_spear/art/pickups/codex.lwo": "fa617a2f3d43a99510a512c6d7ea47fd3f7ed3a1ac32c4e01d36561f20478ac1",
     "packaging/mod_assets/e5m1_spear/art/pickups/codex.tga$streamed$mtlkind=albedo": "6716b617263a8b16ab9af28edd69dd976aaf42ec237f81e6bd8763c746564f1a",
     "packaging/mod_assets/e5m1_spear/generated/decls/material2/art/pickups/codex.decl": "f2f33d9d52bae5502d621882e67a8fc7254a85c70909011fcd094147f7eef3f7",
@@ -435,7 +434,7 @@
     "tools/maps/encounter_catalog.py": "78b579e2e1d762487a1db59779bcc249ebad18e133f1d03891482129ddeb0d4a",
     "tools/maps/enemy_attribute_baselines.py": "a3ace575efbddc5e93493e59010ef451071549452984f083c7cbee475582dd60",
     "tools/maps/enemy_attributes.py": "8b8ed29ec81f01319752cd671354bfc11a7d753df6fe94d1b24eed1f03e410f3",
-    "tools/maps/final_credits.py": "284c1cf4322b032a0f70b2a90fe251795f965b8d6542ac425f03264364d933ce",
+    "tools/maps/final_credits.py": "247bed2709b23daededce56166e68e960552f60d7f75c8a99f3aa7a9b923a506",
     "tools/maps/fortress_campaign.py": "1d19d56bdea6e477446e161e2a4bdda5b9f8c0764c1e1dd4d07a1cc1c9bdbf7f",
     "tools/maps/hub_diff_guard.py": "9e340ea2080707228a4ee872a98762d9f64a3cf687633e8b73071e675cfde80a",
     "tools/maps/intro_skip.py": "68c84327cb9b811e5aeb06c9adfbd9506e5de505c356e9926b6619acdf32261c",
@@ -457,18 +456,18 @@
   },
   "source_state": {
     "apworld": {
-      "base_commit_sha": "755e31ac",
+      "base_commit_sha": "755e31ac97e8f6ea6b7cc587ec86e89e2ff47e45",
       "source_state": {
         "byte_contract": "exact_file_bytes",
-        "fingerprint": "87f33c83d63369250784e158c9a3e376846db757f78bcdbf16d4e0217ce5d405",
+        "fingerprint": "b96be78efb0970ec033ed3ff5f731027a67f0c69274344cf28a2008ea1dd3439",
         "kind": "working_tree_snapshot"
       }
     },
     "mod": {
-      "base_commit_sha": "016fa50",
+      "base_commit_sha": "b458d9e0d549396b17653cb5c61761c2970202cf",
       "source_state": {
         "byte_contract": "exact_file_bytes",
-        "fingerprint": "48546ed8313f88c12c4ac597b0bffed61ef43448755f809dec64ebb7d1af3de2",
+        "fingerprint": "3d2158144d9127888effa5549c32a0b620ec155053161fa0515a7902b46579b0",
         "kind": "working_tree_snapshot"
       }
     }
