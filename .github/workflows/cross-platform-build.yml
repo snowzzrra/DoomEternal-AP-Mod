@@ -157,6 +157,7 @@ jobs:
         export DOOMEAP_ROOM_RESOURCES="$PWD/build/release/client/resources"
         export IDFILE_DECOMPRESSOR="$RUNNER_TEMP/idFileDeCompressor"
         export DOOMEAP_GENERATION_PROFILE=full
+        mkdir -p .tmp ../Archipelago/.tmp
         python -m pytest tests -m 'integration or slow' -q --basetemp .tmp/release-rooms -p no:cacheprovider
         cd ../Archipelago
         python -m pytest worlds/doometernal/test -q --basetemp .tmp/doometernal -p no:cacheprovider
@@ -277,6 +278,7 @@ jobs:
         "%SC_CMAKE%\ctest.exe" --test-dir Sentinel-Core/build --output-on-failure --timeout 60
         if errorlevel 1 exit /b 1
         if not exist "Sentinel-Core\.tmp" mkdir "Sentinel-Core\.tmp"
+        if not exist ".tmp" mkdir ".tmp"
         set "TMP=%CD%\Sentinel-Core\.tmp"
         set "TEMP=%CD%\Sentinel-Core\.tmp"
         set "LOCALAPPDATA=%CD%\Sentinel-Core\.tmp"
