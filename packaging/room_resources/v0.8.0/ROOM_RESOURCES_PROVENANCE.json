@@ -456,15 +456,15 @@
   },
   "source_state": {
     "apworld": {
-      "base_commit_sha": "755e31ac97e8f6ea6b7cc587ec86e89e2ff47e45",
+      "base_commit_sha": "0be1133e",
       "source_state": {
         "byte_contract": "exact_file_bytes",
-        "fingerprint": "b96be78efb0970ec033ed3ff5f731027a67f0c69274344cf28a2008ea1dd3439",
+        "fingerprint": "c90d22ac7c9865a197b18a8e368b82ef5e8de7d72469284c40a958f099a04cd3",
         "kind": "working_tree_snapshot"
       }
     },
     "mod": {
-      "base_commit_sha": "b458d9e0d549396b17653cb5c61761c2970202cf",
+      "base_commit_sha": "f78315d",
       "source_state": {
         "byte_contract": "exact_file_bytes",
         "fingerprint": "3d2158144d9127888effa5549c32a0b620ec155053161fa0515a7902b46579b0",
