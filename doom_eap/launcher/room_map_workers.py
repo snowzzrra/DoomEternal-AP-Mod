@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import multiprocessing
 import os
 import sys
@@ -9,6 +10,7 @@ import tempfile
 from pathlib import Path
 
 _CONTEXT = None
+_PUBLISHER_CONTRACTS = "data/mission_complete_map_contracts.json"
 
 
 def worker_count():
@@ -45,18 +47,18 @@ def _enemy_map(task, context):
     diagnostics = []
     materialized = materialize_native_recipe_calls(sources[key], key, shared["plan"], sources,
                                                    enemy_revision=9, diagnostics=diagnostics)
-    with tempfile.TemporaryDirectory(prefix="map-", dir=task["temporary_root"]) as temporary:
+    with tempfile.TemporaryDirectory(prefix="m", dir=task["temporary_root"]) as temporary:
         staged = Path(temporary)
         source, output = staged / f"{key}.source", staged / f"{key}.entities"
         source.write_bytes(materialized.encode("utf-8"))
         ModCompiler(ROOT).compile_map(shared["manifest"], source, output, key,
-                                     encounter_source=sources[key], write_seed_sidecar=False)
-        audit = patch_mission_complete_maps(ROOT / "data/mission_complete_map_contracts.json",
-            {key: output}, staged / "publishers", source_maps=sources,
+                                     encounter_source=sources[key], write_seed_sidecar=False, temporary_root=staged)
+        audit = patch_mission_complete_maps(ROOT / _PUBLISHER_CONTRACTS,
+            {key: output}, staged / "p", source_maps=sources,
             retained_overrides=shared["retained_overrides"])
         if audit["unrelated_generated_entity_diff_count"]:
             raise ValueError(f"Enemy map publisher patch changed unrelated entities: {key}")
-        content = compiler._compress_entities_text(output.read_bytes().decode("utf-8"))
+        content = compiler._compress_entities_text(output.read_bytes().decode("utf-8"), temporary_root=staged)
     return content, list(assets[key]), roots, diagnostics
 
 
@@ -84,15 +86,9 @@ def room_map_worker(task, context=None):
 
 
 def _map_task(task, context):
-    with tempfile.TemporaryDirectory(prefix="worker-", dir=task["temporary_root"]) as temporary:
-        previous = tempfile.tempdir
-        try:
-            if multiprocessing.parent_process() is not None:
-                tempfile.tempdir = temporary
-            task = {**task, "temporary_root": temporary}
-            return _enemy_map(task, context) if task["kind"] == "enemy" else _placement_map(task, context)
-        finally:
-            tempfile.tempdir = previous
+    with tempfile.TemporaryDirectory(prefix="w", dir=task["temporary_root"]) as temporary:
+        task = {**task, "temporary_root": temporary}
+        return _enemy_map(task, context) if task["kind"] == "enemy" else _placement_map(task, context)
 
 
 def _collect_result(result, results):
@@ -135,10 +131,49 @@ def _run_pool(jobs, resources, shared, progress):
         pool.join()
 
 
+def _publisher_output_paths(jobs):
+    if not any(job["kind"] == "enemy" for job in jobs):
+        return []
+    from .launcher_core import ROOT
+
+    contracts = json.loads((ROOT / _PUBLISHER_CONTRACTS).read_bytes())
+    return [(row["map_key"], Path("p") / row["override_path"]) for row in contracts.values()
+            if isinstance(row, dict) and row.get("patch_strategy") == "logic_node_targets"]
+
+
+def _check_map_output_paths(jobs, shared, temp_dir):
+    from tools.maps.native_recipe_materializer import RecipeMaterializationError
+
+    # tempfile generates eight characters for each directory suffix.
+    map_root = temp_dir / "d00000000" / "w00000000" / "m00000000"
+    publisher_paths = _publisher_output_paths(jobs)
+
+    for job in jobs:
+        key = job["key"]
+        if job["kind"] == "enemy":
+            paths = [f"{key}.locations.json", "compressed.entities"]
+            if not shared["manifest"].static_precompile:
+                paths.append(f"{key}.manifest.placements.json")
+            paths.extend(path for map_key, path in publisher_paths if map_key == key)
+        else:
+            paths = ["decoded.entities"]
+        longest = max(len(str(map_root / path).encode("utf-16-le", "surrogatepass")) // 2 for path in paths)
+        if longest > 259:
+            raise RecipeMaterializationError(
+                "map_temp_path_too_long",
+                f"A map output path is {longest} characters (Windows limit: 259). "
+                f"TEMP folder: {temp_dir}. Set TEMP to a shorter folder and rebuild the room package.",
+            )
+
+
 def run_map_workers(jobs, resources, shared, progress=None):
     if not jobs:
         return []
-    with tempfile.TemporaryDirectory(prefix="doom-ap-map-workers-") as temporary:
+    temp_dir = None
+    if os.name == "nt":
+        temp_dir = Path(os.environ.get("TEMP") or tempfile.gettempdir()).absolute()
+        _check_map_output_paths(jobs, shared, temp_dir)
+    with tempfile.TemporaryDirectory(prefix="d", dir=temp_dir) as temporary:
         jobs = [{**job, "temporary_root": temporary} for job in jobs]
         if worker_count() == 1:
             results = {}

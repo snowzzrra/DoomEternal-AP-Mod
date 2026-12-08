@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import zipfile
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -894,7 +895,7 @@ class RoomCompiler:
             re.DOTALL,
         )
 
-        with tempfile.TemporaryDirectory(prefix="doom-ap-entities-", dir=temporary_root) as temporary:
+        with tempfile.TemporaryDirectory(prefix="m", dir=temporary_root) as temporary:
             temporary_dir = Path(temporary)
             compressed = temporary_dir / "input.entities"
             decoded = temporary_dir / "decoded.entities"
@@ -1186,9 +1187,10 @@ class RoomCompiler:
                     'compiled entities member is not UTF-8 after decompression: {value_0}'.format(value_0=f'{member}')
                 ) from error
 
-    def _compress_entities_text(self, text: str) -> bytes:
+    def _compress_entities_text(self, text: str, *, temporary_root=None) -> bytes:
         decompressor = self._verified_decompressor()
-        with tempfile.TemporaryDirectory(prefix="doom-ap-overlay-") as temporary:
+        with (tempfile.TemporaryDirectory(prefix="doom-ap-overlay-") if temporary_root is None
+              else nullcontext(temporary_root)) as temporary:
             temporary_dir = Path(temporary)
             decoded = temporary_dir / "decoded.entities"
             compressed = temporary_dir / "compressed.entities"
@@ -1616,7 +1618,7 @@ class ModCompiler:
 
     def compile_map(self, manifest: SeedManifest, vanilla_entities: Path, output_entities: Path,
                     map_key: str = "e1m2_war", *, encounter_source: str | None = None,
-                    write_seed_sidecar: bool = True) -> Path:
+                    write_seed_sidecar: bool = True, temporary_root: Path | None = None) -> Path:
         """Compile one supported campaign map with map-local room transforms."""
         from doom_eap.content.item_classification import load_item_classifications
         from doom_eap.runtime.inventory import load_policy_registry
@@ -1629,7 +1631,7 @@ class ModCompiler:
             self.root / "data/item_replay_policies.json",
             {int(item_id): definition for item_id, definition in item_definitions.items()},
         )
-        with tempfile.TemporaryDirectory() as temporary:
+        with (tempfile.TemporaryDirectory() if temporary_root is None else nullcontext(temporary_root)) as temporary:
             staged = Path(temporary)
             placements = manifest.require_complete_placements()
             projected = self.project_map_config(manifest, map_key)
