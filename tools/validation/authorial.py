@@ -64,7 +64,7 @@ def _check_authorial_json_paths(json_paths):
             raise ValueError(f"data/content_identity.json: {field} must be positive")
     if identity["game"] != "DOOM Eternal":
         raise ValueError("data/content_identity.json: invalid game identity")
-    if identity["apworld_revision"] != "0.8.0":
+    if identity["apworld_revision"] != "0.8.1":
         raise ValueError("data/content_identity.json: invalid official APWorld revision")
     return identity
 
@@ -104,7 +104,7 @@ def _check_authorial_identity(json_paths):
     identity = _check_authorial_json_paths(json_paths)
     if identity["content_revision"] != "0.8.0":
         raise ValueError("data/content_identity.json: invalid content revision")
-    if identity["release_version"] != "0.8.0":
+    if identity["release_version"] != "0.8.1":
         raise ValueError("data/content_identity.json: invalid release revision")
     if not identity["slot_data_revision"]:
         raise ValueError("data/content_identity.json: slot_data_revision must not be empty")
