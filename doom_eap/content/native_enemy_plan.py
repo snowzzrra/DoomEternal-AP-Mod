@@ -1200,6 +1200,16 @@ def _protect_native_origins(candidates, map_key, origins, revision):
     return origins
 
 
+def _protect_opening_zombies(origins, map_key):
+    opening_zombies = {
+        f'{map_key}/barge_encounter_manager_priest_room_{variant}/'
+        f'encounterComponent.entityEvents.item[0].events.item[{event}].eventCall'
+        for variant in ('no_gk', 'after_cp') for event in range(3)
+    }
+    return [{**source, 'protected_reason': 'opening tutorial zombies', 'vanilla_passthrough': True}
+            if source['id'] in opening_zombies else source for source in origins]
+
+
 def _stage_origins(candidates, catalog, map_key, revision, vanilla_balance):
     origins = _compatible_origins(
         [*catalog["maps"][map_key]["origins"], *catalog["maps"][map_key].get("runtime_origins", [])], candidates)
@@ -1212,6 +1222,8 @@ def _stage_origins(candidates, catalog, map_key, revision, vanilla_balance):
             if source['spawn_type'] in phantom_types)
     origins = _protect_native_origins(candidates, map_key, origins, revision)
     origins = _vanilla_origins(catalog, map_key, origins, revision, vanilla_balance)
+    if map_key == 'e1m1_intro':
+        origins = _protect_opening_zombies(origins, map_key)
     if vanilla_balance and revision >= 17:
         from .native_enemy_balance import prepare_encounter_sources
         origins = prepare_encounter_sources(origins, catalog, map_key)
