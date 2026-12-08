@@ -511,12 +511,21 @@ def _yaml_named_range_value(option, value):
     return next((special['key'] for special in option['special_values'] if value == special['value']), value)
 
 
+def _import_choice_value(key, option, value):
+    if key == "campaign_difficulty" and isinstance(value, str):
+        value = {
+            "im too young to die": "im_too_young_to_die",
+            "ultra violence": "ultra_violence",
+        }.get(value.casefold(), value)
+    return next(_yaml_choice_keys(option, value), value)
+
+
 def _import_option_value(key, option, value, values):
     kind = option["ui_type"]
     if kind == "toggle" and value in (0, 1, "true", "false", "on", "off"):
         value = value in (1, "true", "on")
     elif kind == "choice":
-        value = next(_yaml_choice_keys(option, value), value)
+        value = _import_choice_value(key, option, value)
     elif kind == "named_range" and isinstance(value, int):
         value = _yaml_named_range_value(option, value)
     elif kind == "option_set" and isinstance(value, list):

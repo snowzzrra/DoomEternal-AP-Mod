@@ -101,12 +101,12 @@ kill rewards, DeathLink and inventory recovery. The options table below might he
 | Kills per Check | 100 | Send one check at each multiple of this many enemy deaths. | 1–1000 |
 | Kill Rewards | Auto | Choose how many kill rewards to add to your campaign. | 1–2000; Auto |
 | **Difficulty** | | | |
-| Campaign Difficulty | Ultra Violence | Choose the game's combat difficulty for your campaign. | I'm Too Young To Die; Hurt Me Plenty; Ultra Violence; Nightmare; Ultra-Nightmare |
-| Logic Difficulty | Standard | Choose how much equipment Archipelago expects you to have before a fight. | Relaxed; Standard; Expert |
-| Progressive Difficulty | On | Make randomized fights grow harder as you progress through the campaign. | Off; On |
-| Enhanced Melee Damage | Off | Make normal punches deal more damage, giving you another way to fight at close range. | Off; On |
-| Easier Secret Encounters | Off | Give yourself 50% more time to finish Secret Encounters. | Off; On |
-| Mastery Requirements | Half | Choose how many times you need to repeat an action to finish a weapon mastery challenge. | Original; Half; Quarter |
+| Campaign Difficulty | Ultra-Violence | The game's difficulty (enemy aggression and damage dealt to you), locked for the whole room. On Ultra-Nightmare, dying restarts the level from the start. | I'm Too Young to Die; Hurt Me Plenty; Ultra-Violence; Nightmare; Ultra-Nightmare |
+| Logic Difficulty | Standard | How prepared the randomizer expects you to be before harder levels. Relaxed needs more weapons and upgrades; Expert needs only the bare minimum. | Relaxed; Standard; Expert |
+| Progressive Difficulty | On | On: enemies grow from Early to Late Intensity as the campaign advances. Off: Early Intensity for the whole campaign. | Off; On |
+| Enhanced Melee Damage | Off | Melee hits for 160 damage, much more than a normal punch. | Off; On |
+| Easier Secret Encounters | Off | Secret Encounter timers get 50% more time (30 s → 45 s). | Off; On |
+| Mastery Requirements | Half | How many repetitions each weapon mastery challenge needs. | Original; Half; Quarter |
 | **Extras** | | | |
 | Accessibility | Full | Choose how much of your world Archipelago makes reachable. | Full; Minimal |
 | Progression Balancing | Normal | Help players in a multiworld find useful items at a similar pace. | 0–99; Disabled; Normal; Extreme |

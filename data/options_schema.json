@@ -1648,7 +1648,7 @@
       "choices": [
         {
           "key": "im_too_young_to_die",
-          "label": "Im Too Young To Die",
+          "label": "I'm Too Young to Die",
           "value": 0
         },
         {
@@ -1658,7 +1658,7 @@
         },
         {
           "key": "ultra_violence",
-          "label": "Ultra Violence",
+          "label": "Ultra-Violence",
           "value": 2
         },
         {
@@ -1673,7 +1673,7 @@
         }
       ],
       "default": "ultra_violence",
-      "description": "Choose the game's combat difficulty for your campaign.\n\nI'm Too Young to Die: The easiest fights, with more room for mistakes.\nHurt Me Plenty: A moderate challenge.\nUltra-Violence: Tough fights that reward good weapon use and movement.\nNightmare: Aggressive enemies and punishing damage.\nUltra-Nightmare: Nightmare combat. Only a death without Extra Life or Saving Throw\nrestarts the current mission from the beginning through Mission Select. Quitting or\ncrashing resumes the last checkpoint. Inventory follows the game's Mission Select\nbehavior. Received items are not delivered again. Sent checks stay sent. Differs from\nvanilla Ultra-Nightmare. Requires a runtime with Ultra-Nightmare support.",
+      "description": "The game's difficulty (affects enemy aggression and damage dealt to you), locked for the whole room. Ultra-Nightmare: dying restarts the level from the start.",
       "display_name": "Campaign Difficulty",
       "group": "Game Options",
       "key": "campaign_difficulty",
@@ -1699,7 +1699,7 @@
         }
       ],
       "default": "standard",
-      "description": "Choose how much equipment Archipelago expects you to have before a fight.\n\nRelaxed: Wait for a stronger set of weapons and upgrades before expecting you to clear a fight.\nStandard: Expect a balanced set of weapons and upgrades.\nExpert: Let you attempt fights with less equipment.",
+      "description": "How prepared the randomizer expects you to be before harder levels. Relaxed: more weapons and upgrades are needed for harder levels to be in logic. Standard: balanced. Expert: you only need the bare minimum.",
       "display_name": "Logic Difficulty",
       "group": "Game Options",
       "key": "logic_difficulty",
@@ -1725,7 +1725,7 @@
         }
       ],
       "default": "half",
-      "description": "Choose how many times you need to repeat an action to finish a weapon mastery challenge.\n\nOriginal: Use the game's usual targets.\nHalf: Require half as many repetitions, rounded up.\nQuarter: Require a quarter as many repetitions, rounded up.\nEvery challenge requires at least one repetition.",
+      "description": "How many repetitions each weapon mastery challenge needs.",
       "display_name": "Mastery Requirements",
       "group": "Game Options",
       "key": "mastery_requirements",
@@ -2673,7 +2673,7 @@
     },
     {
       "default": false,
-      "description": "Make normal punches deal more damage, giving you another way to fight at close range.\n\nOn: Use stronger punches. Off: Use normal punch damage.",
+      "description": "Melee hits for 160 damage, much more than a normal punch.",
       "display_name": "Enhanced Melee Damage",
       "group": "Game Options",
       "key": "enhanced_melee_damage",
@@ -2754,7 +2754,7 @@
     },
     {
       "default": false,
-      "description": "Give yourself 50% more time to finish Secret Encounters.\n\nOn: A 30-second encounter gives you 45 seconds. Off: Use the usual time limits.",
+      "description": "Secret encounter timers get 50% more time (30 s -> 45 s).",
       "display_name": "Easier Secret Encounters",
       "group": "Game Options",
       "key": "easier_secret_encounters",
@@ -2928,7 +2928,7 @@
     },
     {
       "default": true,
-      "description": "Make randomized fights grow harder as you progress through the campaign.\n\nOn: Use the early settings at the start and move toward the late settings as you progress.\nOff: Use the early settings throughout the campaign.",
+      "description": "On: enemies grow from Early to Late Intensity as the campaign advances. Off: Early Intensity for the whole campaign.",
       "display_name": "Progressive Difficulty",
       "group": "Game Options",
       "key": "progressive_difficulty",
@@ -9493,5 +9493,5 @@
   ],
   "schema_version": 3,
   "source": "Archipelago/worlds/doometernal/options.py",
-  "source_sha256": "055c2e329e0be319002d4c875800f8e2cc06d02bdda243d281f35f2aaa733847"
+  "source_sha256": "3db58a7ac48665c371a17a9ff8dbcf8a31e34f59c597f1e82c8a775828ac5321"
 }
