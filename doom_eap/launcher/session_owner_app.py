@@ -32,21 +32,23 @@ def failure_response(owner, error):
             "can_close": owner.can_close() if owner else True}
 
 
-def observe_native_client(native, command, log, status, can_close):
-    if can_close:
-        stop_native_client(native)
-        return None
-    if status.get("pid") and (native is None or native.poll() is not None):
-        return subprocess.Popen(command, stdout=log, stderr=log, creationflags=subprocess.CREATE_NO_WINDOW)
-    return native
-
-
 class SessionOwnerServer:
     def __init__(self):
         self.owner = None
         self.native = None
         self.log = None
         self.command = None
+
+    def stop_native(self, reason):
+        native = self.native
+        try:
+            stopped = stop_native_client(native)
+        except subprocess.TimeoutExpired:
+            native.wait()
+            stopped = True
+        self.native = None
+        if stopped:
+            print(f"AP_NATIVE_CLIENT_TERMINATED pid={native.pid} reason={reason!r}", file=sys.stderr, flush=True)
 
     def prepare(self, request):
         if self.owner is not None:
@@ -70,12 +72,17 @@ class SessionOwnerServer:
         elif action == "observe":
             status = self.owner.observe()
             can_close = self.owner.can_close()
-            self.native = observe_native_client(self.native, self.command, self.log, status, can_close)
+            if can_close:
+                self.stop_native("game_exited")
+            elif status.get("pid") and (self.native is None or self.native.poll() is not None):
+                self.native = subprocess.Popen(self.command, stdout=self.log, stderr=self.log,
+                                               creationflags=subprocess.CREATE_NO_WINDOW)
             respond({"status": status, "can_close": can_close})
         elif action == "can_close":
             respond({"can_close": self.owner.can_close()})
         elif action == "retire":
             self.owner.retire()
+            self.stop_native(request.get("reason", "session_reset"))
             respond({"status": self.owner.status, "can_close": True})
             return True
         else:
@@ -83,14 +90,16 @@ class SessionOwnerServer:
         return False
 
     def close(self):
+        try:
+            self.stop_native("supervisor_channel_closed")
+        finally:
+            if self.log is not None:
+                self.log.close()
         if self.owner is not None:
             while not self.owner.can_close():
                 self.owner.observe()
                 time.sleep(1)
             self.owner.retire()
-        stop_native_client(self.native)
-        if self.log is not None:
-            self.log.close()
 
     def run(self):
         try:

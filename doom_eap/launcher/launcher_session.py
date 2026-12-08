@@ -233,9 +233,25 @@ def _archive_campaign_files(archive, snapshot, namespace, sources, raw=None, led
     return archive
 
 
+def _proton_bridge_config(client_dir, config_path, archipelago_source):
+    from .launcher_platform import launcher_user_paths
+    from .launcher_supervisor import bridge_environment
+
+    if config_path is None:
+        config_path = launcher_user_paths().config_dir / "launcher.json"
+    for key, value in bridge_environment(client_dir, config_path, archipelago_source=archipelago_source).items():
+        if os.environ.get(key) != value:
+            os.environ[key] = value
+
+    from doom_eap.runtime import bridge_config
+    return bridge_config
+
+
 class _ProtonSessionOwner:
-    def __init__(self, client_dir, data_dir, state_dir):
+    def __init__(self, client_dir, data_dir, state_dir, config_path=None, archipelago_source=None):
         self.client_dir, self.data_dir, self.state_dir = client_dir, data_dir, state_dir
+        self.config_path = config_path
+        self.archipelago_source = archipelago_source
         self.process = None
         self.closable = False
         self._config_identity = None
@@ -296,15 +312,16 @@ class _ProtonSessionOwner:
             self.retire()
         if self.process is not None:
             if namespace != self.status.get("namespace_id") or config_identity != self._config_identity:
-                self.retire()
+                self.retire(reason="session_replaced")
             else:
                 status = self.request("observe")
                 if status.get("state") != "game_exited":
                     return status
-                self.retire()
+                self.retire(reason="game_exited")
 
     def prepare(self, snapshot, config, *, recover_prelaunch=False):
-        from doom_eap.runtime.bridge_config import runtime, windows_path
+        bridge_config = _proton_bridge_config(self.client_dir, self.config_path, self.archipelago_source)
+        windows_path = bridge_config.windows_path
         namespace = namespace_id(snapshot.seed_name, snapshot.team, snapshot.slot,
                                  snapshot.slot_data["native_generation_fingerprint"])
         config_identity = tuple(config.get(key) for key in _INSTALL_KEYS)
@@ -314,7 +331,7 @@ class _ProtonSessionOwner:
         executable = self.client_dir / "APSessionOwner.exe"
         if not executable.is_file():
             raise RuntimeError('The packaged Windows AP session supervisor is unavailable')
-        command, environment = runtime(config)
+        command, environment = bridge_config.runtime(config)
         self._runtime_details = {"source": "manual" if config.get("proton_executable") else "config_info",
             "executable": command[0], "tool": Path(command[0]).parent.name,
             "compat_data_path": environment["STEAM_COMPAT_DATA_PATH"],
@@ -378,11 +395,11 @@ class _ProtonSessionOwner:
             self.status["state"] = "game_exited"
         return self.status
 
-    def retire(self):
+    def retire(self, *, reason="session_reset"):
         if self.process is None:
             return False
         if self.process.poll() is None and not self.process.stdin.closed:
-            self.request("retire")
+            self.request("retire", reason=reason)
             self.process.stdin.close()
         elif not self.closable:
             raise RuntimeError('Confirm DOOM Eternal has exited before retiring its session supervisor')
@@ -405,8 +422,11 @@ def stop_native_client(process):
 
 
 class APSessionOwner:
-    def __init__(self, client_dir: Path, data_dir: Path, state_dir: Path):
+    def __init__(self, client_dir: Path, data_dir: Path, state_dir: Path, *,
+                 config_path: Path | None = None, archipelago_source: Path | None = None):
         self.client_dir, self.data_dir, self.state_dir = client_dir, data_dir, state_dir
+        self.config_path = config_path
+        self.archipelago_source = archipelago_source
         self._lock = threading.RLock()
         self._handle = None
         self._process = None
@@ -538,7 +558,8 @@ class APSessionOwner:
         from .launcher_integration import setup_failure_payload
         if not getattr(error, "failure_domain", None):
             error.failure_domain = "campaign_session"
-        diagnostic = setup_failure_payload(error, phase="campaign_session")
+        phase = "game_setup" if error.failure_domain == "game_setup" else "campaign_session"
+        diagnostic = setup_failure_payload(error, phase=phase)
         diagnostic["traceback"] = traceback.format_exc()
         diagnostic["at_utc"] = datetime.now(timezone.utc).isoformat()
         diagnostic["metadata"] = getattr(error.__cause__, "private_metadata", None)
@@ -560,7 +581,8 @@ class APSessionOwner:
             if recovery_basename is not None:
                 raise RuntimeError('Recovery requires a qualified native helper in this environment')
             if self._remote is None:
-                self._remote = _ProtonSessionOwner(self.client_dir, self.data_dir, self.state_dir)
+                self._remote = _ProtonSessionOwner(self.client_dir, self.data_dir, self.state_dir,
+                                                   self.config_path, self.archipelago_source)
             self.status = self._remote.prepare(snapshot, config, recover_prelaunch=recover_prelaunch)
             self.namespace = namespace
             return dict(self.status)
@@ -572,13 +594,17 @@ class APSessionOwner:
     def _prepared_session_status(self, recovery_basename, namespace, config_identity):
         processes = windows_game_processes()
         if processes is None:
-            raise RuntimeError('Game process identity is unknown; AP session preparation refused')
+            error = RuntimeError('Game process identity is unknown; AP session preparation refused')
+            error.code = 'process_identity_unknown'
+            raise error
         if processes:
-            if recovery_basename is not None:
-                raise RuntimeError('Close DOOM Eternal before restoring a backup.')
-            if self._handle and namespace == self.namespace and self._config_identity == config_identity:
+            if recovery_basename is None and self._handle and namespace == self.namespace and self._config_identity == config_identity:
                 return self.observe(processes)
-            raise RuntimeError('Close DOOM Eternal before preparing this save.')
+            error = RuntimeError('Close DOOM Eternal before preparing this save.' if recovery_basename is None
+                                 else 'Close DOOM Eternal before restoring a backup.')
+            error.code = 'game_running'
+            error.processes = processes
+            raise error
         reused = self._reusable_prelaunch_status(recovery_basename, namespace, config_identity)
         if reused is not None:
             return reused
@@ -747,6 +773,14 @@ class APSessionOwner:
             if not (root / name).is_file() or (root / name).read_bytes() != contents[name]:
                 raise RuntimeError('Installed game integration differs from the qualified runtime; prepare setup again')
 
+    def _prepare_campaign_checkpoint(self, snapshot, config, descriptor_path, intent):
+        if intent == "resume":
+            return self._prepare_checkpoint(snapshot, config, descriptor_path)
+        if intent == "recover":
+            return {"state": "awaiting_recovery", "recovery_state": RecoveryState.RECOVERING.value,
+                    "preservation_path": str(self.backup_local_files(snapshot, config))}
+        return {}
+
     def _prepare(self, snapshot, config: dict, *, recovery_basename=None, recover_prelaunch=False) -> dict:
         with self._lock:
             config_identity = tuple(config.get(key) for key in _INSTALL_KEYS)
@@ -762,25 +796,27 @@ class APSessionOwner:
             root, helper, manifest, contents = self._session_runtime(snapshot, config)
             self._build = manifest["build_id"]
             self._verify_session_dlls(root, contents)
-            archive_prelaunch(root / "sentinel-prelaunch.txt", self.state_dir, explicit=recover_prelaunch)
-            remote, account, local, campaign_root, namespace_dir, contract, intent = self._campaign_session_provider(config, namespace, snapshot, recovery_basename)
-            descriptor = self._campaign_descriptor(snapshot, namespace, campaign_root, intent, contract)
-            self.state_dir.mkdir(parents=True, exist_ok=True)
-            descriptor_path = self.state_dir / "ap-session-descriptor.txt"
-            if intent == "recover":
-                descriptor += f"backup={recovery_basename}\n"
-            descriptor_path.write_text(descriptor, encoding="utf-8", newline="\n")
-            checkpoint_status = self._prepare_checkpoint(snapshot, config, descriptor_path) if intent == "resume" else {}
-            if intent == "recover":
-                checkpoint_status = {"state": "awaiting_recovery", "recovery_state": RecoveryState.RECOVERING.value,
-                                     "preservation_path": str(self.backup_local_files(snapshot, config))}
-            mode = "--save-session-prepare" if intent == "create" or not namespace_dir.exists() else "--save-session-reopen"
-            plan = self._probe(mode, str(descriptor_path))
-            self._verify_session_plan(plan, namespace, campaign_root)
-            if intent == "recover":
-                self.verify_backup(str(recovery_basename), namespace=namespace)
-            backup, protection = self._protect_vanilla_saves(helper, namespace, account, remote, local, campaign_root)
-            api, handle, control, text, control_hash = self._prelaunch_control(protection, descriptor, root)
+            try:
+                archive_prelaunch(root / "sentinel-prelaunch.txt", self.state_dir, explicit=recover_prelaunch)
+                remote, account, local, campaign_root, namespace_dir, contract, intent = self._campaign_session_provider(config, namespace, snapshot, recovery_basename)
+                descriptor = self._campaign_descriptor(snapshot, namespace, campaign_root, intent, contract)
+                self.state_dir.mkdir(parents=True, exist_ok=True)
+                descriptor_path = self.state_dir / "ap-session-descriptor.txt"
+                if intent == "recover":
+                    descriptor += f"backup={recovery_basename}\n"
+                descriptor_path.write_text(descriptor, encoding="utf-8", newline="\n")
+                checkpoint_status = self._prepare_campaign_checkpoint(snapshot, config, descriptor_path, intent)
+                mode = "--save-session-prepare" if intent == "create" or not namespace_dir.exists() else "--save-session-reopen"
+                plan = self._probe(mode, str(descriptor_path))
+                self._verify_session_plan(plan, namespace, campaign_root)
+                if intent == "recover":
+                    self.verify_backup(str(recovery_basename), namespace=namespace)
+                backup, protection = self._protect_vanilla_saves(helper, namespace, account, remote, local, campaign_root)
+                api, handle, control, text, control_hash = self._prelaunch_control(protection, descriptor, root)
+            except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+                if not getattr(error, 'code', None):
+                    error.code = 'ap_save_prep_failed'
+                raise
             self._api, self._handle = api, handle
             self._control, self._control_bytes = control, text
             self.namespace = namespace
@@ -821,8 +857,8 @@ class APSessionOwner:
     def game_processes(self, config: dict):
         if os.name == "nt":
             return windows_game_processes()
-        from doom_eap.runtime.bridge_config import windows_processes
-        return windows_processes(config, self.client_dir / "APSessionOwner.exe")
+        bridge_config = _proton_bridge_config(self.client_dir, self.config_path, self.archipelago_source)
+        return bridge_config.windows_processes(config, self.client_dir / "APSessionOwner.exe")
 
     def _campaign_metadata_status(self, paths, result):
         metadata = [paths[name]["status"] == "present" for name in ("campaign.contract", "campaign.checkpoint")]
@@ -1132,10 +1168,12 @@ class APSessionOwner:
         return matches
 
     def _observe_remote_session(self):
-        self.status = self._remote.observe()
-        if self._remote.process is not None and self._remote.closable and (
-                self._remote.process.poll() is not None or self._remote.process.stdin.closed):
-            self._remote.retire()
+        remote = self._remote
+        self.status = remote.observe()
+        process = remote.process
+        game_exited = self.status.get("state") == "game_exited"
+        if process is not None and remote.closable and (game_exited or process.poll() is not None or process.stdin.closed):
+            remote.retire(reason="game_exited" if game_exited else "session_reset")
         return dict(self.status)
 
     def _unknown_game_process(self, processes):
@@ -1209,21 +1247,21 @@ class APSessionOwner:
         processes = windows_game_processes()
         return processes == ()
 
-    def retire(self, processes=_UNSET) -> bool:
+    def retire(self, processes=_UNSET, *, reason="session_reset") -> bool:
         from .launcher_core_install import game_write_lock
         while True:
             with self._lock:
                 control = self._control
                 if control is None:
-                    return self._retire(processes)
+                    return self._retire(processes, reason=reason)
             with game_write_lock(control.parent), self._lock:
                 if self._control == control:
-                    return self._retire(processes)
+                    return self._retire(processes, reason=reason)
 
-    def _retire(self, processes=_UNSET) -> bool:
+    def _retire(self, processes=_UNSET, *, reason="session_reset") -> bool:
         with self._lock:
             if self._remote is not None:
-                stopped = self._remote.retire()
+                stopped = self._remote.retire(reason=reason)
                 self.status = {"state": "not_prepared", "ready": False}
                 return stopped
             if not self._handle:

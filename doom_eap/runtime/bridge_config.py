@@ -15,6 +15,7 @@ from pathlib import Path
 from doom_eap.contracts.receipt_delivery import SUPPORT_RUNE_IDS
 from doom_eap.runtime.connection_diagnostics import timed_sync_call
 from doom_eap.runtime.inventory import CLIENT_STATE_VERSION, ClientStateStore, atomic_write_json, migrate_client_state
+from doom_eap.strings import PlayerError
 from doom_eap.strings import text as player_text
 
 MODULE_DIR = Path(__file__).resolve().parent
@@ -1111,6 +1112,12 @@ if "doom_base_dir" in config and "save_games_dir" in config:
         config["doom_base_dir"] = DOOM_BASE_DIR
         config["save_games_dir"] = SAVE_GAMES_DIR
         save_config()
+elif LAUNCHER_EVENTS_ENABLED and os.environ.get("DOOM_AP_CONFIG_FILE"):
+    missing = [key for key in ("doom_base_dir", "save_games_dir") if key not in config]
+    error = PlayerError("activity", "config_invalid_paths", path=str(CONFIG_FILE), error=f"missing {', '.join(missing)}")
+    error.code = "launcher_config_paths_required"
+    error.failure_domain = "game_setup"
+    raise error
 else:
     def prompt_for_dir(title, validation_func, error_msg):
         path = None

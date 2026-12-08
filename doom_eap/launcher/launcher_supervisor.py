@@ -23,6 +23,22 @@ from .items_reader import LedgerReadAdapter as LedgerReadAdapter
 EVENT_PREFIX = "AP_EVENT "
 
 
+def bridge_environment(application_dir: Path, config_path: Path, *,
+                       archipelago_source: Path | None = None, password: str | None = None) -> dict[str, str]:
+    environment = {
+        "DOOM_AP_LAUNCHER_EVENTS": "1",
+        "DOOM_AP_CONFIG_FILE": str(config_path),
+        "DOOM_AP_APPLICATION_DIR": str(application_dir),
+        "PYTHONUNBUFFERED": "1",
+        "SKIP_REQUIREMENTS_UPDATE": "1",
+    }
+    if archipelago_source is not None:
+        environment["ARCHIPELAGO_SOURCE"] = str(archipelago_source)
+    if password is not None:
+        environment["DOOM_AP_PASSWORD"] = password
+    return environment
+
+
 class BridgeState(str, Enum):
     STOPPED = 'STOPPED'
     STARTING = 'STARTING'
@@ -103,18 +119,8 @@ class BridgeSupervisor:
         self._stopped.clear()
         self.state = BridgeState.STARTING
         environment = os.environ.copy()
-        environment.update(
-            {
-                "DOOM_AP_LAUNCHER_EVENTS": "1",
-                "DOOM_AP_PASSWORD": password,
-                "DOOM_AP_CONFIG_FILE": str(self.config_path),
-                "DOOM_AP_APPLICATION_DIR": str(self.application_dir),
-                "PYTHONUNBUFFERED": "1",
-                "SKIP_REQUIREMENTS_UPDATE": "1",
-            }
-        )
-        if self.archipelago_source is not None:
-            environment["ARCHIPELAGO_SOURCE"] = str(self.archipelago_source)
+        environment.update(bridge_environment(self.application_dir, self.config_path,
+                                              archipelago_source=self.archipelago_source, password=password))
         try:
             self._process = subprocess.Popen(
                 self._command(endpoint, player),
