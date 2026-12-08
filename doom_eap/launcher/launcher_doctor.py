@@ -49,6 +49,7 @@ from doom_eap.launcher.launcher_support import (
 )
 from doom_eap.launcher.ui.strings import text as player_text
 
+from .install_journal import InstallJournal, InstallPhase
 from .launcher_integration import UNINSTALL_OWNED_STATES
 from .launcher_native_health import NativeHealthReader, doom_base_dir_from_config
 from .sentinel_diagnostics import diagnostics_directory
@@ -389,8 +390,10 @@ def _preparation_failure_summary(state_dir, *, filename="session_prepare_failure
         if len(raw) > SUPPORT_DIAGNOSTIC_MAX_BYTES:
             return {"status": "unavailable", "reason": "diagnostic_exceeds_support_limit"}
         document = json.loads(raw)
-        modified = datetime.datetime.fromtimestamp(path.stat().st_mtime, datetime.timezone.utc).isoformat(timespec="seconds")
+        modified = datetime.datetime.fromtimestamp(path.stat().st_mtime, datetime.timezone.utc).isoformat()
     except (OSError, UnicodeError, ValueError):
+        return {"status": "unavailable"}
+    if not isinstance(document, Mapping):
         return {"status": "unavailable"}
     return {"status": "retained", "source": source, "modified_utc": modified, "evidence": sanitize_support_value(document)}
 
@@ -738,7 +741,6 @@ def _support_game_link_diagnostics(
 
 
 def installation_diagnostics(config):
-    from .install_journal import InstallJournal
     base = config.get("doom_base_dir") or config.get("game_root")
     if not base:
         return {"status": "unavailable"}
@@ -748,6 +750,10 @@ def installation_diagnostics(config):
         return InstallJournal(root).summary()
     except (OSError, RuntimeError) as error:
         return {"status": "unreadable", "error": str(error)}
+
+
+def _unfinished_installation(record):
+    return record["status"] == "available" and record["phase"] not in {InstallPhase.COMPLETE, InstallPhase.ROLLED_BACK}
 
 
 def _idfile_diagnostics(data_dir):
@@ -808,6 +814,8 @@ def _support_diagnostic_document(live, game_link, state_dir, app_dir, config, id
         "room_install_receipt": _room_install_receipt_summary(state_dir, app_dir),
         "installation": installation_diagnostics(config),
         "session_preparation_failure": _preparation_failure_summary(state_dir),
+        "session_preparation_success": _preparation_failure_summary(
+            state_dir, filename="session_prepare_success.json", source="last_preparation_success"),
         "session_admission_failure": _preparation_failure_summary(
             state_dir, filename="session_admission_failure.json", source="last_admission_failure"),
         "game_link": game_link,
@@ -1029,10 +1037,42 @@ def _install_diagnostics(config):
     return _install_manifest_diagnostics(result, root, _unique, validate_manifest)
 
 
+def _preparation_timestamp(record):
+    for value in (record.get("evidence", {}).get("at_utc"), record.get("modified_utc")):
+        if isinstance(value, str):
+            try:
+                return datetime.datetime.fromisoformat(value).timestamp()
+            except (OSError, OverflowError, ValueError):
+                continue
+    return 0
+
+
+def _pending_preparation_failure(support):
+    failure = support.get("session_preparation_failure", {})
+    if not failure.get("evidence"):
+        return None
+    installation = support.get("installation", {})
+    completed = ((installation.get("phase_times") or {}).get("COMPLETE")
+                 if installation.get("phase") == InstallPhase.COMPLETE else None)
+    success = _preparation_timestamp(support.get("session_preparation_success", {}))
+    if type(completed) in {int, float}:
+        success = max(success, completed)
+    if not success or _preparation_timestamp(failure) > success:
+        return failure["evidence"]
+    return None
+
+
+def _failure_message(failure, fallback):
+    return failure.get("user_message") or failure.get("message") or failure.get("technical_message") or fallback
+
+
 def _setup_failure_summary(payload, support):
     failure = payload.get("last_setup_failure") or support.get("session_preparation_failure", {}).get("evidence") or {}
     if failure:
-        return ('FAIL Last setup failure: {value_0} | {value_1} | date={value_2}'.format(value_0=f"{failure.get('failure_domain', 'unknown')}", value_1=f"{failure.get('user_message') or failure.get('message') or failure.get('technical_message') or 'unknown'}", value_2=f"{failure.get('at_utc') or failure.get('timestamp') or support.get("session_preparation_failure", {}).get('modified_utc', 'unknown')}"))
+        label = "FAIL Last setup failure" if payload.get("last_setup_failure") or _pending_preparation_failure(support) else "Previous setup failure"
+        message = _failure_message(failure, "unknown")
+        date = failure.get("at_utc") or failure.get("timestamp") or support.get("session_preparation_failure", {}).get("modified_utc", "unknown")
+        return f"{label}: {failure.get('failure_domain', 'unknown')} | {message} | date={date}"
     else:
         return ('UNKNOWN Last setup failure: none recorded')
 
@@ -1062,7 +1102,7 @@ def _installation_receipt_message(receipt):
 
 
 class LauncherDoctor:
-    VERSION = "0.8.0"
+    VERSION = "0.8.1"
 
     def __init__(
         self,
@@ -1081,7 +1121,9 @@ class LauncherDoctor:
         self.last_room_package_issue = dict(last_room_package_issue or {})
         self.live_support = dict(live_support or {})
 
-    def _current_issue(self) -> dict[str, object] | None:
+    def _current_issue(self, support_diagnostics=None) -> dict[str, object] | None:
+        if failure := _pending_preparation_failure(support_diagnostics or {}):
+            return failure
         for issue in (self.last_room_package_issue, self.last_setup_failure):
             if issue.get("failure_domain") in {"room_package", "installed_room_package"}:
                 return issue
@@ -1119,48 +1161,55 @@ class LauncherDoctor:
 
         return game_root
 
-    def _codec_repair_actions(self, codec_supported, codec_inspected, actions, selected_spec, codec_legacy_present):
-        if codec_supported:
-            if codec_inspected is None:
+    def _codec_repair_actions(self, actions, selected_spec, codec_supported, cache_present):
+        if not codec_supported:
+            if cache_present:
                 actions.append(RepairAction(
-                    "repair_idfile_decompressor",
-                    'Repair mod-building tool',
-                    (
-                        'Download and check version {value_0}'.format(value_0=f'{selected_spec.version}'),
-                        'Verify SHA-256: {value_0}'.format(value_0=f'{selected_spec.sha256}'),
-                    ),
-                    True,
-                    'Store the checked tool for reuse.',
+                    'remove_idfile_decompressor', 'Remove incompatible mod-building tool',
+                    ('Remove the downloaded version that cannot run on this system.',), True,
+                    'This downloaded version cannot run on Windows.',
                 ))
-            else:
-                actions.append(RepairAction(
-                    'remove_idfile_decompressor', 'Remove downloaded mod-building tool',
-                    ('Remove the downloaded tool.',), True, 'Setup will ask before downloading it again.',
-                ))
-        elif codec_legacy_present:
+            return
+        actions.append(RepairAction(
+            "repair_idfile_decompressor",
+            'Repair mod-building tool',
+            (
+                'Download and check version {value_0}'.format(value_0=f'{selected_spec.version}'),
+                'Verify SHA-256: {value_0}'.format(value_0=f'{selected_spec.sha256}'),
+            ),
+            True,
+            'Store the checked tool for reuse.',
+        ))
+        if cache_present:
             actions.append(RepairAction(
-                'remove_idfile_decompressor', 'Remove incompatible mod-building tool',
-                ('Remove the downloaded version that cannot run on this system.',), True,
-                'This downloaded version cannot run on Windows.',
+                'remove_idfile_decompressor', 'Remove downloaded mod-building tool',
+                ('Remove the downloaded tool.',), True, 'Setup will ask before downloading it again.',
             ))
 
     def _codec_repairs(self, actions):
         data_value = getattr(self.paths, "data_dir", None)
         data_dir = Path(data_value).expanduser() if data_value else None
         selected_spec = idfile_decompressor_spec()
-        if data_dir is not None and selected_spec is not None:
-            codec_manager = DependencyManager(data_dir / "dependencies")
+        if data_dir is None or selected_spec is None:
+            return
+        codec_manager = DependencyManager(data_dir / "dependencies")
+        try:
+            codec_supported = codec_manager.platform_supported(selected_spec)
+        except (OSError, TimeoutError, RuntimeError):
+            return
+        if codec_supported:
             try:
-                codec_supported = codec_manager.platform_supported(selected_spec)
-                codec_inspected = codec_manager.inspect(selected_spec) if codec_supported else None
-                codec_legacy_present = (
-                    not codec_supported and codec_manager.cache_present(selected_spec)
-                )
-            except (OSError, TimeoutError, RuntimeError):
-                codec_supported = False
-                codec_inspected = None
-                codec_legacy_present = False
-            self._codec_repair_actions(codec_supported, codec_inspected, actions, selected_spec, codec_legacy_present)
+                if codec_manager.inspect(selected_spec) is not None:
+                    return
+            except (TimeoutError, RuntimeError):
+                return
+            except OSError:
+                pass
+        try:
+            cache_present = codec_manager.cache_present(selected_spec)
+        except OSError:
+            cache_present = False
+        self._codec_repair_actions(actions, selected_spec, codec_supported, cache_present)
 
     def _windows_resource_repair(self, adapter_state, root, receipt, actions, staged):
         if os.name == "nt" and adapter_state == "applied" and root is not None:
@@ -1268,8 +1317,12 @@ class LauncherDoctor:
         return tuple(actions)
 
     def repair_actions(self) -> tuple[RepairAction, ...]:
-        """Offer actions only when launcher receipt proves ownership."""
         actions: list[RepairAction] = []
+        if _unfinished_installation(installation_diagnostics(self.config)):
+            actions.append(RepairAction(
+                'archive_unfinished_install_record', player_text('launcher.doctor', 'archive_unfinished_install_record'),
+                (player_text('launcher.doctor', 'archive_unfinished_install_record_change'),), True,
+            ))
         game_root = self._game_link_repairs(actions)
         state_dir = self._state_dir()
         self._codec_repairs(actions)
@@ -1288,6 +1341,17 @@ class LauncherDoctor:
             return tuple(actions)
 
         return self._receipt_repairs(game_root, state_dir, actions, issue)
+
+    def archive_unfinished_install_record(self) -> Path:
+        from .launcher_core_install import game_write_lock
+
+        root = self._repair_game_root(self.config.get("doom_base_dir") or self.config.get("game_root"))
+        if root is not None:
+            journal = InstallJournal(root)
+            with game_write_lock(root):
+                if _unfinished_installation(journal.summary()):
+                    return journal.archive()
+        raise ValueError(player_text('launcher.doctor', 'unfinished_install_record_unavailable'))
 
     def archive_stale_install_record(self) -> Path:
         """Move only launcher state receipt into rollback storage."""
@@ -1479,6 +1543,7 @@ class LauncherDoctor:
             action for action in actions
             if action.action_id in {
                 'archive_stale_install_record', 'reinstall_room_mod', 'rebuild_room_package', 'update_room_package',
+                'archive_unfinished_install_record',
             }
         )
         return room_actions
@@ -1529,18 +1594,21 @@ class LauncherDoctor:
         return summary_status, summary_message
 
     def _report_summary(self, checks, support_diagnostics):
-        issue = self._current_issue()
+        issue = self._current_issue(support_diagnostics)
         if issue is not None:
-            domain = str(issue.get("failure_domain", "room_package"))
+            domain = str(issue.get("failure_domain") or "game_setup")
+            room_package = domain in {"room_package", "installed_room_package"}
+            fallback = ('Room mod needs repair. Select Fix Setup.' if room_package
+                        else player_text("launcher.failures", "game_setup"))
+            summary_message = str(_failure_message(issue, fallback))
             checks.append(Diagnostic(
-                "current_room_package",
+                "current_room_package" if room_package else "current_setup",
                 "attention",
-                str(issue.get("user_message") or issue.get("technical_message") or 'Room mod needs repair. Select Fix Setup.'),
+                summary_message,
                 dict(issue),
             ))
-            summary_status = "room_package_needs_attention"
-            summary_message = str(issue.get("user_message") or 'Room mod needs repair. Select Fix Setup.')
-            recovery_action = str(issue.get("recovery_action") or "rebuild_room_package")
+            summary_status = "room_package_needs_attention" if room_package else "needs_attention"
+            recovery_action = str(issue.get("recovery_action") or ("rebuild_room_package" if room_package else ""))
         else:
             domain = ""
             recovery_action = ""

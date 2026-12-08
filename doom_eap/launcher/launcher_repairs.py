@@ -75,6 +75,10 @@ def _repair_game_link(config, workflow, emit, action_key):
 
 def apply_repair(action_key: str, *, doctor, config, workflow, emit, start_room_setup) -> str:
     """Apply selected Doctor action. Room changes require connected-room setup."""
+    if action_key == "archive_unfinished_install_record":
+        backup = doctor.archive_unfinished_install_record()
+        emit("repair_complete", action=action_key, backup=str(backup))
+        return str(backup)
     actions = {action.key: action for action in doctor.repair_actions()}
     action = actions.get(action_key)
     if action is None:

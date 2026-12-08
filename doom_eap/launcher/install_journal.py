@@ -35,9 +35,13 @@ class InstallPhase(str, Enum):
 class InstallationRecoveryRequired(RuntimeError):
     code = "installation_recovery_required"
 
-    def __init__(self, reason: str):
-        super().__init__(player_text('launcher.setup', 'protection_stopped'))
-        self.details = {"recovery_required": True, "recovery_error": reason}
+    def __init__(self, reason: str, *, reason_code: str):
+        if reason_code in {"game_files_changed", "installer_unconfirmed", "setup_record_damaged"}:
+            message = player_text('launcher.setup', 'reason_' + reason_code)
+        else:
+            message = player_text('launcher.setup', 'reason_safety_check_failed', code=reason_code)
+        super().__init__(player_text('launcher.setup', 'protection_reason', reason=message))
+        self.details = {"recovery_required": True, "recovery_error": reason, "recovery_code": reason_code}
 
 
 def file_digest(path: Path) -> str | None:
@@ -54,7 +58,7 @@ def checked_path(path: Path) -> Path:
     for part in (path, *path.parents):
         junction = getattr(os.path, "isjunction", lambda _path: False)
         if part.is_symlink() or junction(part):
-            raise InstallationRecoveryRequired('linked path: {value_0}'.format(value_0=f'{part}'))
+            raise InstallationRecoveryRequired('linked path: {value_0}'.format(value_0=f'{part}'), reason_code='linked_path')
     return path.resolve()
 
 
@@ -83,7 +87,7 @@ class InstallJournal:
             document = json.loads(self.path.read_text(encoding="utf-8"))
             self._check_document(document)
         except (OSError, ValueError, KeyError, TypeError) as error:
-            raise InstallationRecoveryRequired('invalid installation journal: {value_0}'.format(value_0=f'{error}')) from error
+            raise InstallationRecoveryRequired('invalid installation journal: {value_0}'.format(value_0=f'{error}'), reason_code='setup_record_damaged') from error
         self.document = document
         return True
 
@@ -187,9 +191,9 @@ class InstallJournal:
     def _target(self, value: str) -> Path:
         path = checked_path(Path(value))
         if path not in self.external_paths and not path.is_relative_to(self.root):
-            raise InstallationRecoveryRequired('unexpected installation target: {value_0}'.format(value_0=f'{path}'))
+            raise InstallationRecoveryRequired('unexpected installation target: {value_0}'.format(value_0=f'{path}'), reason_code='unexpected_target')
         if path.is_relative_to(self.directory):
-            raise InstallationRecoveryRequired('journal cannot replace itself')
+            raise InstallationRecoveryRequired('journal cannot replace itself', reason_code='journal_target')
         return path
 
     def include_paths(self, paths: tuple[Path, ...]) -> None:
@@ -234,7 +238,7 @@ class InstallJournal:
             entry = self._capture(target)
             self.document["files"].append(entry)
         elif file_digest(target) not in entry["accepted"]:
-            raise InstallationRecoveryRequired('externally changed: {value_0}'.format(value_0=f'{target}'))
+            raise InstallationRecoveryRequired('externally changed: {value_0}'.format(value_0=f'{target}'), reason_code='game_files_changed')
         if digest not in entry["accepted"]:
             entry["accepted"].append(digest)
         self._save_external_intent(entry)
@@ -253,7 +257,7 @@ class InstallJournal:
                 stream.flush()
                 os.fsync(stream.fileno())
             if file_digest(backup) != before:
-                raise InstallationRecoveryRequired('backup differs: {value_0}'.format(value_0=f'{target}'))
+                raise InstallationRecoveryRequired('backup differs: {value_0}'.format(value_0=f'{target}'), reason_code='backup_mismatch')
         return {
             "path": str(target),
             "key": key,
@@ -285,7 +289,7 @@ class InstallJournal:
                 stream.flush()
                 os.fsync(stream.fileno())
             if file_digest(incoming) != file_digest(source):
-                raise InstallationRecoveryRequired('staged file changed: {value_0}'.format(value_0=f'{source}'))
+                raise InstallationRecoveryRequired('staged file changed: {value_0}'.format(value_0=f'{source}'), reason_code='staged_file_changed')
             if entry['mode'] is not None:
                 incoming.chmod(entry['mode'])
             publish_file(incoming, target, operation=operation)
@@ -334,7 +338,7 @@ class InstallJournal:
     def record_publication(self, path: Path) -> None:
         entry = next(item for item in self.document["files"] if item["path"] == str(path.resolve()))
         if file_digest(path) not in entry["accepted"]:
-            raise InstallationRecoveryRequired('publication differs: {value_0}'.format(value_0=f'{path}'))
+            raise InstallationRecoveryRequired('publication differs: {value_0}'.format(value_0=f'{path}'), reason_code='publication_mismatch')
         entry["published"] = True
         self.save()
 
@@ -363,9 +367,9 @@ class InstallJournal:
         for entry in self.document["files"]:
             target = self._target(entry["path"])
             if file_digest(target) not in entry["accepted"]:
-                raise InstallationRecoveryRequired('externally changed: {value_0}'.format(value_0=f'{target}'))
+                raise InstallationRecoveryRequired('externally changed: {value_0}'.format(value_0=f'{target}'), reason_code='game_files_changed')
             if file_digest(checked_path(Path(entry["backup"]))) != entry["before"]:
-                raise InstallationRecoveryRequired('damaged backup: {value_0}'.format(value_0=f'{target}'))
+                raise InstallationRecoveryRequired('damaged backup: {value_0}'.format(value_0=f'{target}'), reason_code='damaged_backup')
 
     def cleanup(self) -> None:
         if self.document.get("cleanup_complete"):
@@ -383,20 +387,36 @@ class InstallJournal:
         self._check_hashes(entry)
         backup = checked_path(Path(entry["backup"]))
         if backup != self._local_directory(checked_path(Path(entry["path"])), self.transaction_id) / entry["key"]:
-            raise InstallationRecoveryRequired('unexpected cleanup path')
+            raise InstallationRecoveryRequired('unexpected cleanup path', reason_code='unexpected_cleanup_path')
         if entry.get("cleanup_complete"):
             return backup
         self._allow_external_recovery(entry, self.transaction_id)
         self._target(entry["path"])
         if backup.exists() and file_digest(backup) != entry["before"]:
-            raise InstallationRecoveryRequired('installation backup changed before cleanup')
+            raise InstallationRecoveryRequired('installation backup changed before cleanup', reason_code='backup_changed')
         backup.unlink(missing_ok=True)
         entry["cleanup_complete"] = True
         self.save()
         return backup
 
-    def archive(self) -> None:
-        _atomic_write_bytes(self.directory / f"{self.transaction_id}.json", self.path.read_bytes())
+    def archive(self) -> Path:
+        from .launcher_core_install import game_write_lock
+
+        with game_write_lock(self.root):
+            if self.document:
+                archived = checked_path(self.directory / f"{self.transaction_id}.json")
+                if not self.path.exists() and archived.is_file():
+                    return archived
+            content = checked_path(self.path).read_bytes()
+            document = json.loads(content)
+            self._check_header(document)
+            if self.document and document["transaction_id"] != self.transaction_id:
+                raise InstallationRecoveryRequired('installation journal changed before archiving', reason_code='setup_record_damaged')
+            archive = checked_path(self.directory / f"{document['transaction_id']}.json")
+            _atomic_write_bytes(archive, content)
+            self.path.unlink()
+            self.document = document
+            return archive
 
     def summary(self) -> dict:
         if not self.path.exists():

@@ -158,22 +158,39 @@ def _bridge_log_candidates(
 def _native_log_candidates(config: Mapping[str, object] | None) -> tuple[Path, ...]:
     config = config or {}
     configured_path = config.get("native_log_path") or config.get("native_log_file")
-    if configured_path:
-        paths: list[Path] = []
-        for path in _configured_paths(configured_path):
-            paths.extend((path, path.with_name("ap_client.previous.log")))
-        return tuple(dict.fromkeys(paths))
-    configured = config.get("game_root") or config.get("doom_base_dir")
-    if not configured:
-        return ()
+    paths: list[Path] = []
+    for root in _configured_paths(config.get("game_root") or config.get("doom_base_dir")):
+        base = root if root.name.casefold() == "base" else root / "base"
+        paths.extend((base / "ap_client.log", base / "ap_client.previous.log"))
+    for path in _configured_paths(configured_path):
+        paths.extend((path, path.with_name("ap_client.previous.log")))
+    return tuple(paths)
+
+
+def _launcher_log_path(paths):
+    return paths.state_dir / "logs" / "launcher.log"
+
+
+def append_launcher_log(text: str, *, paths=None) -> None:
+    log_path = _launcher_log_path(paths or launcher_user_paths())
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    line = _sanitize_support_text(text).replace("\r", " ").replace("\n", " ").strip()
     try:
-        root = Path(str(configured)).expanduser()
-        if root.name.casefold() == "base":
-            root = root.parent
-    except (OSError, TypeError, ValueError):
-        return ()
-    base = root / "base"
-    return (base / "ap_client.log", base / "ap_client.previous.log")
+        with log_path.open("a", encoding="utf-8") as stream:
+            stream.write(f"[{stamp}] INFO {line}\n")
+    except OSError:
+        logging.getLogger(__name__).debug("Launcher log write failed", exc_info=True)
+
+
+def start_launcher_log(paths) -> None:
+    log_path = _launcher_log_path(paths)
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        if log_path.is_file():
+            log_path.replace(log_path.with_name("launcher.previous.log"))
+    except OSError:
+        logging.getLogger(__name__).warning("Launcher log rotation failed", exc_info=True)
+    append_launcher_log("Launcher started", paths=paths)
 
 
 def _launcher_log_candidates(
@@ -183,21 +200,28 @@ def _launcher_log_candidates(
 ) -> tuple[Path, ...]:
     """Find launcher session logs without manufacturing a path or file."""
     config = config or {}
+    paths = paths or launcher_user_paths()
     candidates: list[Path] = []
+    for state in _configured_paths(getattr(paths, "state_dir", None)):
+        candidates.extend((state / "logs" / "launcher.log", state / "logs" / "launcher.previous.log"))
     for key in ("launcher_log_path", "launcher_log_file"):
         for path in _configured_paths(config.get(key)):
             candidates.extend((path, path.with_name("launcher.previous.log")))
-    directories: list[Path] = []
-    for key in ("launcher_log_dir",):
-        directories.extend(_configured_paths(config.get(key)))
+    for directory in _launcher_log_directories(config, paths, application_dir):
+        candidates.extend((directory / "launcher.log", directory / "launcher.previous.log"))
+    return tuple(candidates)
+
+
+def _launcher_log_directories(config, paths, application_dir):
+    directories = list(_configured_paths(config.get("launcher_log_dir")))
     for name in ("config_dir", "state_dir", "data_dir"):
         for root in _configured_paths(getattr(paths, name, None)):
-            directories.extend((root, root / "logs"))
+            directories.append(root)
+            if name != "state_dir":
+                directories.append(root / "logs")
     if application_dir is not None:
         directories.append(application_dir / "logs")
-    for directory in directories:
-        candidates.extend((directory / "launcher.log", directory / "launcher.previous.log"))
-    return tuple(dict.fromkeys(candidates))
+    return dict.fromkeys(directories)
 
 
 def _read_log_tail(path: Path, limit: int = SUPPORT_LOG_TAIL_BYTES) -> str | None:
@@ -249,9 +273,9 @@ def _native_log_summary(log_text, summary, fields):
     for line in log_text.splitlines():
         if "XINPUT_DISK_PREFLIGHT " in line:
             summary["xinput_disk_status"] = fields(line).get("status", "unavailable")
-        elif "XINPUT_RUNTIME_MODULE " in line:
+        elif "CORE_RUNTIME_MODULE " in line:
             values = fields(line)
-            summary["xinput_runtime_module_status"] = values.get("status", "unavailable")
+            summary["core_runtime_module_status"] = values.get("status", "unavailable")
             summary["doom_pid"] = values.get("doom_pid", summary["doom_pid"])
         elif "RPC_CLIENT_CREATED " in line:
             summary["rpc_client_created"] = True
@@ -293,7 +317,7 @@ def _native_lifecycle_summary(
         "doom_process_detected": False,
         "doom_pid": None,
         "xinput_disk_status": "unavailable",
-        "xinput_runtime_module_status": "unavailable",
+        "core_runtime_module_status": "unavailable",
         "rpc_client_created": False,
         "rpc_server_status": "unavailable",
         "rpc_wait_elapsed": "unavailable",
@@ -559,24 +583,28 @@ def _log_freshness(stat_result: os.stat_result, session_start: float | None=None
     return 'historical_stale ({value_0} days old)'.format(value_0=f'{age_days}'), iso_time
 
 
-def _collect_log_tail(paired, role, archive_name, provenance, session_start, tails, *, empty_reason='not_found'):
-    selected: Path | None = None
+def _select_support_log(paired, role, empty_reason, include_empty):
     attempted: list[str] = []
     reason = 'not_found'
     for pair in paired:
         if role >= len(pair):
-            return
+            continue
         candidate = pair[role]
         attempted.append(_safe_path(candidate))
         try:
             if not candidate.is_file():
                 continue
-            if candidate.stat().st_size > 0:
-                selected = candidate
-                break
+            if include_empty or candidate.stat().st_size > 0:
+                return candidate, attempted, reason
             reason = empty_reason
         except OSError:
-            return
+            reason = 'unreadable'
+    return None, attempted, reason
+
+
+def _collect_log_tail(paired, role, archive_name, provenance, session_start, tails, *, empty_reason='not_found',
+                      include_empty=False):
+    selected, attempted, reason = _select_support_log(paired, role, empty_reason, include_empty)
     if selected is None:
         provenance[archive_name] = {'status': 'unavailable', 'reason': reason, 'candidate_paths': attempted}
         return
@@ -593,7 +621,7 @@ def _collect_log_tail(paired, role, archive_name, provenance, session_start, tai
             'source_path': _safe_path(selected),
         }
         return
-    content = _read_support_log(selected)
+    content = "" if include_empty and not stat_res.st_size else _read_support_log(selected)
     if content is None:
         provenance[archive_name] = {**provenance[archive_name], 'status': 'unavailable', 'reason': 'unreadable'}
     else:
@@ -618,7 +646,8 @@ def _support_log_tails(
         }[family]
         paired = tuple(candidates[index:index + 2] for index in range(0, len(candidates), 2))
         for role, archive_name in enumerate(names):
-            _collect_log_tail(paired, role, archive_name, provenance, session_start, tails)
+            _collect_log_tail(paired, role, archive_name, provenance, session_start, tails,
+                              include_empty=family in {'launcher', 'native'})
     name = "session_supervisor.log"
     state_dirs = _configured_paths(getattr(paths or launcher_user_paths(), "state_dir", None))
     candidates = tuple(root / name for root in state_dirs)
@@ -752,6 +781,30 @@ def installation_evidence(summary):
     return result
 
 
+def _installation_details(details):
+    result = fields(details, details)
+    for key, value in details.items():
+        if isinstance(value, list | tuple):
+            recent = [fields(row, row) if isinstance(row, dict) else scalar(row) for row in value[-4:]]
+            result[key] = {"count": len(value), "last": recent}
+        elif isinstance(value, dict):
+            result[key] = {"count": len(value), "last": fields(value, tuple(value)[-4:])}
+    return result
+
+
+def _installation_report_details(payload, support):
+    receipt = support.get("room_install_receipt")
+    if isinstance(receipt, dict):
+        details = {key: value for key, value in receipt.items() if key not in {"support_evidence", "adapter_details"}}
+        support["room_install_receipt"] = _installation_details(details)
+        if isinstance(receipt.get("adapter_details"), dict):
+            support["room_install_receipt"]["adapter_details"] = _installation_details(receipt["adapter_details"])
+    for diagnostic in payload["diagnostics"]:
+        if diagnostic["key"] in {"mod_injection", "windows_mod_installer", "current_setup", "current_room_package"}:
+            if isinstance(diagnostic.get("details"), dict):
+                diagnostic["details"] = _installation_details(diagnostic["details"])
+
+
 def checkpoint_evidence(session):
     result = fields(
         session,
@@ -826,18 +879,37 @@ def safe_timeline(value):
 
 
 SUPPORT_SPAWN_DIAGNOSTIC_MAX_BYTES = 16 * 1024 * 1024
+SUPPORT_SPAWN_MEMBER_MAX_BYTES = 3 * 1024 * 1024
+SUPPORT_MAP_SPEC_MAX_BYTES = 2 * 1024 * 1024
 SUPPORT_BUNDLE_MAX_BYTES = 10 * 1024 * 1024
+_PRIORITY_LOGS = ("ap_client.log", "ap_client.previous.log", "launcher.log", "launcher.previous.log")
+
+
+def _is_warning_log_line(line, level_prefix):
+    if level_prefix.match(line):
+        return True
+    if not line.lstrip().startswith("{"):
+        return False
+    try:
+        record = json.loads(line)
+    except ValueError:
+        return False
+    level = str(record.get("level", record.get("levelname", ""))).upper()
+    return level in {"WARNING", "ERROR", "CRITICAL"} or record.get("status") == "FAIL"
 
 
 def _summary_warnings(members, lines):
     warnings = []
+    timestamp = r"\d{4}-\d{2}-\d{2}[T ][\d:.,]+(?:Z|[+-]\d{2}:?\d{2})?"
+    level_prefix = re.compile(rf"^\s*(?:\[?{timestamp}\]?\s+)?\[?(?:WARNING|ERROR|CRITICAL|FAIL)\]?(?:\s|:|$)")
     for name, content in members.items():
         if not name.endswith((".log", ".jsonl", ".jsonl.previous")):
             continue
         for line in content.decode("utf-8", errors="replace").splitlines():
-            if re.search(r"(?:^|[\W_])(warn(?:ing)?|error|failed|failure)(?:$|[\W_])", line, re.I):
-                stamp = re.search(r"\d{4}-\d{2}-\d{2}[T ][\d:.]+(?:Z|[+-]\d{2}:?\d{2})?", line)
-                warnings.append((stamp.group() if stamp else 'timestamp unknown', name, line))
+            if not _is_warning_log_line(line, level_prefix):
+                continue
+            stamp = re.search(timestamp, line)
+            warnings.append((stamp.group() if stamp else 'timestamp unknown', name, line))
     warnings.sort(key=lambda item: "" if item[0] == "timestamp unknown" else item[0])
     lines.append('Last warnings/errors (up to 5):')
     lines.extend(f"  {stamp} {name}: {line[:180]}" for stamp, name, line in warnings[-5:])
@@ -866,14 +938,14 @@ def _summary_verdict_state(payload, install, receipt, health, native, session, d
     core_known = install["manifest"].get("status") in {"available", "missing"}
     staged, game_connected, ap_connected = _summary_connection_state(receipt, health, native, session)
     delivery = _delivery_verdict(delivery_state)
-    return checks, game, foreign_xinput, core, core_known, staged, game_connected, ap_connected, delivery
+    return checks, game, core, core_known, staged, game_connected, ap_connected, delivery
 
 
-def _summary_status_lines(game, checks, core, core_known, install, foreign_xinput, staged, receipt, game_connected, health, ap_connected, session, delivery, delivery_state, lines):
+def _summary_status_lines(game, checks, core, core_known, install, core_module, staged, receipt, game_connected, health, ap_connected, session, delivery, delivery_state, lines):
     for name, value, detail in (
         (player_text('launcher.play', 'game_found'), game, checks.get("game", {}).get("message", "")),
         ('Core installed and compatible', core if core_known else None,
-         'ownership={value_0}, compatibility={value_1}, XINPUT present={value_2}'.format(value_0=f"{install['ownership']['status']}", value_1=f"{install['compatibility']['status']}", value_2=f'{foreign_xinput}')),
+         f"ownership={install['ownership']['status']}, compatibility={install['compatibility']['status']}, Core runtime module={core_module}"),
         ('Room mod staged', staged, 'receipt unavailable' if receipt.get("status") != "available" else 'installation receipt'),
         (player_text('launcher.support', 'game_connection'), game_connected, str(health.get("reason", 'no current evidence'))),
         ('AP connection', ap_connected, str(session.get("identity_source", "unavailable"))),
@@ -900,8 +972,9 @@ def _support_summary(payload, install, members, notes):
              'Versions: Launcher {value_0} | APWorld {value_1} | Core {value_2}'.format(value_0=f"{payload['version']}", value_1=f'{apworld_version}', value_2=f'{core_version}'),
              'Game path type: {value_0}'.format(value_0=f"{install['path_type']}"),
              'Room seed: {value_0} | Slot: {value_1}'.format(value_0=f"{session.get('seed_name') or 'unknown'}", value_1=f"{session.get('slot') or 'unknown'}")]
-    checks, game, foreign_xinput, core, core_known, staged, game_connected, ap_connected, delivery = _summary_verdict_state(payload, install, receipt, health, native, session, delivery_state)
-    _summary_status_lines(game, checks, core, core_known, install, foreign_xinput, staged, receipt, game_connected, health, ap_connected, session, delivery, delivery_state, lines)
+    checks, game, core, core_known, staged, game_connected, ap_connected, delivery = _summary_verdict_state(payload, install, receipt, health, native, session, delivery_state)
+    core_module = native.get("lifecycle", {}).get("core_runtime_module_status", "unavailable")
+    _summary_status_lines(game, checks, core, core_known, install, core_module, staged, receipt, game_connected, health, ap_connected, session, delivery, delivery_state, lines)
     lines.append(_setup_failure_summary(payload, support))
     _summary_warnings(members, lines)
     lines.append('ZIP files (uncompressed bytes):')
@@ -925,12 +998,114 @@ def _compiled_spawn_positions(support):
             with zipfile.ZipFile(staged) as room:
                 member = room.getinfo("enemy_spawn_diagnostics.json")
                 if member.file_size <= SUPPORT_SPAWN_DIAGNOSTIC_MAX_BYTES:
-                    compiled_positions = {"status": "available", "report": json.loads(room.read(member))}
+                    report = json.loads(room.read(member))
+                    if isinstance(report, dict) and isinstance(report.get("positions"), list):
+                        compiled_positions = {"status": "available", "report": report}
+                    else:
+                        compiled_positions["reason"] = "room_diagnostic_invalid"
                 else:
                     compiled_positions["reason"] = "room_diagnostic_exceeds_limit"
         except (OSError, ValueError, KeyError, zipfile.BadZipFile):
             pass
     return compiled_positions
+
+
+def _group_spawn_positions(report, notes):
+    groups = {}
+    invalid = 0
+    for row in report["positions"]:
+        if not isinstance(row, dict) or not isinstance(row.get("map"), str):
+            invalid += 1
+            continue
+        groups.setdefault(row["map"], []).append(row)
+    if invalid:
+        notes.append(f"compiled_spawn_positions.json: {invalid} invalid map rows omitted")
+    return groups
+
+
+def _spawn_report_map_key(current_map, groups):
+    map_key = current_map.rsplit("/", 1)[-1] if current_map else None
+    if current_map and map_key not in groups:
+        from doom_eap.content.content_catalog import load_content_catalog
+
+        try:
+            map_key = next((spec.key for spec in load_content_catalog().maps.values() if spec.runtime_map == current_map), map_key)
+        except (OSError, RuntimeError, ValueError, KeyError):
+            pass
+    return map_key
+
+
+def _spawn_positions_for_bundle(compiled, current_map, notes):
+    report = compiled.get("report")
+    if report is None:
+        return compiled
+    groups = _group_spawn_positions(report, notes)
+    map_key = _spawn_report_map_key(current_map, groups)
+    positions = []
+    remaining = SUPPORT_SPAWN_MEMBER_MAX_BYTES - 1024
+    for key in sorted(groups, key=lambda key: key != map_key):
+        rows = groups[key]
+        if len(rows) == 512:
+            notes.append(f"compiled_spawn_positions.json {key}: may be capped (512-row limit)")
+        size = len(json.dumps(rows, separators=(",", ":")))
+        if size <= remaining:
+            positions.extend(rows)
+            remaining -= size
+        else:
+            notes.append(f"compiled_spawn_positions.json {key}: omitted ({len(rows)} rows, report size limit)")
+    if map_key and map_key not in groups:
+        notes.append(f"compiled_spawn_positions.json {map_key}: no compiled positions recorded")
+    return {**compiled, "report": {**report, "positions": positions}}
+
+
+def _last_map_marker(diagnostics):
+    details = next((item.get("details") or {} for item in diagnostics if item["key"] == "runtime_paths"), {})
+    markers = details.get("markers", {}).get("ap_active_map", [])
+    for marker in sorted(markers, key=lambda item: item.get("mtime_ns", 0), reverse=True):
+        match = re.search(r"AP_ACTIVE_MAP_V1\s+map_key=\S+\s+runtime_map=(\S+)", marker.get("value", ""))
+        if match:
+            return match[1]
+    return None
+
+
+def _group_native_encounters(records, current_map):
+    groups = {}
+    for record in records:
+        latest_event_map = None
+        for line in reversed(record.get("map_diagnostics", [])):
+            match = re.match(r"at_ms=\d+ (AP_\w+) map=(\S+)", line)
+            if match:
+                kind, name = match.groups()
+                latest_event_map = name
+                if kind == "AP_ENCOUNTER":
+                    groups.setdefault(name, {})[line] = None
+        campaign = record.get("campaign", {})
+        current_map = campaign.get("map") or latest_event_map or current_map
+    if current_map:
+        groups.setdefault(current_map, {})
+    return groups, current_map
+
+
+def _native_encounters(support, startup, diagnostics, notes):
+    native = support.get("native_diagnostics", {})
+    records = [entry["diagnostic"] for entry in reversed(startup.get("records", []))]
+    records.extend(record for source in native.get("files", []) for record in source["records"])
+    records.extend(native.get("records", []))
+    groups, current_map = _group_native_encounters(records, _last_map_marker(diagnostics))
+    maps = {name: [] for name in groups}
+    result = {"current_or_last_map": current_map, "maps": maps}
+    remaining = 2 * SUPPORT_DIAGNOSTIC_MAX_BYTES - len(json.dumps(result))
+    for name in sorted(groups, key=lambda name: name != current_map):
+        for line in reversed(groups[name]):
+            size = len(json.dumps(line)) + 1
+            if size > remaining:
+                break
+            remaining -= size
+            maps[name].append(line)
+        maps[name].reverse()
+        if len(maps[name]) < len(groups[name]):
+            notes.append(f"native_encounters.json {name}: last {len(maps[name])} of {len(groups[name])} records retained")
+    return result
 
 
 def _executable_identity(config):
@@ -1018,6 +1193,28 @@ def _support_console_members(config, tails, notes, injector_output):
         notes.append('install/injector.log: no run retained in this launcher session')
 
 
+def _support_packagemapspec(config, members, notes):
+    name = "packagemapspec.json"
+    base = doom_base_dir_from_config(config or {})
+    if base is None:
+        notes.append(f"{name}: game directory unavailable")
+        return
+    source = base / name
+    try:
+        if source.is_symlink():
+            notes.append(f"{name}: omitted (symbolic link)")
+            return
+        with source.open("rb") as stream:
+            data = stream.read(SUPPORT_MAP_SPEC_MAX_BYTES + 1)
+    except OSError as error:
+        notes.append(f"{name}: unavailable ({type(error).__name__})")
+        return
+    if len(data) > SUPPORT_MAP_SPEC_MAX_BYTES:
+        notes.append(f"{name}: omitted (2 MiB file limit)")
+    else:
+        members[name] = data
+
+
 def _support_log_notes(provenance, notes):
     for name, details in provenance.items():
         if details.get("status") == "unavailable":
@@ -1062,8 +1259,8 @@ def _budget_support_members(members, notes, payload):
     # reserve space for the summary and ZIP headers, even with incompressible logs
     remaining = SUPPORT_BUNDLE_MAX_BYTES - 128 * 1024
     for name, content in members.items():
-        data = content.encode("utf-8")
-        limit = min(remaining, SUPPORT_LOG_MAX_BYTES if name == "logs/qconsole.log" else remaining)
+        data = content if isinstance(content, bytes) else content.encode("utf-8")
+        limit = min(remaining, SUPPORT_LOG_MAX_BYTES) if name in (*_PRIORITY_LOGS, "logs/qconsole.log") else remaining
         data = _bounded_support_member(name, data, limit, notes, payload)
         if data is None:
             continue
@@ -1128,13 +1325,42 @@ def _support_failure_evidence(last_setup_failure, last_connection_error, payload
 
 def _support_text_members(tails, members, safe_logs, condump_content):
     if "launcher.log" not in tails:
-        members["launcher.log"] = safe_logs + ("\n" if safe_logs else "")
+        tails["launcher.log"] = safe_logs + ("\n" if safe_logs else "")
     elif safe_logs:
         tails["launcher.log"] += "\n" + safe_logs + "\n"
     for name in sorted(tails, key=lambda name: not name.startswith(("sentinel/", "install/", "logs/"))):
         members[name] = tails[name]
     if condump_content is not None:
         members["AP_SUPPORT_FILE.txt"] = condump_content
+
+
+def _support_report_document(report, support_diagnostics):
+    document = report.document()
+    raw_support = support_diagnostics if support_diagnostics is not None else document["support_diagnostics"]
+    compiled_positions = sanitize_support_value(_compiled_spawn_positions(raw_support))
+    document["support_diagnostics"] = dict(raw_support)
+    _installation_report_details(document, document["support_diagnostics"])
+    return sanitize_support_bundle(document), compiled_positions
+
+
+def _native_startup_summary(native_startup):
+    return {
+        **native_startup,
+        "records": [{key: value for key, value in row.items() if key != "diagnostic"}
+                    for row in native_startup.get("records", [])],
+    }
+
+
+def _support_map_reports(payload, support, native_startup, compiled_positions, notes):
+    encounters = _native_encounters(support, native_startup, payload["diagnostics"], notes)
+    compiled_positions = _spawn_positions_for_bundle(compiled_positions, encounters["current_or_last_map"], notes)
+    payload["compiled_spawn_positions"] = {key: value for key, value in compiled_positions.items() if key != "report"}
+    rows = compiled_positions.get("report", {}).get("positions", [])
+    if isinstance(rows, list):
+        payload["compiled_spawn_positions"]["row_count"] = len(rows)
+    payload["native_encounters"] = {"current_or_last_map": encounters["current_or_last_map"],
+                                  "map_counts": {name: len(rows) for name, rows in encounters["maps"].items()}}
+    return compiled_positions, encounters
 
 
 def write_support_bundle(
@@ -1158,7 +1384,7 @@ def write_support_bundle(
     destination = destination.expanduser().absolute()
     destination = _support_export_destination(destination)
     tails, provenance = _support_log_tails(config, paths, application_dir, session_start=session_start)
-    payload = sanitize_support_bundle(report.document())
+    payload, compiled_positions = _support_report_document(report, support_diagnostics)
     payload["created_utc"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     payload["report_id"] = str(uuid.uuid4())
     payload["system"] = {
@@ -1170,23 +1396,19 @@ def write_support_bundle(
     condump_content, condump_metadata = _support_condump_content(support_condump)
     if support_condump is not None:
         payload["support_condump"] = sanitize_support_value(condump_metadata)
-    if support_diagnostics is not None:
-        payload["support_diagnostics"] = sanitize_support_value(dict(support_diagnostics))
     support = payload.get("support_diagnostics", {})
 
     payload.update(sanitize_support_value(collect(support)))
     support["installation"] = payload["installation_journal"]
     support["ledger_timeline"] = sanitize_support_value(safe_timeline(support.get("ledger_timeline", {"status": "inactive"})))
-    compiled_positions = _compiled_spawn_positions(support)
-    payload["compiled_spawn_positions"] = sanitize_support_value(compiled_positions)
     session = support.get("ap_session") or support.get("campaign_inspection", {}).get("session", {})
     install = sanitize_support_value(_install_diagnostics(config))
     payload["executable_identity"] = sanitize_support_value(_executable_identity(config))
     darklord_logs, darklord = _darklord_diagnostics(config, session)
     tails.update(darklord_logs)
     payload["darklord_telemetry"] = sanitize_support_value(darklord)
-    native_startup = _native_startup_diagnostics(config, session, install)
-    payload["native_startup"] = sanitize_support_value(native_startup)
+    native_startup = sanitize_support_value(_native_startup_diagnostics(config, session, install))
+    payload["native_startup"] = _native_startup_summary(native_startup)
     payload["windows_crash_evidence"] = _windows_crash_evidence()
     safe_logs = _bound_support_text('\n'.join(_sanitize_support_text(str(line)) for line in logs))
     if safe_logs:
@@ -1196,28 +1418,37 @@ def write_support_bundle(
         }
         payload["log_provenance"] = sanitize_support_value(provenance)
     notes = []
+    compiled_positions, encounters = _support_map_reports(payload, support, native_startup, compiled_positions, notes)
     if "[... HEAD+TAIL BOUNDARY ...]" in safe_logs:
         notes.append('In-memory launcher log: head/tail retained, middle omitted')
     _support_history_members(support, tails, notes, native_startup, darklord)
+    native_history = support.get("native_diagnostics", {})
+    if "records" in native_history:
+        native_history["record_count"] = len(native_history.pop("records"))
     _support_console_members(config, tails, notes, injector_output)
     _support_log_notes(provenance, notes)
     _support_darklord_notes(darklord, notes)
     if condump_metadata.get("omitted_bytes"):
         notes.append('AP_SUPPORT_FILE.txt: {value_0}; {value_1} bytes omitted'.format(value_0=f"{condump_metadata['truncation']}", value_1=f"{condump_metadata['omitted_bytes']}"))
     _support_install_notes(install, notes)
-    members = {
+    text_members = {}
+    _support_text_members(tails, text_members, safe_logs, condump_content)
+    members = {name: text_members.pop(name) for name in _PRIORITY_LOGS if name in text_members}
+    _support_packagemapspec(config, members, notes)
+    members.update({
+        "compiled_spawn_positions.json": json.dumps(compiled_positions, separators=(",", ":"), sort_keys=True),
+        "native_encounters.json": json.dumps(encounters, separators=(",", ":"), sort_keys=True),
+        "doctor.json": json.dumps(payload, indent=2, sort_keys=True),
         "installation_journal.json": json.dumps(payload["installation_journal"], indent=2, sort_keys=True),
         "checkpoint_generations.json": json.dumps(payload["checkpoint_generations"], indent=2, sort_keys=True),
         "executable_identity.json": json.dumps(payload["executable_identity"], indent=2, sort_keys=True),
         "ledger_timeline.json": json.dumps(support.get("ledger_timeline", {"status": "inactive"}), indent=2, sort_keys=True),
         "install.json": json.dumps(install, indent=2, sort_keys=True),
-        "doctor.json": json.dumps(payload, indent=2, sort_keys=True),
-        "native_startup.json": json.dumps(payload["native_startup"], indent=2, sort_keys=True),
+        "native_startup.json": json.dumps(native_startup, indent=2, sort_keys=True),
         "windows_crash_evidence.json": json.dumps(payload["windows_crash_evidence"], indent=2, sort_keys=True),
-        "compiled_spawn_positions.json": json.dumps(payload["compiled_spawn_positions"], indent=2, sort_keys=True),
         "session_admission_failure.json": json.dumps(support.get("session_admission_failure", {"status": "unavailable"}), indent=2, sort_keys=True),
-    }
-    _support_text_members(tails, members, safe_logs, condump_content)
+    })
+    members.update(text_members)
     retained = _budget_support_members(members, notes, payload)
     summary = _support_summary(payload, install, retained, notes)
     return _publish_support_archive(archive_directory, destination, summary, retained)

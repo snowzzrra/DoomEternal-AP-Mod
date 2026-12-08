@@ -370,11 +370,15 @@ def _run_self_test(arguments: list[str]) -> int:
 
 
 def _run_ui() -> int:
+    from doom_eap.launcher.launcher_platform import launcher_user_paths
+    from doom_eap.launcher.launcher_support import start_launcher_log
+
+    paths = launcher_user_paths()
+    start_launcher_log(paths)
     if sys.platform.startswith("linux"):
         import faulthandler
 
-        from doom_eap.launcher.launcher_platform import launcher_user_paths
-        state = launcher_user_paths().state_dir
+        state = paths.state_dir
         state.mkdir(parents=True, exist_ok=True)
         with (state / "launcher-boot.log").open("w", encoding="utf-8") as boot:
             os.dup2(boot.fileno(), 2)
