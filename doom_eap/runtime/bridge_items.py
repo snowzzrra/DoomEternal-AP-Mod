@@ -261,25 +261,31 @@ class ItemRuntime:
     def _ammo_refill_balance_payload(self):
         return self.ctx.room_delivery.balance if self.ctx.room_delivery else {"available": 0, "consumed": 0, "authoritative": False}
 
-    async def request_ammo_refill(self):
+    async def request_ammo_refill(self, trace=None):
         _, error = await self._owner_reconcile(bridge_saves.read_gameplay_save_evidence())
         owner = self.ctx.room_delivery
         if error or owner is None or not owner.can_spend:
+            if trace is not None:
+                trace.log("refused", "reconcile_blocked" if error else "spending_unavailable")
             return None
         try:
             async with owner.lock:
-                return await self._request_owner_ammo_refill(owner)
+                return await self._request_owner_ammo_refill(owner, trace)
         except (LedgerError, TransportError, OSError, TimeoutError, WebSocketException) as error:
+            if trace is not None:
+                trace.log("refused", type(error).__name__)
             bridge_config.logger.warning("AMMO_REFILL_DEFERRED error=%s", error)
             return None
 
-    async def _request_owner_ammo_refill(self, owner):
+    async def _request_owner_ammo_refill(self, owner, trace=None):
         if owner is not self.ctx.room_delivery or not owner.current():
+            if trace is not None:
+                trace.log("refused", "room_changed")
             return None
         scope = AmmoCommandScope(self.ctx.state_key, self.ctx.runtime_lifecycle.map_identity.current_map, self.ctx.save_observer.selection.slot,
                                 active_crucible(self.ctx._connected_slot_data["runtime"].get("special_weapon"), self.received_item_ids(processed_only=True)))
         operation = await owner.ammo.request(scope, (None, {}), sum(item.item == AMMO_REFILL_ITEM_ID for item in self.ctx.items_received[:self.items_processed])
-                                             + self.ctx.receipt_session.resolved_starting_count(AMMO_REFILL_ITEM_ID))
+                                             + self.ctx.receipt_session.resolved_starting_count(AMMO_REFILL_ITEM_ID), trace=trace)
         if operation:
             self._schedule_item_delivery("ammo")
         return operation is not None

@@ -44,6 +44,30 @@ AMMO_UNAVAILABLE_MESSAGES = {
 }
 
 
+class AmmoRefillTrace:
+    def __init__(self, logger):
+        self.seen_ns = time.monotonic_ns()
+        self.request_id = uuid4().hex[:12]
+        self._logger = logger
+        self._stages = set()
+
+    def log(self, stage, reason=None):
+        if stage in self._stages:
+            return
+        self._stages.add(stage)
+        elapsed_ms = (time.monotonic_ns() - self.seen_ns) // 1_000_000
+        detail = f" reason={reason}" if reason else ""
+        self._logger.info("[AmmoRefill] id=%s stage=%s elapsed_ms=%d%s", self.request_id, stage, elapsed_ms, detail)
+
+
+class _SilentAmmoRefillTrace:
+    def log(self, stage, reason=None):
+        pass
+
+
+_SILENT_AMMO_REFILL_TRACE = _SilentAmmoRefillTrace()
+
+
 @dataclass(frozen=True)
 class AmmoCommandScope:
     state_key: str
@@ -85,24 +109,33 @@ class LedgerAmmoRefill:
         await self.delivery.require_owner()
         return await self.storage.read(self._key("ammo/writer"), self.timeout)
 
-    async def request(self, scope, readiness_result, received):
+    async def request(self, scope, readiness_result, received, *, trace=None):
+        request_trace = _SILENT_AMMO_REFILL_TRACE if trace is None else trace
         async with self._lock:
             if not await self._spending_ready(scope, readiness_result):
+                request_trace.log("refused", "spending_not_ready")
                 return None
             totals = await self._synchronize(received)
             if totals.credited <= totals.consumed + totals.discarded + totals.reserved:
+                request_trace.log("refused", "no_charges")
                 return None
             if not await self.claim():
+                request_trace.log("refused", "writer_unavailable")
                 return None
             overflow = max(0, totals.credited - totals.consumed - totals.discarded - AMMO_REFILL_CAPACITY)
             if overflow:
                 discard = await self._reserve(AmmoKind.DISCARD, overflow, scope)
                 if not await self._publish(discard):
+                    request_trace.log("refused", "overflow_unconfirmed")
                     return None
             totals = await self.ledger.ammo_totals(self.room)
             if totals.credited <= totals.consumed + totals.discarded + totals.reserved:
+                request_trace.log("refused", "no_charges")
                 return None
             row = await self._reserve(AmmoKind.SPEND, 1, scope)
+            if trace is not None:
+                self.delivery.ammo_refill_traces[row.operation.operation_id] = trace
+            request_trace.log("reserved")
             return row.operation.operation_id if await self._publish(row) else None
 
     async def _spending_ready(self, scope, readiness_result):
@@ -160,21 +193,34 @@ class LedgerAmmoRefill:
         return tuple(plans)
 
     async def _publish(self, row):
+        echo_received = False
         try:
             value = await self.storage.create(row.operation.storage_key, json.loads(row.operation.request), self.timeout)
+            echo_received = True
             settled = await self._settle(row, value)
             current = await self.ledger.ammo_operation(self.room, row.operation.operation_id)
             return settled or (current.state is AmmoState.REQUESTED and current.evidence == row.operation.request)
-        except (TimeoutError, ConnectionError, OSError, ValueError, WebSocketException):
+        except (TimeoutError, ConnectionError, OSError, ValueError, WebSocketException) as error:
+            trace = self.delivery.ammo_refill_traces.get(row.operation.operation_id)
+            if trace is not None:
+                if not echo_received and isinstance(error, TimeoutError):
+                    trace.log("echo_timeout")
+                else:
+                    trace.log("refused", type(error).__name__)
             await self._uncertain(row, "storage_response_missing")
             return False
 
     async def _settle(self, row, value):
         operation = row.operation
         request = json.loads(operation.request)
+        trace = self.delivery.ammo_refill_traces.get(operation.operation_id)
         if json.dumps(value, sort_keys=True).encode() != operation.request:
+            if trace is not None:
+                trace.log("refused", "echo_mismatch")
             await self._uncertain(row, "storage_operation_unconfirmed")
             return False
+        if trace is not None:
+            trace.log("echo_confirmed")
         if operation.kind is AmmoKind.SPEND:
             if not await self._release_commands(row, request["crucible"]):
                 return False
@@ -201,6 +247,10 @@ class LedgerAmmoRefill:
                          for command in commands if command.state is CommandState.PLANNED and not command.attempt_count)
         change = AmmoChange(operation.operation_id, row.revision, AmmoState.REQUESTED, operation.request, None)
         await self.delivery.ammo(changes=(change,), commands=releases)
+        if releases:
+            trace = self.delivery.ammo_refill_traces.get(operation.operation_id)
+            if trace is not None:
+                trace.log("queued")
         return False
 
     async def _spend_commands(self, operation, crucible):
@@ -323,14 +373,19 @@ class AmmoRequestPump:
             self._task.cancel()
             self._task = None
 
+    async def _request_once(self, trace):
+        try:
+            return await self._request() if trace is None else await self._request(trace)
+        except (LedgerError, TransportError, OSError, TimeoutError, WebSocketException) as error:
+            request_trace = _SILENT_AMMO_REFILL_TRACE if trace is None else trace
+            request_trace.log("refused", type(error).__name__)
+            self._logger.warning("[Ammo Refill] Request deferred: %s", error)
+            return None
+
     async def _run(self, generation):
         try:
             while self._queue and not self._exit_event.is_set() and generation == self._generation:
-                try:
-                    result = await self._request()
-                except (LedgerError, TransportError, OSError, TimeoutError, WebSocketException) as error:
-                    self._logger.warning("[Ammo Refill] Request deferred: %s", error)
-                    result = None
+                result = await self._request_once(self._queue[0])
                 if result is None:
                     await asyncio.sleep(1)
                 else:
@@ -346,6 +401,7 @@ class AmmoRequestPump:
     def consume(self, paths):
         accepted = []
         for path in paths:
+            trace = AmmoRefillTrace(self._logger)
             try:
                 os.remove(path)
             except FileNotFoundError:
@@ -353,7 +409,8 @@ class AmmoRequestPump:
             except OSError as error:
                 self._logger.warning("[Ammo Refill] Request removal failed for %s: %s", path, error)
                 continue
-            accepted.append(path)
+            trace.log("seen")
+            accepted.append(trace)
         if not accepted:
             return False
         self.enqueue(accepted)

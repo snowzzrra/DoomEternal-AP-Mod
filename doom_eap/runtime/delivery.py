@@ -144,6 +144,7 @@ class DeliveryCoordinator:
         self.mode = mode
         self.is_current = is_current
         self._lock = asyncio.Lock()
+        self.ammo_refill_traces = {}
 
     def compare(self, ownership: InventoryOwnership, **snapshot) -> InventoryPlan:
         from doom_eap.runtime.inventory import compare_inventory
@@ -270,6 +271,11 @@ class DeliveryCoordinator:
         return row is not None and (row.state is AmmoState.CONFIRMED
                                    or (row.state is AmmoState.REQUESTED and row.evidence == row.operation.request))
 
+    def _ammo_refill_trace(self, command):
+        # ordinal zero refills ammo even when a crucible command follows
+        if command.plan.ordinal == 0:
+            return self.ammo_refill_traces.get(command.plan.ammo_operation_id)
+
     def _same_context(self, original):
         fields = ("pid", "process_created", "native_instance", "campaign", "map_name", "save_id",
                   "load_id", "native_generation", "save_binding_id")
@@ -326,7 +332,7 @@ class DeliveryCoordinator:
                     return response
                 prepared = PreparedCommand(stored.attempt.envelope, stored.attempt.reference)
                 await self.require_owner()
-                response = await self.transport.submit(prepared)
+                response = await self._submit_delivery(command, prepared)
             elif not await self._eligible(command):
                 response = await self.transport.cancel(stored.attempt.reference)
                 await self._record(command, stored, self._classify(command, response), response)
@@ -336,6 +342,17 @@ class DeliveryCoordinator:
             else:
                 await self._record(command, stored, CommandState.DISPATCHED, response)
             return response
+
+    async def _submit_delivery(self, command, prepared):
+        trace = self._ammo_refill_trace(command)
+        if trace is not None:
+            trace.log("dispatched")
+        try:
+            return await self.transport.submit(prepared)
+        except (TransportError, OSError) as error:
+            if trace is not None:
+                trace.log("core_failed", type(error).__name__)
+            raise
 
     async def _query(self, command: CommandRow, stored: AttemptRow, *, wait=False) -> CommandResponse | None:
         if not stored.attempt.reference:
@@ -348,6 +365,11 @@ class DeliveryCoordinator:
         except IdentityMismatch:
             await self._record(command, stored, CommandState.EFFECT_UNKNOWN, None)
             return None
+        except (TransportError, OSError) as error:
+            trace = self._ammo_refill_trace(command)
+            if trace is not None:
+                trace.log("core_failed", type(error).__name__)
+            raise
 
     async def recover(self, command_id: str, *, expectation: EffectExpectation | None = None,
                       evidence: NativeEffectEvidence | None = None, wait=False) -> CommandResponse | None:
@@ -524,6 +546,18 @@ class DeliveryCoordinator:
         await self.ledger.apply(self.binding, (change,), (), (), attempts=(completion,))
         if terminal and state != command.state:
             _log_hook_result(self.binding.room.slot, command, state, response)
+            self._log_ammo_refill_result(command, state, reason)
+
+    def _log_ammo_refill_result(self, command, state, reason):
+        trace = self._ammo_refill_trace(command)
+        if trace is None:
+            return
+        if state is CommandState.CONFIRMED:
+            trace.log("core_acknowledged")
+        else:
+            trace.log("core_failed", reason or state.value)
+        if state is not CommandState.STALE:
+            self.ammo_refill_traces.pop(command.plan.ammo_operation_id, None)
 
     @staticmethod
     def _retry_schedule(command, state, response):
@@ -879,6 +913,7 @@ class RoomDelivery:
         self.planned_ids = ()
         self.balance = {"available": 0, "consumed": 0, "authoritative": False}
         self._acked = {}
+        self._ammo_refill_traces = {}
 
     async def _open(self):
         if self.ledger is not None:
@@ -1003,6 +1038,7 @@ class RoomDelivery:
             self.balance = {**self.balance, "authoritative": False}
             self.coordinator.is_current = self.current
             self.bridge.delivery_coordinator = self.coordinator
+            self.coordinator.ammo_refill_traces = self._ammo_refill_traces
             self.ammo = LedgerAmmoRefill(self.coordinator, self.storage, self.bridge.state_key)
             self.coordinator.accounting = self.ammo
 
