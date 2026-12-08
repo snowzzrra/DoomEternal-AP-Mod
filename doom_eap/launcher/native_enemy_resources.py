@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 import re
 from collections import Counter
 from importlib.resources import files
@@ -48,7 +49,7 @@ def prepare_native_resource_banks(base, plan, roots=None, *, staging, hub_world_
     path = base / "packagemapspec.json"
     if not path.is_file() and not requested:
         return {}, {"maps": {}, "consolidated": {}, "bank_paths": {}}
-    original, spec, previous = _native_spec(path)
+    original, spec, cleaned = _native_spec(path)
     maps, by_map = _map_files(base, spec, hub_world_text)
     donor_files, targets, consolidated = set(), {}, {}
     source_hashes = {path.name: hashlib.sha256(original).hexdigest()}
@@ -66,7 +67,7 @@ def prepare_native_resource_banks(base, plan, roots=None, *, staging, hub_world_
     if donor_files:
         indices = _prepend_bank_refs(spec, maps, targets, donor_files, consolidated)
     encoded = (json.dumps(spec, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
-    updates = {path.name: encoded} if (requested or previous is not None) and encoded != original else {}
+    updates = {path.name: encoded} if (requested or cleaned) and encoded != original else {}
     return updates, {"maps": _planned_bank_maps(spec, indices, targets),
                      "consolidated": consolidated, "bank_paths": bank_paths,
                      "source_hashes": source_hashes}
@@ -81,7 +82,26 @@ def _native_spec(path):
     previous = spec.pop(_MARKER, None)
     if previous is not None:
         _restore_native_spec(spec, previous)
-    return original, spec, previous
+    removed = _drop_unmarked_banks(spec)
+    return original, spec, previous is not None or removed
+
+
+def _drop_unmarked_banks(spec):
+    kept, indices = [], {}
+    for index, row in enumerate(spec["files"]):
+        name = row.get("name") if isinstance(row, dict) else None
+        if (isinstance(name, str)
+                and name.replace("\\", "/").removeprefix("./").casefold().startswith("ap_enemy_resources/")):
+            continue
+        indices[index] = len(kept)
+        kept.append(row)
+    removed = len(spec["files"]) - len(kept)
+    if removed:
+        spec["files"] = kept
+        spec["mapFileRefs"] = [{**ref, "file": indices[ref["file"]]}
+                               for ref in spec["mapFileRefs"] if ref["file"] in indices]
+        logging.getLogger(__name__).warning("Dropped %d unmarked AP enemy resource rows", removed)
+    return bool(removed)
 
 
 def _requested_resources(plan, roots, hub_world_text):
