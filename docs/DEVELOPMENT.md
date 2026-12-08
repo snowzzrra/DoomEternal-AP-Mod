@@ -432,7 +432,7 @@ The pillars need the sibling checkouts, the frozen room resources and the decomp
 
 ```powershell
 $env:ARCHIPELAGO_SOURCE = "$PWD/../Archipelago"
-$env:DOOMEAP_ROOM_RESOURCES = "$PWD/packaging/room_resources/v0.8.0"
+$env:DOOMEAP_ROOM_RESOURCES = "$PWD/packaging/room_resources/v0.8.1"
 $env:IDFILE_DECOMPRESSOR = "$PWD/../Tools/idFileDeCompressor"
 python -m pytest tests/pillars -q --basetemp .tmp/pillars
 ```

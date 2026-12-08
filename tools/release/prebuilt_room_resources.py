@@ -20,7 +20,7 @@ from doom_eap.content.compiler_identity import SOURCE_BYTE_CONTRACT, compiler_so
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # patch releases reuse the room resources of the release that last changed content.
-ROOM_RESOURCES_VERSION = "0.8.0"
+ROOM_RESOURCES_VERSION = "0.8.1"
 
 DEPENDENCY_DIRS = (
     "data",

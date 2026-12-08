@@ -224,7 +224,7 @@ def without_authoring_maps():
 @pytest.fixture(scope="session")
 def compiler():
     if not os.environ.get("DOOMEAP_ROOM_RESOURCES"):
-        pytest.fail("Set DOOMEAP_ROOM_RESOURCES to packaging/room_resources/v0.8.0.")
+        pytest.fail("Set DOOMEAP_ROOM_RESOURCES to packaging/room_resources/v0.8.1.")
     resources = prepared_path("DOOMEAP_ROOM_RESOURCES")
     decompressor = prepared_path("IDFILE_DECOMPRESSOR")
     for name, expected in CORPUS["resource_sha256"].items():

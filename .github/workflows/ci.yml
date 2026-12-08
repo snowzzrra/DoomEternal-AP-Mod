@@ -54,7 +54,7 @@ jobs:
         "TEMP=$scratch" >> $env:GITHUB_ENV
         "TMP=$scratch" >> $env:GITHUB_ENV
         "ARCHIPELAGO_SOURCE=${{ github.workspace }}/Archipelago" >> $env:GITHUB_ENV
-        "DOOMEAP_ROOM_RESOURCES=$PWD/packaging/room_resources/v0.8.0" >> $env:GITHUB_ENV
+        "DOOMEAP_ROOM_RESOURCES=$PWD/packaging/room_resources/v0.8.1" >> $env:GITHUB_ENV
         "SC_BUILD_DIR=X:/Sentinel-Core/build" >> $env:GITHUB_ENV
         "SENTINEL_TRANSPORT_RELAY=$PWD/.tmp/native-transport-build/save_death_probe.exe" >> $env:GITHUB_ENV
         $installation = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath

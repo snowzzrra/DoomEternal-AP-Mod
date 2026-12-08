@@ -22,7 +22,7 @@ def assert_native_fortress_transaction(compiled_room, compiler, tmp_path):
     assert "SG_LOWER_EAST" in manifest.options["campaign"]["fortress"]["active_spend_group_ids"]
     member = compiler.payload_manifest["maps"]["hub"]["target_member"]
     blocks = []
-    for index, source in enumerate((ROOT / "packaging/room_resources/v0.8.0/base_mod.zip", package)):
+    for index, source in enumerate((ROOT / "packaging/room_resources/v0.8.1/base_mod.zip", package)):
         compressed, decoded = tmp_path / f"hub-{index}.entities", tmp_path / f"hub-{index}.txt"
         with ZipFile(source) as archive:
             compressed.write_bytes(archive.read(member))

@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "apworld_ref": "f31ba77973534bf7bab562f771457b059fc181c3",
-  "resource_version": "v0.8.0",
+  "apworld_ref": "6bcc99c98a98a1b8fb8e906a1dbf053b218223fd",
+  "resource_version": "v0.8.1",
   "resource_sha256": {
     "base_mod.zip": "2a96d7a71ce0b543f1d23293f71e57c18665cb0ecaf485f65c09647c5d4a5b5d",
     "room_payloads.zip": "d705e0ffcd6445e4c32b150cd3094276df07f62a008e682085364408a5f913ad",
