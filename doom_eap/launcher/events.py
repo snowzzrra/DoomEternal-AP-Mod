@@ -124,6 +124,11 @@ class ProcessStateChanged(LauncherEvent):
 
 
 @dataclass(frozen=True, eq=False)
+class GameStartedTooEarly(LauncherEvent):
+    process_identity: tuple[int, int]
+
+
+@dataclass(frozen=True, eq=False)
 class InstallationChanged(LauncherEvent):
     state: InstallationState
     step: SetupStep | None
@@ -385,6 +390,8 @@ def _adapt_application_event(context, kind, data) -> LauncherEvent:
         return DiscoveryChanged(context, kind, data, bool(data.get("game_root")))
     if kind == "process_state_changed":
         return ProcessStateChanged(context, kind, data, data["running"])
+    if kind == "doom_started_too_early":
+        return GameStartedTooEarly(context, kind, data, (data["pid"], data["process_created"]))
     if kind == "configuration_saved":
         return ConfigurationSaved(context, kind, data, tuple(data["keys"]))
     if kind in {"doctor_report", "support_bundle_ready"}:

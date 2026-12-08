@@ -89,6 +89,8 @@ def _declared_failure_domain(error, phase):
 
 def classify_setup_failure(error: BaseException, *, phase: str = "") -> str:
     """Classify setup failures without weakening any validation boundary."""
+    if isinstance(error, InstallationRecoveryRequired):
+        return "game_setup"
     declared = _declared_failure_domain(error, phase)
     if declared:
         return declared
@@ -97,7 +99,25 @@ def classify_setup_failure(error: BaseException, *, phase: str = "") -> str:
     return "game_setup"
 
 
+def specific_setup_failure_message(error):
+    code = error.get("code") if isinstance(error, dict) else getattr(error, "code", None)
+    if code == "checkpoint_recovery_blocked":
+        code = "ap_save_prep_failed"
+    if code in ("process_identity_unknown", "game_running", "ap_save_prep_failed"):
+        return player_text("launcher.failures", code)
+    if code == "config_publish_failed":
+        path = error.get("destination_path") if isinstance(error, dict) else error.destination_path
+        return player_text("launcher.failures", code, path=str(path))
+    if code == "installation_recovery_required" and isinstance(error, dict):
+        return error.get("user_message")
+    if isinstance(error, InstallationRecoveryRequired):
+        return str(error)
+    return None
+
+
 def _campaign_failure_message(error):
+    if message := specific_setup_failure_message(error):
+        return message
     if getattr(error, "code", None) == "save_interrupted":
         return player_text('launcher.save', 'interrupted')
     processes = getattr(error, "processes", None)
@@ -148,7 +168,7 @@ def _failure_player_fields(failure_domain, code, tool_unavailable, raw_message, 
     else:
         recovery_action = "repair_game_integration"
         user_title = player_text('launcher.ui', 'game_setup_needs_attention')
-        user_message = failure_text("game_setup", error)
+        user_message = specific_setup_failure_message(error) or failure_text("game_setup", error)
         user_action = player_text('common', 'repair_game_connection')
     return recovery_action, user_title, user_message, user_action
 
@@ -166,7 +186,8 @@ def setup_failure_payload(error: BaseException, *, phase: str = "") -> dict[str,
         "message": raw_message,
         "raw_message": raw_message,
         "technical_error_type": type(error).__name__,
-        "code": getattr(error, "code", None),
+        "code": code,
+        "details": getattr(error, "details", None),
         "technical_message": raw_message,
         "processes": getattr(error, "processes", None),
         "errno": getattr(error, "cause_errno", getattr(error, "errno", None)),
@@ -338,7 +359,14 @@ class IntegratedLaunchWorkflow:
 
     def _publish_client_config(self, **kwargs) -> Path:
         def write():
-            return self.base_workflow.write_client_config(self.application_dir, **kwargs)
+            try:
+                return self.base_workflow.write_client_config(self.application_dir, **kwargs)
+            except InstallationRecoveryRequired:
+                raise
+            except (OSError, RuntimeError, ValueError) as error:
+                error.code = "config_publish_failed"
+                error.destination_path = str(LaunchWorkflow.client_config_path(self.application_dir))
+                raise
         return self._job.publish(write) if self._job is not None else write()
 
     def _publish_receipt(self, temporary: Path, receipt: Path, *, operation: str):
@@ -958,8 +986,7 @@ class IntegratedLaunchWorkflow:
         return self._installation_record(plan, manifest, journal, outcome)
 
     def _external_recovery_outcome(self, plan, error):
-        from .installation_adapters import InjectorState, injector_state
-        from .ui.strings import injector_recovery
+        from .installation_adapters import injector_state
 
         journal = plan.journal()
         journal.load()
@@ -967,17 +994,28 @@ class IntegratedLaunchWorkflow:
         if not external:
             raise error
         state = injector_state(journal.document["evidence"])
-        return InstallationOutcome(AdapterResult("manual_install_required", injector_recovery(state is InjectorState.RUNNING, windows=self.platform_name == "windows"),
+        return InstallationOutcome(AdapterResult("manual_install_required", str(error),
             details={**error.details, "injector_state": state.value, "installation_mode": "manual_fallback"}))
 
     def _installation_plan(self, manifest, snapshot, game_root, pre_install_state):
+        from .launcher_core_install import game_write_lock
+
         journal = self._installation_journal(game_root)
-        if journal.load() and journal.phase not in {InstallPhase.COMPLETE, InstallPhase.ROLLED_BACK}:
-            identity = dict(journal.document["identity"])
+        identity = None
+        with game_write_lock(game_root):
+            if journal.load() and journal.phase not in {InstallPhase.COMPLETE, InstallPhase.ROLLED_BACK}:
+                pending = journal.document["identity"]
+                expected_room = (manifest.manifest_hash, manifest.seed_name, manifest.team, manifest.slot)
+                if tuple(pending[key] for key in ("manifest_hash", "seed_name", "team", "slot")) == expected_room:
+                    identity = dict(pending)
+                else:
+                    journal.archive()
+                    self._emit("log", message=(
+                        f"Archived unfinished installation for room {pending['seed_name']!r} "
+                        f"(transaction {journal.transaction_id})"
+                    ))
+        if identity is not None:
             generated = Path(identity["generated_mod"])
-            expected_room = (manifest.manifest_hash, manifest.seed_name, manifest.team, manifest.slot)
-            if tuple(identity[key] for key in ("manifest_hash", "seed_name", "team", "slot")) != expected_room:
-                raise InstallationRecoveryRequired('pending installation belongs to another room')
         else:
             self._failure_phase = "room_package"
             generated = self._compile_installation(manifest)
@@ -1137,7 +1175,7 @@ class IntegratedLaunchWorkflow:
         journal = self._installation_journal_port
         tool = journal.document["evidence"]["tool"]
         if file_digest(executable) != tool["sha256"]:
-            raise InstallationRecoveryRequired('injector tool changed')
+            raise InstallationRecoveryRequired('injector tool changed', reason_code='injector_tool_changed')
         if self.platform_name == "linux":
             self._emit_injector("injector_started", command=[str(executable)])
         result = adapter.run(plan.game_root, prepared=executable, journal=journal)
@@ -1153,7 +1191,7 @@ class IntegratedLaunchWorkflow:
         current, recorded = self._installation_configuration(config), plan.identity["configuration"]
         if current != recorded:
             changed = sorted(key for key in current.keys() | recorded.keys() if current.get(key) != recorded.get(key))
-            raise InstallationRecoveryRequired('installation configuration changed: ' + ", ".join(changed))
+            raise InstallationRecoveryRequired('installation configuration changed: ' + ", ".join(changed), reason_code='configuration_changed')
         runtime = journal.document["evidence"].get("selected_core_runtime_manifest")
         if runtime:
             config["selected_core_runtime_manifest"] = runtime

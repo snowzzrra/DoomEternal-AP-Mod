@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from doom_eap.launcher.launcher_injector import AdapterResult, recover_injector_resources
-from doom_eap.launcher.launcher_platform import require_doom_closed
+from doom_eap.launcher.launcher_platform import ProcessInspectionError, detect_doom_processes, require_doom_closed
 from doom_eap.launcher.launcher_workers import LauncherWorkCancelled
 from doom_eap.launcher.ui.strings import text as player_text
+from doom_eap.runtime.observers import windows_game_processes
 
 from .install_journal import InstallationRecoveryRequired, InstallJournal, InstallPhase, file_digest
 from .installation_adapters import (
@@ -54,12 +56,12 @@ class InstallationActions:
     check: Callable[[], None]
 
 
-def pending_outcome(outcome: InstallationOutcome) -> InstallationOutcome:
+def pending_outcome(outcome: InstallationOutcome, *, message: str | None = None) -> InstallationOutcome:
     result = outcome.adapter
     return InstallationOutcome(
         AdapterResult(
             state="manual_install_required",
-            message=result.message,
+            message=result.message if message is None else message,
             command=result.command,
             returncode=result.returncode,
             stdout=result.stdout,
@@ -82,8 +84,16 @@ class InstallationService:
         retry: bool = False,
     ) -> InstallationOutcome:
         with game_write_lock(plan.game_root):
-            require_doom_closed(player_text('launcher.installation', 'installing_a_room_mod'))
             journal = plan.journal()
+            try:
+                require_doom_closed(player_text('launcher.installation', 'installing_a_room_mod'))
+            except RuntimeError as error:
+                if not (manual and self._game_open(error) and journal.load()
+                        and journal.phase is InstallPhase.AWAITING_CONFIRMATION):
+                    raise
+                self._check_confirmation(journal, True, manual, transaction_id)
+                self._check_identity(plan, journal, True)
+                return self._blocked_confirmation(self._outcome(journal))
             self._check_inputs(plan)
             if self._open(plan, journal, manual, transaction_id, retry):
                 self._verify_resources(plan, journal)
@@ -107,7 +117,7 @@ class InstallationService:
             self._recover_local(plan, journal)
         if not exists or journal.phase in {InstallPhase.ROLLED_BACK, InstallPhase.COMPLETE}:
             if manual:
-                raise InstallationRecoveryRequired('installation is not awaiting confirmation')
+                raise InstallationRecoveryRequired('installation is not awaiting confirmation', reason_code='installer_unconfirmed')
             if exists:
                 try:
                     journal.cleanup()
@@ -131,12 +141,12 @@ class InstallationService:
         if not exists or journal.phase in {InstallPhase.COMPLETE, InstallPhase.ROLLED_BACK}:
             return
         if journal.document["identity"] != plan.identity:
-            raise InstallationRecoveryRequired('installation belongs to another room, package or executable')
+            raise InstallationRecoveryRequired('installation belongs to another room, package or executable', reason_code='installation_identity_mismatch')
 
     @staticmethod
     def _check_confirmation(journal, exists, manual, transaction_id):
         if manual and (not exists or transaction_id != journal.transaction_id):
-            raise InstallationRecoveryRequired('stale installation confirmation')
+            raise InstallationRecoveryRequired('stale installation confirmation', reason_code='installer_unconfirmed')
 
     @staticmethod
     def _resolve_external(journal, retry):
@@ -146,9 +156,9 @@ class InstallationService:
             return
         external = journal.phase is InstallPhase.INJECTING or journal.document["evidence"].get("external_uncertain")
         if not external:
-            raise InstallationRecoveryRequired('external execution or recovery needs explicit inspection')
+            raise InstallationRecoveryRequired('external execution or recovery needs explicit inspection', reason_code='recovery_inspection_required')
         if not retry:
-            raise InstallationRecoveryRequired('injector result is unknown; re-run installation')
+            raise InstallationRecoveryRequired('injector result is unknown; re-run installation', reason_code='installer_unconfirmed')
         recover_external_execution(journal)
         journal.transition(InstallPhase.PREPARED, external_uncertain=False)
         return True
@@ -170,9 +180,9 @@ class InstallationService:
     def _check_inputs(plan):
         expected = plan.identity
         if file_digest(plan.game_root / "DOOMEternalx64vk.exe") != expected["executable_sha256"]:
-            raise InstallationRecoveryRequired('game executable changed')
+            raise InstallationRecoveryRequired('game executable changed', reason_code='game_files_changed')
         if file_digest(plan.generated) != expected["generated_sha256"]:
-            raise InstallationRecoveryRequired('generated package changed')
+            raise InstallationRecoveryRequired('generated package changed', reason_code='generated_package_changed')
 
     def _advance(self, plan, journal, actions, manual, retry):
         if journal.phase is InstallPhase.PREPARING:
@@ -198,11 +208,14 @@ class InstallationService:
             actions.check()
             if outcome.adapter.details.get("recovery_required"):
                 journal.transition(InstallPhase.RECOVERY_REQUIRED, external_uncertain=True)
-                raise InstallationRecoveryRequired('injector may still be running')
+                raise InstallationRecoveryRequired('injector may still be running', reason_code='installer_unconfirmed')
             if not self._confirmed(outcome, actions, manual):
                 return pending_outcome(outcome)
             if manual:
                 require_injector_stopped(journal)
+            confirmed_by_player = manual or outcome.adapter.details.get("installation_mode") == "windows_injector_assisted"
+            if confirmed_by_player and not self._confirmation_game_closed():
+                return self._blocked_confirmation(outcome)
             outcome = self._confirmed_outcome(outcome, manual)
             journal.transition(InstallPhase.CONFIRMED, outcome=asdict(outcome), injector_outcome=asdict(outcome))
         return self._finish(plan, journal, actions, outcome)
@@ -253,6 +266,23 @@ class InstallationService:
         if outcome.adapter.details.get("installation_mode") == "windows_injector_assisted":
             return actions.confirm()
         return True
+
+    @staticmethod
+    def _game_open(error):
+        return isinstance(error, ProcessInspectionError) or bool(getattr(error, "processes", None))
+
+    @staticmethod
+    def _confirmation_game_closed():
+        if os.name == "nt":
+            return windows_game_processes() == ()
+        try:
+            return not detect_doom_processes()
+        except ProcessInspectionError:
+            return False
+
+    @staticmethod
+    def _blocked_confirmation(outcome):
+        return pending_outcome(outcome, message=player_text('launcher.setup', 'confirm_game_open'))
 
     def _finish(self, plan, journal, actions, outcome):
         if journal.phase is InstallPhase.PREPARING_SESSION:

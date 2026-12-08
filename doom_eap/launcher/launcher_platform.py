@@ -242,7 +242,9 @@ def validate_game_root(path: Path) -> Path:
 def validate_save_directory(path: Path) -> Path:
     root = path.expanduser().resolve()
     if not root.is_dir():
-        raise ValueError('Choose an existing save folder ending in id Software/DOOMEternal/base.')
+        error = PlayerError('launcher.failures', 'save_directory_missing', path=str(root))
+        error.code = 'save_directory_missing'
+        raise error
     if not is_saved_games_base_shape(root):
         raise ValueError('Choose an existing save folder ending in id Software/DOOMEternal/base.')
     return root

@@ -28,7 +28,9 @@ def text(category: str, key: str, **values: str | int) -> str:
 def failure_text(operation: str, error: object) -> str:
     if isinstance(error, PlayerError):
         return text(error.category, error.key, **error.values)
-    return text("launcher.failures", operation)
+    from ..launcher_integration import specific_setup_failure_message
+
+    return specific_setup_failure_message(error) or text("launcher.failures", operation)
 
 
 def record_failure(controller, operation, error) -> str:

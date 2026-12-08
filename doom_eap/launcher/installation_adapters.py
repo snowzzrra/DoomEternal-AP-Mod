@@ -135,9 +135,9 @@ def check_injector_processes(evidence):
     try:
         running = injector_processes(evidence)
     except (OSError, subprocess.SubprocessError, KeyError, ValueError) as error:
-        raise InstallationRecoveryRequired('injector process inspection failed: {value_0}'.format(value_0=f'{error}')) from error
+        raise InstallationRecoveryRequired('injector process inspection failed: {value_0}'.format(value_0=f'{error}'), reason_code='installer_unconfirmed') from error
     if running:
-        raise InstallationRecoveryRequired('injector or a child process is still running')
+        raise InstallationRecoveryRequired('injector or a child process is still running', reason_code='installer_unconfirmed')
 
 
 class WindowsModInjectorAdapter:

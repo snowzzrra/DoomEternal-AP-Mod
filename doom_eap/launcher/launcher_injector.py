@@ -532,7 +532,7 @@ def require_installation_idle(game_root):
     from .install_journal import InstallationRecoveryRequired, InstallJournal, InstallPhase
     journal = InstallJournal(game_root)
     if journal.load() and journal.phase not in {InstallPhase.COMPLETE, InstallPhase.ROLLED_BACK}:
-        raise InstallationRecoveryRequired('installation recovery is pending')
+        raise InstallationRecoveryRequired('installation recovery is pending', reason_code='recovery_pending')
 
 
 @contextmanager
@@ -555,7 +555,7 @@ def client_config_write(bases):
             try:
                 stack.enter_context(game_write_lock(root, blocking=False))
             except (TimeoutError, BlockingIOError) as error:
-                raise InstallationRecoveryRequired('game configuration is busy') from error
+                raise InstallationRecoveryRequired('game configuration is busy', reason_code='configuration_busy') from error
             require_installation_idle(root)
         yield
 

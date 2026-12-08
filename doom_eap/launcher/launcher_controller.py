@@ -70,6 +70,7 @@ from .launcher_reporting import (
     submission_endpoint,
     submit_report,
 )
+from .launcher_session import APSessionOwner, namespace_id
 from .launcher_supervisor import BridgeSupervisor, LedgerReadAdapter
 from .launcher_workers import LauncherWorkCancelled, LauncherWorkers
 from .setup_progress import SetupStep
@@ -179,6 +180,8 @@ class LauncherController:
         self.last_setup: IntegratedSetupRecord | None = None
         self._last_integration_diagnostic = None
         self._last_ap_session_status = None
+        self._observed_room_processes = set()
+        self._warned_early_processes = set()
         self.last_operation_failure = None
         self.last_setup_failure: dict[str, object] | None = None
         self.last_connection_error: dict[str, object] | None = None
@@ -193,6 +196,9 @@ class LauncherController:
             event_sink=self._setup_event, consent=self._request_consent,
             confirmation=self._request_installation_confirmation,
             uninstall_confirmation=self._request_uninstall_confirmation,
+            session_owner=APSessionOwner(self.client_dir, self.user_paths.data_dir, self.state_dir,
+                                         config_path=self.config_path, archipelago_source=self._archipelago_source())
+            if os.name != "nt" else None,
             stop_native_client=self._stop_native_client_for_installation,
         )
         self.setup = RoomSetupCoordinator(
@@ -249,8 +255,13 @@ class LauncherController:
     def _persist_config(self) -> None:
         self.config.pop("password", None)
         temporary = self.config_path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(self.config, indent=2, sort_keys=True) + '\n', encoding='utf-8')
-        publish_file(temporary, self.config_path, operation="launcher_config_publish")
+        try:
+            temporary.write_text(json.dumps(self.config, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+            publish_file(temporary, self.config_path, operation="launcher_config_publish")
+        except OSError as error:
+            error.code = "config_publish_failed"
+            error.destination_path = str(self.config_path)
+            raise
 
     def ensure_ammo_refill_keybind(self) -> Path | None:
         """Write AP-owned Ammo Refill hotkey state and clean stale config binds."""
@@ -315,7 +326,7 @@ class LauncherController:
 
     def _write_client_preferences(self) -> None:
         try:
-            LaunchWorkflow.write_client_config(self.client_dir, runtime_config=self.config)
+            self.workflow._publish_client_config(runtime_config=self.config)
         except InstallationRecoveryRequired:
             # the pending installation writes this file when it finishes, and Play must stay usable to resume it
             pass
@@ -534,6 +545,11 @@ class LauncherController:
             record = workflow.confirm_manual_installation(snapshot, str(last_event.get("endpoint") or ""),
                                                           transaction_id=transaction_id)
             self._setup_result(record, job.generation)
+            if record.adapter_state == 'manual_install_required':
+                self._setup_event('manual_install_required', job.event({'message': record.adapter_message}))
+                return
+            if record.user_confirmed:
+                self._setup_event('log', job.event({'message': 'Manual mod installation confirmed.'}))
             self._setup_event("setup_ready", job.event({
                 'manifest_hash': record.manifest_hash, 'randomize_dash': record.randomize_dash,
                 'adapter_state': record.adapter_state, 'message': record.adapter_message,
@@ -647,6 +663,14 @@ class LauncherController:
 
         return self.workers.submit("integration_status", operation, generation=generation)
 
+    @staticmethod
+    def _emit_room_session_failure(emit, state, error):
+        phase = "game_setup" if getattr(error, "failure_domain", None) == "game_setup" else "campaign_session"
+        emit("room_install_state", state="already_installed", manifest_hash=state.manifest_hash,
+             staged_mod=state.staged_mod, steam_launch_option=state.steam_launch_option,
+             readiness="blocked", readiness_reason=str(error),
+             **setup_failure_payload(error, phase=phase))
+
     def _queue_room_readiness(self, event) -> bool:
         generation = self.workers.generation
         event = deepcopy(event)
@@ -673,6 +697,7 @@ class LauncherController:
                     readiness='blocked', readiness_reason=str(error), **issue,
                 )
                 return
+            session_state = None
             if state.state == "already_installed" and state.readiness != "blocked":
                 job.check()
                 try:
@@ -681,17 +706,15 @@ class LauncherController:
                     configuration.update(workflow._config())
                     status = workflow.session_owner.prepare(snapshot, configuration)
                 except (RuntimeError, OSError, ValueError) as error:
-                    emit("room_install_state", state="already_installed", manifest_hash=state.manifest_hash,
-                         staged_mod=state.staged_mod, steam_launch_option=state.steam_launch_option,
-                         readiness="blocked", readiness_reason=str(error),
-                         **setup_failure_payload(error, phase="campaign_session"))
+                    self._emit_room_session_failure(emit, state, error)
                     return
                 job.check()
                 emit("ap_session_status", **status)
+                session_state = status.get("state")
             emit(
                 'room_install_state', state=state.state, manifest_hash=state.manifest_hash, staged_mod=state.staged_mod,
                 steam_launch_option=state.steam_launch_option, reason=state.reason, readiness=state.readiness,
-                readiness_reason=state.readiness_reason, reason_code=state.reason_code,
+                readiness_reason=state.readiness_reason, reason_code=state.reason_code, session_state=session_state,
                 **installed_package_issue_payload(state.reason) if state.state == 'update_required' else {},
             )
 
@@ -873,7 +896,6 @@ class LauncherController:
                 self.workflow.session_owner.prepare(snapshot,configuration,recovery_basename=restore)
                 message=player_text('launcher.controller', 'backup_restore_ready')
             else:
-                from .launcher_session import namespace_id
                 expected=namespace_id(snapshot.seed_name,snapshot.team,snapshot.slot,
                                       snapshot.slot_data["native_generation_fingerprint"])
                 if self.workflow.session_owner.namespace != expected:
@@ -919,6 +941,11 @@ class LauncherController:
                 self.state = LauncherState.IDLE
             else:
                 self.state = LauncherState.DISCONNECTING
+        if os.name != "nt" and self.workflow.session_owner.can_close():
+            try:
+                self.workflow.session_owner.retire(reason="room_disconnected")
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                logger.warning("Could not retire the AP session on disconnect: %s", error)
         if supervisor is None:
             self.emit("disconnected", intentional=True)
             return
@@ -975,7 +1002,7 @@ class LauncherController:
         self.workers.close(timeout=0)
         if self.workers.active:
             return False
-        self.workflow.session_owner.retire()
+        self.workflow.session_owner.retire(reason="launcher_closed")
         self._game_lifecycle_stop.set()
         lifecycle_thread = self._game_lifecycle_thread
         if lifecycle_thread is not None and lifecycle_thread.is_alive():
@@ -1151,6 +1178,14 @@ class LauncherController:
         return payload
 
     def _clear_session_failure(self, kind, payload):
+        if kind == "setup_ready" or (kind == "ap_session_status" and payload.get("state") in {"prelaunch_ready", "admitted"}):
+            from .launcher_platform import _atomic_write_bytes
+
+            try:
+                self.state_dir.mkdir(parents=True, exist_ok=True)
+                _atomic_write_bytes(self.state_dir / "session_prepare_success.json", b'{"status":"ready"}\n')
+            except OSError:
+                logger.exception("AP_SESSION_PREPARATION_SUCCESS_WRITE_FAILED")
         if kind in {"ap_session_status", "room_install_state"} and (payload.get("state") in {"prelaunch_ready", "admitted"} or payload.get("readiness") == "ready"):
             if self.last_setup_failure and self.last_setup_failure.get("failure_domain") in {"campaign_session", "proton_runtime"}:
                 self.last_setup_failure = None
@@ -1168,6 +1203,7 @@ class LauncherController:
         elif kind == "setup_ready":
             self.last_setup_failure = None
             self.last_room_package_issue = None
+            self._clear_session_failure(kind, payload)
         else:
             self._clear_session_failure(kind, payload)
 
@@ -1183,7 +1219,7 @@ class LauncherController:
             self._setup_failure_state(kind, payload)
             self.emit(kind, **payload)
         if runtime_changed:
-            LaunchWorkflow.write_client_config(self.client_dir, runtime_config=self.config)
+            self.workflow._publish_client_config(runtime_config=self.config)
             supervisor = self.supervisor
             if supervisor is not None and supervisor.running:
                 try:
@@ -1427,36 +1463,96 @@ class LauncherController:
                 target=self._sample_game_lifecycle, name='DoomLifecycleSampler', daemon=True,
             )
             self._game_lifecycle_thread.start()
-        with self._game_lifecycle_sample_lock:
-            current_running = self._game_lifecycle_sample
+        current_running = self.sampled_game_running()
         if current_running is None:
             return
         if self._last_game_running and not current_running:
             cleanup_stale_doom_config_bind(self.config, is_game_running=False)
         self._last_game_running = current_running
 
+    def sampled_game_running(self) -> bool | None:
+        with self._game_lifecycle_sample_lock:
+            return self._game_lifecycle_sample
+
     def _sample_game_lifecycle(self) -> None:
         """Run the slow Windows process enumeration away from the Qt thread."""
         while not self._game_lifecycle_stop.is_set():
-            if os.name == "nt":
-                from doom_eap.runtime.observers import windows_game_processes
-                processes = windows_game_processes()
-                current_running = None if processes is None else bool(processes)
-                status = self.workflow.session_owner.observe(processes)
-            else:
-                try:
-                    current_running = self.is_game_running()
-                except ProcessInspectionError:
-                    current_running = None
-                status = self.workflow.session_owner.observe()
-            self._observe_game_lifecycle(current_running, status)
+            owner = self.workflow.session_owner
+            previous_status = owner.status
+            previous = dict(previous_status)
+            processes, identities = self._game_lifecycle_processes()
+            current_running = None if processes is None else bool(processes)
             with self._game_lifecycle_sample_lock:
                 self._game_lifecycle_sample = current_running
+            status = owner.observe(processes) if os.name == 'nt' else owner.observe()
+            warning_status = status if os.name == 'nt' or owner.status is not previous_status else {}
+            self._warn_if_game_started_early(identities, previous, warning_status)
+            self._observe_game_lifecycle(current_running, status)
             self._game_lifecycle_stop.wait(1.0)
+
+    def _game_lifecycle_processes(self):
+        if os.name == "nt":
+            from doom_eap.runtime.observers import windows_game_processes
+            processes = windows_game_processes()
+            return processes, tuple((process['pid'], process['created']) for process in processes or ())
+        try:
+            processes = self.game_processes()
+        except ProcessInspectionError:
+            processes = None
+        return processes, self._proton_process_identities(processes or ())
+
+    @staticmethod
+    def _proton_process_identities(processes):
+        identities = []
+        for process in processes:
+            pid = int(process['pid'])
+            try:
+                # linux exposes process start time in field 22 after the parenthesized executable name
+                fields = Path(f'/proc/{pid}/stat').read_bytes().rsplit(b')', 1)[1].split()
+                identities.append((pid, int(fields[19])))
+            except (OSError, IndexError, ValueError):
+                continue
+        return tuple(identities)
+
+    @staticmethod
+    def _room_session_prepared(namespace, previous, status):
+        same_session = status.get('namespace_id') == namespace
+        prelaunch_ready = (previous.get('namespace_id') == namespace
+                           and previous.get('state') in {'prelaunch_ready', 'awaiting_recovery'})
+        session_bound = status.get('state') in {
+            'admitted', 'awaiting_admission', 'awaiting_resume', 'recovering',
+        }
+        return same_session and (prelaunch_ready or session_bound)
+
+    def _warn_if_game_started_early(self, identities, previous, status):
+        room = self.setup.current_room_key
+        if not identities or room is None:
+            return
+        try:
+            namespace = namespace_id(*room)
+        except (RuntimeError, ValueError):
+            return
+        session_prepared = self._room_session_prepared(namespace, previous, status)
+        observed = status.get('pid'), str(status.get('process_created'))
+        for pid, created in identities:
+            identity = pid, created
+            room_process = room, identity
+            if room_process in self._observed_room_processes or identity in self._warned_early_processes:
+                continue
+            self._observed_room_processes.add(room_process)
+            prepared = session_prepared
+            if os.name == 'nt':
+                prepared = prepared and observed == (pid, str(created))
+            if not prepared:
+                self._warned_early_processes.add(identity)
+                self.emit('doom_started_too_early', pid=pid, process_created=created, setup_progress_room=room)
 
     def _observe_game_lifecycle(self, current_running, status):
         if current_running:
-            self._ensure_native_client()
+            try:
+                self._ensure_native_client()
+            except InstallationRecoveryRequired:
+                pass
         semantic = (current_running, status.get("state"), status.get("pid"), status.get("namespace_id"),
                     status.get("process_created"),
                     status.get("admission", {}).get("instance_id"), status.get("ready"),

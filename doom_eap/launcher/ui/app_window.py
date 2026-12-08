@@ -49,6 +49,7 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -77,7 +78,8 @@ from ..events import (
     adapt_event,
 )
 from ..items import ItemsSnapshot, LedgerAvailability
-from ..launcher_integration import RoomSetupCoordinator
+from ..launcher_integration import RoomSetupCoordinator, specific_setup_failure_message
+from ..launcher_support import append_launcher_log
 from ..presenters.diagnostics_presenter import DiagnosticsPresenter
 from ..presenters.items_presenter import ItemsPresenter
 from ..presenters.play_presenter import PlayPresenter
@@ -135,12 +137,16 @@ class LauncherUI(QMainWindow):
         self._event_poll_scheduled = False
         self._setup_state = "disconnected"
         self._previous_setup_state = ""
+        self._setup_complete_room = None
+        self._setup_complete_dialog = None
         self._play_presenter = PlayPresenter(
             windows=os.name == 'nt', installer_wait_seconds=LinuxModManagerAdapter.TIMEOUT_SECONDS,
         )
         self._setup_progress = self._play_presenter.progress
         self._resolved_consent_requests: set[str] = set()
         self._dependency_request = None
+        self._dependency_dialog = None
+        self._installation_dialog = None
         self._repair_preview_request = None
         self._manual_installation_generation = None
         self._native_health_presentation: tuple[str, str] | None = None
@@ -148,6 +154,7 @@ class LauncherUI(QMainWindow):
         self._chat_pending_text: str | None = None
         self._hints_state = "disconnected"
         self._ammo_refills_available: int | None = None
+        self._last_ammo_refill_balance = None
         self._ammo_refill_debounce = False
         self.items_presenter = ItemsPresenter()
         self._configure_style()
@@ -253,7 +260,6 @@ class LauncherUI(QMainWindow):
         )
         self.pages.addWidget(self.help_view)
         self.help_view.repair_confirmed.connect(self._apply_repair_preview)
-        self.help_view.download_answered.connect(self._answer_dependency_consent)
         self.play_view.set_launch_option(
             self.launch_option_label, self.launch_option, self.copy_launch_option_button, enabled=os.name != 'nt',
         )
@@ -1151,11 +1157,15 @@ class LauncherUI(QMainWindow):
 
     def _clear_pending_confirmations(self):
         self._manual_installation_generation = None
+        self._installation_request = None
         self._repair_preview_request = None
         self.help_view.repair_preview.hide()
-        self.help_view.download_prompt.hide()
         request = self._dependency_request
         self._dependency_request = None
+        if self._dependency_dialog is not None:
+            self._dependency_dialog.reject()
+        if self._installation_dialog is not None:
+            self._installation_dialog[0].reject()
         if request is not None:
             self.controller.resolve_consent(request[0], False)
 
@@ -1164,9 +1174,6 @@ class LauncherUI(QMainWindow):
         if kind in {"connected", "connecting", "disconnected"}:
             self._clear_pending_confirmations()
             self._capability_request = None
-            self._installation_request = None
-            self.install_yes.hide()
-            self.install_no.hide()
         if kind == "connected":
             data = event["slot_data"]
             room = RoomKey(event["seed_name"], event["team"], event["slot"], data["native_generation_fingerprint"])
@@ -1360,23 +1367,55 @@ class LauncherUI(QMainWindow):
         'installation_declined': '_on_installation_declined', 'manual_install_required': '_on_manual_install_required',
         'injector_finished': '_on_injector_finished', 'disconnected': '_on_disconnected',
         'connection_lost': '_on_connection_lost', 'setup_failed': '_on_setup_failed', 'error': '_on_setup_failed',
-        'warning': '_on_warning',
+        'warning': '_on_warning', 'process_state_changed': '_on_process_state_changed',
+        'doom_started_too_early': '_on_doom_started_too_early',
     }
 
 
     def _show_installation_confirmation(self):
-        self.session_setup_detail.setText(player_text("launcher.setup", "confirm_question"))
-        self.session_setup.show()
-        self.install_yes.show()
-        self.install_no.show()
+        if self._installation_dialog is not None:
+            return
+        dialog = QMessageBox(QMessageBox.Icon.Question, player_text('launcher.setup', 'confirm_title'),
+                             player_text('launcher.setup', 'confirm_question'), parent=self)
+        yes = dialog.addButton(player_text('launcher.setup', 'confirm_yes'), QMessageBox.ButtonRole.YesRole)
+        no = dialog.addButton(player_text('launcher.setup', 'confirm_no'), QMessageBox.ButtonRole.NoRole)
+        dialog.setDefaultButton(no)
+        dialog.setEscapeButton(no)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self._installation_dialog = (dialog, yes)
+        self._on_process_state_changed(None)
+
+        def finished():
+            self._installation_dialog = None
+            confirmed = dialog.clickedButton() is yes
+            if confirmed and self.controller.sampled_game_running() is not False:
+                self._show_installation_confirmation()
+            else:
+                self._answer_installation(confirmed)
+
+        dialog.finished.connect(finished)
+        dialog.open()
+
+    def _on_process_state_changed(self, _event):
+        if self._installation_dialog is not None:
+            dialog, yes = self._installation_dialog
+            game_closed = self.controller.sampled_game_running() is False
+            yes.setEnabled(game_closed)
+            dialog.setInformativeText("" if game_closed else player_text('launcher.setup', 'confirm_game_open'))
+
+    def _on_doom_started_too_early(self, _event):
+        dialog = QMessageBox(QMessageBox.Icon.Warning, player_text('launcher.setup', 'early_game_title'),
+                             player_text('launcher.setup', 'early_game_body'), QMessageBox.StandardButton.Ok, self)
+        dialog.button(QMessageBox.StandardButton.Ok).setText(player_text('launcher.setup', 'early_game_ok'))
+        dialog.setModal(False)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.show()
 
     def _answer_installation(self, confirmed):
         request = self._installation_request
         generation = self._manual_installation_generation
         self._installation_request = None
         self._manual_installation_generation = None
-        self.install_yes.hide()
-        self.install_no.hide()
         if request is not None:
             self.controller.resolve_installation_confirmation(request, confirmed)
         elif confirmed and generation is not None and generation == self.controller.operation_generation:
@@ -1531,6 +1570,13 @@ class LauncherUI(QMainWindow):
     def _send_command(self) -> None:
         text = self.command_input.text()
         if not text.strip() or self._chat_pending_text is not None:
+            return
+        if text.strip().casefold() == "ap_finish_encounter":
+            message = player_text('launcher.setup', 'finish_encounter_console')
+            self._append_log(message)
+            self.command_input.clear()
+            QToolTip.showText(self.command_input.mapToGlobal(self.command_input.rect().bottomLeft()),
+                              message, self.command_input)
             return
         try:
             self.controller.send_chat(text)
@@ -1759,23 +1805,33 @@ class LauncherUI(QMainWindow):
         sanitized = redact_secrets(text).replace("\r", " ").strip()
         if not sanitized:
             return
+        try:
+            append_launcher_log(sanitized, paths=self.controller.user_paths)
+        except Exception:
+            pass
         if hasattr(self, "help_view"):
             self.help_view.log.appendPlainText(sanitized)
         if hasattr(self, "session_log") and self.session_log is not None:
             self.session_log.appendPlainText(sanitized)
 
+    def _record_integration_status(self, event):
+        semantic = (
+            *(event.get(key) for key in ('meathook_ok', 'meathook_status', 'native_state', 'reason')),
+            event.get('session', {}).get('state'),
+        )
+        if semantic == self._last_integration_status:
+            return False
+        self._last_integration_status = semantic
+        return True
+
     def _append_session_event(self, event: dict[str, object]) -> None:
         kind = str(event.get("type", "event"))
         if "heartbeat" in kind.casefold() or kind == "log":
             return
-        if kind == "integration_status":
-            semantic = (
-                *(event.get(key) for key in ('meathook_ok', 'meathook_status', 'native_state', 'reason')),
-                event.get('session', {}).get('state'),
-            )
-            if semantic == self._last_integration_status:
-                return
-            self._last_integration_status = semantic
+        if kind == "ammo_refill" and event.get("status") == "balance":
+            return
+        if kind == "integration_status" and not self._record_integration_status(event):
+            return
         details = []
         for key in ("endpoint", "slot", "seed_name", "state", "code", "reason", "message"):
             value = event.get(key)
@@ -1809,6 +1865,7 @@ class LauncherUI(QMainWindow):
         self._play_presenter.activate(self.controller.operation_generation, key, self.controller.connection_attempt_id)
         self._render_setup_progress()
         self.controller.poll_game_lifecycle()
+        self._on_process_state_changed(None)
         self._refresh_native_health()
         self.items_view.request()
         self._request_items_capabilities()
@@ -1880,7 +1937,11 @@ class LauncherUI(QMainWindow):
 
     def _handle_event(self, event: dict[str, object]) -> None:
         self._append_session_event(event)
-        handler = self._EVENT_HANDLERS.get(event.get("type"))
+        kind = event.get("type")
+        if kind == "ROOM_INSTALL_TRANSITION" and event.get("phase") == "starting":
+            # a queued setup may still be waiting on the previous readiness check.
+            self._setup_complete_room = None
+        handler = self._EVENT_HANDLERS.get(kind)
         if handler:
             getattr(self, handler)(event)
 
@@ -2003,7 +2064,13 @@ class LauncherUI(QMainWindow):
 
     def _on_ammo_refill(self, event):
         available = event.get("available")
-        if isinstance(available, int):
+        if event.get("status") == "balance":
+            self._set_ammo_refill_indicator(available)
+            balance = available, event.get("consumed")
+            if balance == self._last_ammo_refill_balance:
+                return
+            self._last_ammo_refill_balance = balance
+        elif isinstance(available, int):
             self._set_ammo_refill_indicator(available)
         self._append_log(
             'Ammo Refill: {value_0}'.format(value_0=f"{event.get("message") or event.get("status") or 'session update'}")
@@ -2056,6 +2123,8 @@ class LauncherUI(QMainWindow):
         self.help_view.doctor_room_evidence.setText(self._operation_failure("uninstall", event))
 
     def _on_connected(self, event):
+        if self._setup_complete_room != RoomSetupCoordinator.room_key(event):
+            self._setup_complete_room = None
         self._reconnecting = False
         self._connection_pending = False
         self._room_connected = True
@@ -2135,6 +2204,7 @@ class LauncherUI(QMainWindow):
                 self._native_health_presentation = None
                 self._show_page(2)
                 self._set_setup_state("ready")
+                self._show_setup_complete()
         elif state == "manual_action_required":
             self._append_log(str(event.get("message", player_text("launcher.setup", "action_finish_install"))))
             self._set_setup_state("installing", player_text("launcher.setup", "action_finish_install"))
@@ -2143,8 +2213,6 @@ class LauncherUI(QMainWindow):
         else:
             self._append_log(str(event.get('message', 'Setup failed. Open Help and select Fix Setup.')))
             self._set_setup_state("failed")
-        if event.get("new_install") is True:
-            self._show_setup_complete()
 
     def _on_manager_started(self, event):
         message = str(event.get('message', 'Complete installation in EternalModInjector.'))
@@ -2248,7 +2316,8 @@ class LauncherUI(QMainWindow):
                 self._show_setup_failure(event, message)
         else:
             package_failure = self._is_room_package_failure(event)
-            self._set_setup_state(self._room_package_issue_state(event) if package_failure else "failed")
+            self._set_setup_state(self._room_package_issue_state(event) if package_failure else "failed",
+                                  specific_setup_failure_message(event) or "")
 
     def _on_warning(self, event):
         self._append_log("Warning: " + str(event.get("message", "")))
@@ -2285,6 +2354,8 @@ class LauncherUI(QMainWindow):
                 + ""
             )
             + guidance
+            + "\n\n"
+            + player_text('launcher.save', 'room_slots')
         )
         dialog.setComboBoxItems(choices)
         combo = dialog.findChild(QComboBox)
@@ -2594,7 +2665,6 @@ class LauncherUI(QMainWindow):
     def _complete_manual_installation(self, generation):
         try:
             self.controller.confirm_manual_installation(generation=generation)
-            self._append_log('Manual mod installation confirmed.')
         except (OSError, RuntimeError, ValueError) as error:
             self._append_log('Manual installation confirmation error: {value_0}'.format(value_0=f'{error}'))
             QMessageBox.warning(self, player_text("launcher.ui", "manual_installation_error"), self._operation_failure('install_mod', error))
@@ -2654,12 +2724,8 @@ class LauncherUI(QMainWindow):
             or event.get("url")
             or player_text("launcher.app_window", "download_source_not_provided")
         )
-        details = [
-            player_text('launcher.app_window', 'tool') + f'{name} {version}',
-            player_text('launcher.app_window', 'used_for_value_0', value_0=f'{purpose}'),
-            player_text('launcher.app_window', 'download_source_value_0', value_0=f'{source}'),
-            player_text('launcher.app_window', 'the_launcher_checks_this_download_before_using_it'),
-        ]
+        details = player_text('launcher.setup', 'download_question',
+                              name=name, version=version, purpose=purpose, source=source)
         return name, details
 
     def _request_dependency_consent(self, event: dict[str, object]) -> None:
@@ -2675,11 +2741,17 @@ class LauncherUI(QMainWindow):
         self._set_setup_state("updating" if self._setup_state == "update_required" else "installing")
         self._dependency_request = (request_id, name)
         try:
-            title = player_text("launcher.ui", "download_value_0", value_0=f"{name}")
-            self.help_view.download_details.setText("\n\n".join((title, *details)))
-            self.help_view.download_prompt.show()
-            self._show_page(4)
-            self.help_view.ensureWidgetVisible(self.help_view.download_prompt)
+            dialog = QMessageBox(QMessageBox.Icon.Question, player_text('launcher.setup', 'download_title'),
+                                 details, parent=self)
+            dialog.setTextFormat(Qt.TextFormat.PlainText)
+            accept = dialog.addButton(player_text('launcher.help', 'download'), QMessageBox.ButtonRole.AcceptRole)
+            decline = dialog.addButton(player_text('launcher.setup', 'download_not_now'), QMessageBox.ButtonRole.RejectRole)
+            dialog.setDefaultButton(decline)
+            dialog.setEscapeButton(decline)
+            dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            self._dependency_dialog = dialog
+            dialog.finished.connect(lambda: self._answer_dependency_consent(dialog.clickedButton() is accept))
+            dialog.open()
         except (OSError, RuntimeError, ValueError) as error:
             self._append_log('Dependency consent dialog failed: {value_0}'.format(value_0=f'{error}'))
             self._answer_dependency_consent(False)
@@ -2687,16 +2759,15 @@ class LauncherUI(QMainWindow):
     def _answer_dependency_consent(self, accepted):
         request = self._dependency_request
         self._dependency_request = None
-        self.help_view.download_prompt.hide()
+        self._dependency_dialog = None
         if request is None:
             return
         request_id, name = request
         self.controller.resolve_consent(request_id, accepted)
         if not accepted:
-            self._set_setup_state(
-                'failed',
-                player_text('launcher.ui', 'value_0_download_declined_retry_setup_when_ready', value_0=f'{name}'),
-            )
+            message = player_text('launcher.setup', 'download_declined', name=name)
+            self._append_log(message)
+            self._set_setup_state('failed', message)
 
     def _copy_launch_option(self) -> None:
         value = self._play_presenter.present().launch_option
@@ -2711,16 +2782,21 @@ class LauncherUI(QMainWindow):
             QTimer.singleShot(1800, lambda: self.copy_launch_option_button.setText(player_text("launcher.ui", "copy")))
 
     def _show_setup_complete(self) -> None:
-        """Confirm a new room package install without offering game launch control."""
+        if not self._room_connected or self._setup_complete_dialog is not None:
+            return
+        room = RoomSetupCoordinator.room_key(self.room_event)
+        if self._setup_complete_room == room:
+            return
+
         dialog = QDialog(self)
-        dialog.setWindowTitle(player_text("launcher.ui", "setup_complete"))
-        dialog.setModal(True)
+        dialog.setWindowTitle(player_text('launcher.ui', 'setup_ready'))
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.setMinimumWidth(440)
         layout = QVBoxLayout(dialog)
         layout.setContentsMargins(24, 24, 24, 24)
         layout.setSpacing(12)
-        layout.addWidget(self._label(player_text("launcher.ui", "setup_complete"), "title"))
-        layout.addWidget(self._label(player_text('launcher.ui', 'play_steam_help')))
+        layout.addWidget(self._label(player_text('launcher.ui', 'setup_ready'), 'title'))
+        layout.addWidget(self._label(player_text('launcher.setup', 'ready_body')))
         if os.name != "nt" and self._play_presenter.model.launch_option:
             layout.addWidget(self._label(player_text("launcher.ui", "steam_launch_option"), "eyebrow"))
             option = QLineEdit(self._play_presenter.model.launch_option)
@@ -2734,7 +2810,14 @@ class LauncherUI(QMainWindow):
         close.clicked.connect(dialog.accept)
         layout.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
         close.setFocus(Qt.FocusReason.OtherFocusReason)
-        dialog.exec()
+
+        def finished():
+            self._setup_complete_dialog = None
+
+        self._setup_complete_room = room
+        self._setup_complete_dialog = dialog
+        dialog.finished.connect(finished)
+        dialog.open()
 
     def _build_setup_strip(self):
         self.session_setup = self._card("actionStrip")
@@ -2774,13 +2857,6 @@ class LauncherUI(QMainWindow):
         self.session_setup_help.setVisible(False)
         setup_buttons.addWidget(self.session_setup_help)
         self._installation_request = None
-        self.install_yes = QPushButton(player_text("launcher.setup", "confirm_yes"))
-        self.install_no = QPushButton(player_text("launcher.setup", "confirm_no"))
-        self.install_yes.clicked.connect(lambda: self._answer_installation(True))
-        self.install_no.clicked.connect(lambda: self._answer_installation(False))
-        for button in (self.install_no, self.install_yes):
-            button.hide()
-            setup_buttons.addWidget(button)
         setup_buttons.addStretch(1)
         setup_layout.addLayout(setup_buttons)
 
@@ -2879,7 +2955,10 @@ class LauncherUI(QMainWindow):
         if event.get("reason_code") == "installation_pending":
             self._set_setup_state("update_required", player_text("launcher.setup", "installation_pending"))
         elif readiness == "blocked":
-            self._set_setup_state(self._room_package_issue_state(event))
+            if message := specific_setup_failure_message(event):
+                self._set_setup_state("failed", message)
+            else:
+                self._set_setup_state(self._room_package_issue_state(event))
         else:
             self._set_setup_state(
                 "update_required" if state == "update_required" else "install_needed",
@@ -2896,7 +2975,7 @@ class LauncherUI(QMainWindow):
         if readiness == "blocked":
             self._native_health_presentation = None
             self._show_page(2)
-            if event.get("failure_domain") in {"campaign_session", "proton_runtime"}:
+            if event.get("failure_domain") in {"campaign_session", "proton_runtime"} or specific_setup_failure_message(event):
                 self._set_setup_state("failed", str(event.get("user_message") or readiness_reason))
             else:
                 target_state = (
@@ -2907,6 +2986,8 @@ class LauncherUI(QMainWindow):
             self._native_health_presentation = None
             self._show_page(2)
             self._set_setup_state("ready")
+            if event.get("session_state") == "prelaunch_ready":
+                self._show_setup_complete()
 
     def _show_setup_failure(self, event, message):
         operation = {"campaign_session": "saves", "room_package": "install_mod",

@@ -26,7 +26,6 @@ from .strings import text as player_text
 
 class HelpView(QScrollArea):
     repair_confirmed = Signal()
-    download_answered = Signal(bool)
     _label = staticmethod(_label)
     _card = staticmethod(_card)
 
@@ -179,20 +178,6 @@ class HelpView(QScrollArea):
         self._action_row(preview, (apply, cancel))
         self.repair_preview.hide()
         layout.addWidget(self.repair_preview)
-        self.download_prompt = QWidget()
-        download = QVBoxLayout(self.download_prompt)
-        download.setContentsMargins(0, 0, 0, 0)
-        download.setSpacing(12)
-        self.download_details = self._label("")
-        self.download_details.setTextFormat(Qt.TextFormat.PlainText)
-        download.addWidget(self.download_details)
-        accept = QPushButton(player_text("launcher.help", "download"))
-        accept.clicked.connect(lambda: self.download_answered.emit(True))
-        decline = QPushButton(player_text("launcher.items", "cancel"))
-        decline.clicked.connect(lambda: self.download_answered.emit(False))
-        self._action_row(download, (accept, decline))
-        self.download_prompt.hide()
-        layout.addWidget(self.download_prompt)
         self.doctor_evidence = self._label("", "muted")
         self.doctor_room_evidence = self._label("", "muted")
         self.doctor_action = self._label("", "muted")
