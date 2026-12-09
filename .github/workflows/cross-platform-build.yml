@@ -13,9 +13,9 @@ name: DOOM release packages
         default: doom_eternal
         type: string
       version_label:
-        description: Release version label (e.g. v0.8.1)
+        description: Release version label (e.g. v0.8.2)
         required: true
-        default: v0.8.1
+        default: v0.8.2
         type: string
       core_repo:
         description: Repository containing Sentinel Core source (owner/repository)

@@ -59,7 +59,12 @@ LINT = [
 
 def run(label: str, command: list[str], env: dict[str, str] | None = None) -> bool:
     print(f"-- {label}", flush=True)
-    result = subprocess.run(command, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    pipe_options = {}
+    if len(command) >= 3 and command[:2] == [PY, "-m"] and command[2].startswith("tools."):
+        env = dict(os.environ if env is None else env, PYTHONIOENCODING="utf-8")
+        pipe_options = {"encoding": "utf-8", "errors": "replace"}
+    result = subprocess.run(command, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, **pipe_options)
     if result.returncode:
         print(result.stdout.rstrip())
         print(f"FAIL {label}")

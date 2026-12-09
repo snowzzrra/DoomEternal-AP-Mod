@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -84,6 +85,7 @@ class BridgeSupervisor:
         self._intentional_stop = False
         self._emit_disconnected = True
         self._failure_emitted = False
+        self._reader_errors: set[str] = set()
         self._write_lock = threading.Lock()
         self._lifecycle_lock = threading.Lock()
         self._stopped = threading.Event()
@@ -116,11 +118,13 @@ class BridgeSupervisor:
         self._intentional_stop = False
         self._emit_disconnected = True
         self._failure_emitted = False
+        self._reader_errors.clear()
         self._stopped.clear()
         self.state = BridgeState.STARTING
         environment = os.environ.copy()
         environment.update(bridge_environment(self.application_dir, self.config_path,
                                               archipelago_source=self.archipelago_source, password=password))
+        environment["PYTHONIOENCODING"] = "utf-8"
         try:
             self._process = subprocess.Popen(
                 self._command(endpoint, player),
@@ -128,6 +132,8 @@ class BridgeSupervisor:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 bufsize=1,
                 cwd=self.application_dir,
                 env=environment,
@@ -158,26 +164,68 @@ class BridgeSupervisor:
     def _read_stream(self, stream, structured: bool) -> None:
         if stream is None:
             return
-        for raw in iter(stream.readline, ""):
-            line = raw.rstrip("\r\n")
-            if structured and line.startswith(EVENT_PREFIX):
-                try:
-                    event = json.loads(line[len(EVENT_PREFIX) :])
-                    if not isinstance(event, dict) or not isinstance(event.get("type"), str):
-                        raise ValueError('Room connection stopped. Retry, then select Help -> SAVE SUPPORT REPORT.')
-                    self._accept_event(event)
-                except (OSError, ValueError, RuntimeError) as error:
-                    self.last_error = {
-                        "code": "invalid_bridge_event",
-                        "message": self._redact(str(error)),
-                    }
-                    self.state = BridgeState.FAILED
-                    self._failure_emitted = True
-                    self._emit({"type": "setup_failed", **self.last_error})
-                continue
-            redacted = self._redact(line)
-            self.logs.append(redacted)
-            self.log_sink(redacted)
+        source = "stdout" if structured else "stderr"
+        while True:
+            try:
+                raw = stream.readline()
+            except Exception as error:
+                if self.running:
+                    message = f"Bridge {source} read failed: {self._error_detail(error)}"
+                    self._report_failure("error", {
+                        "code": "bridge_stream_failed", "message": message, "technical_message": message,
+                    })
+                return
+            if not raw:
+                return
+            try:
+                self._accept_line(raw.rstrip("\r\n"), structured)
+            except Exception as error:
+                self._record_reader_error(source, error)
+
+    def _accept_line(self, line: str, structured: bool) -> None:
+        if structured and line.startswith(EVENT_PREFIX):
+            event = json.loads(line[len(EVENT_PREFIX) :])
+            if not isinstance(event, dict) or not isinstance(event.get("type"), str):
+                raise ValueError("invalid bridge event type")
+            self._accept_event(event)
+            return
+        redacted = self._redact(line)
+        self.logs.append(redacted)
+        self.log_sink(redacted)
+
+    def _error_detail(self, error: Exception) -> str:
+        try:
+            return f"{type(error).__name__}: {self._redact(str(error))}"
+        except Exception:
+            return type(error).__name__
+
+    def _record_reader_error(self, source: str, error: Exception) -> None:
+        detail = self._error_detail(error)
+        with self._lifecycle_lock:
+            if detail in self._reader_errors:
+                return
+            self._reader_errors.add(detail)
+        message = f"Bridge {source}: {detail}"
+        self.logs.append(message)
+        try:
+            self.log_sink(message)
+        except Exception:
+            logging.getLogger(__name__).warning("%s", message)
+
+    def _report_failure(self, kind: str, failure: dict[str, str]) -> None:
+        with self._lifecycle_lock:
+            if self._intentional_stop:
+                return
+            self.state = BridgeState.FAILED
+            if self._failure_emitted:
+                return
+            self._failure_emitted = True
+            self.last_error = failure
+        try:
+            self._emit({"type": kind, **failure})
+        except Exception as error:
+            self._record_reader_error("event sink", error)
+            self.stop(emit_disconnected=False)
 
     def _accept_event(self, event: dict[str, Any]) -> None:
         event_type = event.get("type")
@@ -190,13 +238,18 @@ class BridgeSupervisor:
         elif event_type == "disconnected":
             self.state = BridgeState.DISCONNECTED
         elif event_type == "error":
-            self.state = BridgeState.FAILED
-            self._failure_emitted = True
             self.last_error = {
                 "code": str(event.get("code", "bridge_error")),
                 "message": self._redact(str(event.get("message", 'Room connection failed. Retry, then select Help -> SAVE SUPPORT REPORT.'))),
             }
-            event = {**event, **self.last_error}
+            self.state = BridgeState.FAILED
+            self._failure_emitted = True
+            try:
+                self._emit({**event, **self.last_error})
+            except Exception:
+                self._failure_emitted = False
+                raise
+            return
         elif event_type == "client_stopping":
             self.state = BridgeState.STOPPING
         self._emit(event)
@@ -267,14 +320,10 @@ class BridgeSupervisor:
             if emit_disconnected:
                 self._emit({"type": "disconnected", "intentional": True})
         else:
-            self.last_error = {
+            self._report_failure("setup_failed", {
                 "code": "bridge_exited",
                 "message": 'Room connection stopped. Retry, then select Help -> SAVE SUPPORT REPORT.',
-            }
-            self.state = BridgeState.FAILED
-            if not self._failure_emitted:
-                self._failure_emitted = True
-                self._emit({"type": "setup_failed", **self.last_error})
+            })
         self._stopped.set()
         self._emit(
             {

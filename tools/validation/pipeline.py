@@ -477,8 +477,9 @@ def _validate_packaged_imports(client_dir):
         ]
         env = os.environ.copy()
         env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONPATH"] = str(client_dir)
-        res = subprocess.run(cmd, env=env, capture_output=True, text=True)
+        res = subprocess.run(cmd, env=env, capture_output=True, encoding="utf-8", errors="replace")
         for pycache in client_dir.rglob("__pycache__"):
             if pycache.is_dir():
                 shutil.rmtree(pycache, ignore_errors=True)
