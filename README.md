@@ -81,7 +81,7 @@ kill rewards, DeathLink and inventory recovery. The options table below might he
 | Useful Slayer Gate Rewards | 75 | Choose how many Slayer Gate rewards hold something useful. | 0–100 |
 | **Enemies** | | | |
 | Enemy Randomizer | On | Randomize the enemies you fight and vary their health, damage and size. | Off; On |
-| Enemy Preset | Slayer's Path | Choose a starting setup for enemy randomization. | UAC Patrol; Sentinel Training; Slayer's Path; Hell's Vanguard; Icon of Wrath; Gore Nest; Gladiator's Gauntlet; Cultist Chaos; Oops! All Imps; Piñata Party; Custom |
+| Enemy Preset | Slayer's Path | Which enemies appear, how many and how strong. UAC Patrol to Icon of Wrath go from mostly weak enemies to more heavies, super-heavies and special enemies: UAC Patrol stays 78% weak by the end, Icon of Wrath reaches 16% super-heavies and up to +35% health. Gore Nest: 80% more enemies, mostly weak. Gladiator's Gauntlet: fewer at once, mostly heavies. Cultist Chaos: any enemy, health 60-210%. Oops! All Imps: only Imps, five times as many. Piñata Party: mostly Maykr Drones. | UAC Patrol; Sentinel Training; Slayer's Path; Hell's Vanguard; Icon of Wrath; Gore Nest; Gladiator's Gauntlet; Cultist Chaos; Oops! All Imps; Piñata Party; Custom |
 | Early Intensity | Auto | Choose how tough randomized fights should be near the start when Enemy Count is Auto. | 1–10000; Auto |
 | Late Intensity | Auto | Choose how tough randomized fights should become near the end when Enemy Count is Auto. | 1–10000; Auto |
 | Density | Auto | Choose how many enemies can fight at the same time when Enemy Count is Auto. | 1–10000; Auto |
