@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -92,6 +93,7 @@ class BridgeSupervisor:
                 raise RuntimeError("This player already has a room connection. Close the other launcher before retrying.")
             self._profiles.add(self.profile_id)
         self._password = password
+        self.last_error = None
         self._intentional_stop = False
         self._emit_disconnected = True
         self._failure_emitted = False
@@ -104,6 +106,7 @@ class BridgeSupervisor:
                 "DOOM_AP_PASSWORD": password,
                 "DOOM_AP_CONFIG_FILE": str(self.config_path),
                 "DOOM_AP_APPLICATION_DIR": str(self.application_dir),
+                "PYTHONIOENCODING": "utf-8",
                 "PYTHONUNBUFFERED": "1",
                 "SKIP_REQUIREMENTS_UPDATE": "1",
             }
@@ -117,6 +120,8 @@ class BridgeSupervisor:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 bufsize=1,
                 cwd=self.application_dir,
                 env=environment,
@@ -147,26 +152,60 @@ class BridgeSupervisor:
     def _read_stream(self, stream, structured: bool) -> None:
         if stream is None:
             return
-        for raw in iter(stream.readline, ""):
-            line = raw.rstrip("\r\n")
-            if structured and line.startswith(EVENT_PREFIX):
-                try:
+        source = "stdout" if structured else "stderr"
+        reported = set()
+        while True:
+            try:
+                raw = stream.readline()
+            except Exception as error:
+                failure = {
+                    "code": "bridge_read_failed",
+                    "message": f"Could not read bridge {source} ({type(error).__name__}).",
+                }
+                break
+            if not raw:
+                return
+            try:
+                line = raw.rstrip("\r\n")
+                if structured and line.startswith(EVENT_PREFIX):
                     event = json.loads(line[len(EVENT_PREFIX) :])
                     if not isinstance(event, dict):
-                        raise ValueError("Room connection stopped. Retry, then select Help -> SAVE SUPPORT REPORT.")
+                        raise ValueError("Expected a bridge event object.")
                     self._accept_event(event)
-                except Exception as error:
-                    self.last_error = {
-                        "code": "invalid_bridge_event",
-                        "message": self._redact(str(error)),
-                    }
-                    self.state = BridgeState.FAILED
-                    self._failure_emitted = True
-                    self.event_sink({"type": "setup_failed", **self.last_error})
-                continue
-            redacted = self._redact(line)
-            self.logs.append(redacted)
-            self.log_sink(redacted)
+                else:
+                    redacted = self._redact(line)
+                    self.logs.append(redacted)
+                    self.log_sink(redacted)
+            except Exception as error:
+                self._record_reader_error(source, error, reported)
+
+        with self._lifecycle_lock:
+            if self._intentional_stop or not self.running:
+                return
+            if self.last_error and self.last_error["code"] == failure["code"]:
+                return
+            self.state = BridgeState.FAILED
+            self._failure_emitted = True
+            self.last_error = failure
+        try:
+            self.event_sink({"type": "error", **failure, "technical_message": failure["message"]})
+        except Exception as error:
+            self._record_reader_error(source, error, reported)
+
+    def _record_reader_error(self, source: str, error: Exception, reported: set[str]) -> None:
+        message = f"Bridge {source} reader error ({type(error).__name__})"
+        try:
+            message += f": {self._redact(str(error))}"
+        except Exception:
+            pass
+        if message in reported:
+            return
+        reported.add(message)
+        self.logs.append(message)
+        try:
+            self.log_sink(message)
+        except Exception:
+            logging.getLogger(__name__).warning("%s", message)
 
     def _accept_event(self, event: dict[str, Any]) -> None:
         event_type = event.get("type")
@@ -243,12 +282,12 @@ class BridgeSupervisor:
             if emit_disconnected:
                 self.event_sink({"type": "disconnected", "intentional": True})
         else:
-            self.last_error = {
-                "code": "bridge_exited",
-                "message": "Room connection stopped. Retry, then select Help -> SAVE SUPPORT REPORT.",
-            }
             self.state = BridgeState.FAILED
             if not self._failure_emitted:
+                self.last_error = {
+                    "code": "bridge_exited",
+                    "message": "Room connection stopped. Retry, then select Help -> SAVE SUPPORT REPORT.",
+                }
                 self._failure_emitted = True
                 self.event_sink({"type": "setup_failed", **self.last_error})
         self._stopped.set()

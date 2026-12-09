@@ -1992,7 +1992,7 @@ def write_support_bundle(
 
 
 class LauncherDoctor:
-    VERSION = "0.7.3"
+    VERSION = "0.7.4"
 
     def __init__(
         self,

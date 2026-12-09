@@ -1953,11 +1953,9 @@ class LauncherUI(QMainWindow):
         self._refresh_help_room_package()
 
     def _run_setup_action(self) -> None:
-        if self._setup_state in {"install_needed", "update_required"}:
+        if self._setup_state == "install_needed":
             self._prepare()
-        elif self._setup_state == "package_failed":
-            self._prepare(force=True)
-        elif self._setup_state == "package_incompatible":
+        elif self._setup_state in {"update_required", "package_failed", "package_incompatible"}:
             self._prepare(force=True)
         elif self._setup_state == "failed":
             self._show_page(4)
@@ -2290,7 +2288,9 @@ class LauncherUI(QMainWindow):
         try:
             started = self.controller.reinstall_setup(generation=generation) if force else self.controller.prepare_setup(generation=generation)
             if not started:
-                self._append_log("Setup is already active or room is unavailable.")
+                message = "Room setup is already active or complete, or the room is unavailable."
+                self._append_log(message)
+                QMessageBox.information(self, "Room setup", message)
                 return
             self._set_setup_state("updating" if self._setup_state == "update_required" else "installing")
         except Exception as error:
@@ -3585,7 +3585,9 @@ class LauncherUI(QMainWindow):
                     self._append_log(f"Injector stdout: {stdout[-500:]}")
                 if stderr:
                     self._append_log(f"Injector stderr: {stderr[-500:]}")
-        elif kind == "disconnected":
+        elif kind == "disconnected" or (
+            self._room_connected and kind == "error" and event.get("failure_domain") == "archipelago_connection"
+        ):
             self._connection_pending = False; self._room_connected = False; self._set_connection_controls(True)
             self._chat_pending_text = None; self._set_chat_enabled(False); self._set_hints_state("disconnected")
             self.uninstall_button.setEnabled(False)
@@ -3602,7 +3604,11 @@ class LauncherUI(QMainWindow):
             for key in self.statuses:
                 self._set_status(key, "waiting", self.COLORS["muted"])
             self._set_setup_state("disconnected")
-            self._set_home("SESSION ENDED", "Update room details or reconnect.", "JOIN A ROOM", "OFFLINE")
+            if kind == "error":
+                self._append_log(str(event.get("technical_message") or event["message"]))
+                self._show_connection_failure(event)
+            else:
+                self._set_home("SESSION ENDED", "Update room details or reconnect.", "JOIN A ROOM", "OFFLINE")
         elif kind == "connection_lost":
             if self.connection_badge.text() == "RECONNECTING":
                 return

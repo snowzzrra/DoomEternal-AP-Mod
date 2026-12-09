@@ -89,6 +89,11 @@ _BY_CODE = {
         "The server closed the connection before you could join.",
         "Retry once. If it continues, ask the host whether the room is running and select Help -> SAVE SUPPORT REPORT.",
     ),
+    "bridge_read_failed": ConnectionFailure(
+        "closed", "Room connection interrupted",
+        "The launcher could not read the room connection.",
+        "Reconnect to the room. If it happens again, select Help -> SAVE SUPPORT REPORT.",
+    ),
     "malformed_server_data": ConnectionFailure(
         "malformed", "Room data could not be read",
         "DoomEAP could not read the room settings.",
