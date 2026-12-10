@@ -14,7 +14,7 @@
     "sha256": "17175ca35b78a559f8250ec67838c59914de51fed7cfb72ea4017f3b93c9f0b5",
     "size": 18713969
   },
-  "room_resource_input_fingerprint": "3040db831107a6f9d33d78ec448ce031832f7358e0ce7368acaa47c2a734aa19",
+  "room_resource_input_fingerprint": "65303595487bc7d0a8bec76aa52b4153714639efeacdb6243b89ddc3ce715728",
   "schema_version": 1,
   "source_hashes": {
     "content/catalog/actorpopulation/default_iconofsin-282d6be564ae.decl": "77c53e5b6b92d5f242bc219957fab4860f6d7e57ddba35e0d202350859ad1903",
@@ -226,7 +226,7 @@
     "doom_eap/content/challenge_enemy_targets.json": "1df45f70961f01ddc617baf1f4f601311bb799687946ecf95c6ecb5106008dbd",
     "doom_eap/content/compiler_identity.py": "bf117579d0d630c37552edd995472dece18061fe4c5d686d78b40ce401391542",
     "doom_eap/content/content_catalog.py": "7f201d1be891654ffc0dab1fc8091e79e5c3cfd95a3310f6933a98023d6dd7a0",
-    "doom_eap/content/enemy_options.py": "188ea3dd022ccd70b33df3fd5fb8e9ef43cda5e7985da645a863da7c144d8643",
+    "doom_eap/content/enemy_options.py": "5636edfa382e6d8279e9c3d726e98bd2beaeefb84b27dedf094b0ba6739364b5",
     "doom_eap/content/enemy_plan.py": "d918ba616f488282a31d7ecea3877501f82425dd04dcc55b96f218bc6229df45",
     "doom_eap/content/enemy_species.json": "ecde16a8ac8e11918dc9ef1320891061fd00cad2f9971cecc7a7455674bac2cd",
     "doom_eap/content/enemy_species.py": "61dfff696c387ccb85c3520d6730a7de48cad056734d018ddbe4ff50121b2ea7",
@@ -264,8 +264,8 @@
     "doom_eap/contracts/save_observation.py": "1bcbd25cf9e70c028b9d58981c9c94ee1807add2f6ae384dbc79744f4eebd5a3",
     "doom_eap/contracts/source_bytes.py": "9a9c41e4d61d7c84e4cf16167bcb36c3f6403f44334d52c6dfdc0ccda356bcba",
     "doom_eap/contracts/tag_prerequisites.py": "76f605b03424824de269aaa4fed88425e950f0d687a09095dcdd5d8e73cad907",
-    "doom_eap/launcher/launcher_core.py": "8917d0b2e53c66b6e65ce16ae6e129fcabcb17d938b185fab0e6b3f9e513acf5",
-    "doom_eap/runtime/context_registry.py": "62eed4ff8149b5890f824f282fcb1e8d6dbbf36e32fecf05684b95e835bd1670",
+    "doom_eap/launcher/launcher_core.py": "1937e2790e91bf787b238bdd6ee3088a31025821848ae74a13df6b3c29461c0b",
+    "doom_eap/runtime/context_registry.py": "6dacab714dfeb6141f2fab280bf65d06bcb5eb0f72d83da1bef62b799b6ffcd0",
     "doom_eap/runtime/save_records.py": "96065b79896e964c47e5855c4035b1eb3ea13b56c0bcb7025b0593c25955a106",
     "manifests/e1m1_intro.json": "5dde4f9f0e0c7b67000e134ee0225a43b3cb2f7a72efb075536036d382ab717f",
     "manifests/e1m2_war.json": "da4df54ec87b8817f866d62adb55fc00edb67a99fe2a7320ffd117f0d695a687",
@@ -453,7 +453,7 @@
   },
   "source_state": {
     "apworld": {
-      "base_commit_sha": "353f72bb4f174532e5c60f7948f4877e57d21b0c",
+      "base_commit_sha": "631598f5aae71e3bafb97913fa6c6ab546e0ff8e",
       "source_state": {
         "byte_contract": "exact_file_bytes",
         "files": {
@@ -629,9 +629,37 @@
             "sha256": "0091153010a3e283cad155f6bcd93449c4c8f349c4f29f61f56e49c4fa6298d1",
             "size": 316
           },
+          "archipelago/.ruff_cache/0.9.9/11575797983531119444": {
+            "sha256": "2b134a29d4a17ab05412de45edb4a6c210c695aec3fb06cbcbd982a1121dbf44",
+            "size": 36839
+          },
+          "archipelago/.ruff_cache/0.9.9/13106911747812617540": {
+            "sha256": "522f8975a630b827e1bf3287d954a8360127c80c095fa2d8b4730ac745af00ca",
+            "size": 3273497
+          },
+          "archipelago/.ruff_cache/0.9.9/13561608360853339515": {
+            "sha256": "067a95012e83beafaeb9b2d6b0c4e795017ea76394c57d047975323265f35607",
+            "size": 1658329
+          },
+          "archipelago/.ruff_cache/0.9.9/15146773799790009569": {
+            "sha256": "c168d27e5eacbc7addb089baff8484ed52ac462e789fbb5c37b06b4a953ffa05",
+            "size": 125
+          },
+          "archipelago/.ruff_cache/0.9.9/152023916986605085": {
+            "sha256": "6ae1f258896a497c52945cbbe8cdac5607803c1799c7b9110053c479d710e55e",
+            "size": 85836
+          },
+          "archipelago/.ruff_cache/0.9.9/2603930474901713659": {
+            "sha256": "fe57a2afd9513d5cff1e603d13bdf6773ba4be18ff41a97ae9eaa842a608b2c4",
+            "size": 928
+          },
+          "archipelago/.ruff_cache/0.9.9/3707534151904910126": {
+            "sha256": "067f8e4bf432e21bfc698f23ccfd6ede7bc7db6135f5cf0a763f84fac585f347",
+            "size": 364667
+          },
           "archipelago/.ruff_cache/0.9.9/5055661251161764872": {
-            "sha256": "0f1d4d066c84339e50a825684fb532292395f8c4cf9759a1aed029824d2ff467",
-            "size": 516
+            "sha256": "0072d0474cbe38cdc2b799b048a90254885d3db00692802b6c87e59689c4abe7",
+            "size": 1533
           },
           "archipelago/.ruff_cache/CACHEDIR.TAG": {
             "sha256": "5953156d7e0c564a427251316eaf26f8870e6483ae2197f916b630e4f93e31ae",
@@ -660,6 +688,14 @@
           "archipelago/.serena/project.yml": {
             "sha256": "143730d0ec37198d8973158b5d4e670d0794a9eb48cfb75e3849734d1a545ddf",
             "size": 11207
+          },
+          "archipelago/.tmp/accept-doom-world.log": {
+            "sha256": "4f51aa88a338ce8b5e2b5f579a6ec35c68528a3bb6f52cf8c4ceef8aca844fd2",
+            "size": 62
+          },
+          "archipelago/.tmp/accept-initial-status.txt": {
+            "sha256": "0cbad8ad64d054a1b0b69f9cfe80130c8afebfbfa0def2f9648759f0e4a4bcf1",
+            "size": 1172
           },
           "archipelago/.tmp/acceptance-test-before.py": {
             "sha256": "cbc03e3dde3842d32e86332721ba27c519a646b11259c36098aae4a3c858cbeb",
@@ -805,6 +841,10 @@
             "sha256": "a9b86d101b1b61175e974ace9b81f46f050572dc55c2ff5ed6247efdd103c72f",
             "size": 4786
           },
+          "archipelago/.tmp/projection-sync-collection.txt": {
+            "sha256": "46cf9699391d5d646650f8d244994317c35312aaf67e3a7ddbc39da0eb47c581",
+            "size": 22176
+          },
           "archipelago/.tmp/reconstruction-tests.log": {
             "sha256": "401cd9b6a4ea2d1b0db1a5bbf51b624a86e237da5e282b9b06205ccb34a668bb",
             "size": 1288
@@ -886,8 +926,8 @@
             "size": 23595
           },
           "archipelago/BaseClasses.py": {
-            "sha256": "bdbbcfe5fd50fa0ab95f676a68a65944851b599643ddc5f870d4bb9c0d36b545",
-            "size": 92218
+            "sha256": "14cf5ba27eb20773bc7ec903db1977425034fc2cf61b8c3b5f292a83e25e0402",
+            "size": 94219
           },
           "archipelago/BizHawkClient.py": {
             "sha256": "b0129296b08e026f295ec471df2f4c1a2cf86298a4ea5d3ba1ec50245c920e44",
@@ -2106,12 +2146,12 @@
             "size": 114119
           },
           "archipelago/data/client.kv": {
-            "sha256": "383663f9e83c7a9c067bf3d717601861dc5b2eac277ced26494854b19f019952",
-            "size": 7244
+            "sha256": "42491f311ca2a58fffe16c5b7dd2a91b1affa62acc073b12cf16d6318926249e",
+            "size": 7489
           },
           "archipelago/data/default.apsprite": {
-            "sha256": "e453eb9603d5ebc28bb00fe44013060670c214e5b8593ec74a314c6b7f009d6e",
-            "size": 121
+            "sha256": "e4468209ca72ba7d8e67b873af37c91dc6a9542199dcfee5df485036c8a835e4",
+            "size": 127
           },
           "archipelago/data/discord-mark-blue.png": {
             "sha256": "b2939df5a48f422fc9d62f270c182f07b5fd5a7a334478ea73af4fdb5eb12d3b",
@@ -2126,8 +2166,8 @@
             "size": 37921
           },
           "archipelago/data/launcher.kv": {
-            "sha256": "9dd2b7c4facc92ad67b599a4231d88de5fecd666f00605a0d87574aeeac0b4e4",
-            "size": 5558
+            "sha256": "783b12b24b2f8d432cfa0b14bbc79329f89128f29365a222f8c1c6df92444904",
+            "size": 5749
           },
           "archipelago/data/lua/base64.lua": {
             "sha256": "5758afc3e1115513ee4c9aea3236854178d52aadb9110a9ffa04540561c33d14",
@@ -2138,40 +2178,40 @@
             "size": 3098
           },
           "archipelago/data/lua/connector_adventure.lua": {
-            "sha256": "d76da65acf2e8886e3e8561cc8e82d2e51361104c87697d44e915045e6abac09",
-            "size": 29099
+            "sha256": "b1a17bfc5aae88fdaa3e23195152b5d4082de4d42e6c6f2a5e3b06442497a4f5",
+            "size": 29837
           },
           "archipelago/data/lua/connector_bizhawk_generic.lua": {
             "sha256": "38071b4ab9f1615bbdf1e7872a8078c7038020864d45af09eb9be6e268284064",
             "size": 18781
           },
           "archipelago/data/lua/connector_ladx_bizhawk.lua": {
-            "sha256": "329e34f79bdc0fd39b4a637df9454671721bb4ea4df4ecab72fe1238b949ccdc",
-            "size": 6293
+            "sha256": "f296e56813772c99e2a1683bc2a1a1d91181f2abff5a2e6d336e977f52d37ae6",
+            "size": 6438
           },
           "archipelago/data/lua/connector_mmbn3.lua": {
-            "sha256": "79f60b748dfa73bec51e0dbf0b6c152aaf2479deec913e162db1f502906ba79d",
-            "size": 18413
+            "sha256": "86d43068aa00ac1f5d6e8746c49663c75656b2e42af0727b4f70e4d732586acb",
+            "size": 18917
           },
           "archipelago/data/lua/connector_oot.lua": {
-            "sha256": "b407e9c8dcb2048ea28317f74d63d00f74158f415819885e19d954ffb08c1f0f",
-            "size": 88703
+            "sha256": "c0422f7179a0f533e6c1d200299a536a8a7df773f1be329e2258cf2e20ca7dc3",
+            "size": 90601
           },
           "archipelago/data/lua/connector_tloz.lua": {
-            "sha256": "573d077612616d1b21b4ea1ebe23f87c29e1868deb4b67aae527fc9bb61054f0",
-            "size": 18143
+            "sha256": "bb9d82a436153eaa17b4c4c6c6d6894e4f71db68bd6e041a08e742ef2d17c36b",
+            "size": 18760
           },
           "archipelago/data/lua/json.lua": {
-            "sha256": "b83dffeb86687c69e8fd9e3701387504b1d5fdbb461ec67193fdd56fa19423bf",
-            "size": 8977
+            "sha256": "f0fa4a5a36daa79673cc6841eac48a5c8e43ec52095efdd3aec19acd81e60f5d",
+            "size": 9356
           },
           "archipelago/data/lua/lua_5_3_compat.lua": {
             "sha256": "e1a14f7d5b2f07dec1d0a3e6bcc38ab57cdc0a220ee132873ec30fb2af602ba9",
             "size": 187
           },
           "archipelago/data/lua/socket.lua": {
-            "sha256": "e416ecea1ac9f050d2e6fd89ba8a5a4b8cabfa21826280c2dac36c89ed1e580b",
-            "size": 5743
+            "sha256": "295501525fd5be71637a8d7fbda94b83bbf4589a355ee7a88e0b40537fca46a7",
+            "size": 5938
           },
           "archipelago/data/lua/x64/luasocket.LICENSE.txt": {
             "sha256": "5f659148241cb69165230ae22315341d4d4a0740a4635fbc232c02704157942e",
@@ -2206,180 +2246,180 @@
             "size": 594
           },
           "archipelago/data/options.yaml": {
-            "sha256": "e9cb7275277f68e4768a3aaa40396fbc0c36df900442df569e9cd66f722acd58",
-            "size": 3831
+            "sha256": "5c35eb23c724b4edc32d7280fb75c93cef27d63ac8a0b1e13b805a634f27bdd7",
+            "size": 3929
           },
           "archipelago/data/optionscreator.kv": {
-            "sha256": "f521b3a642c3a652fed5c55b304eafda74fa5161cc593dc0e3dbb6b8b1284b5e",
-            "size": 4539
+            "sha256": "10482c7cad06a73748ffaea0af3bc3f5b18f835f2695521033a5c41a0933b262",
+            "size": 4713
           },
           "archipelago/data/sprites/alttp/remote/.gitignore": {
-            "sha256": "240a3e0d37d2e86b614063f5347eb02d4f99ca6c254de6b82871ff8d95532a7d",
-            "size": 14
+            "sha256": "4bb38be6d6d9ef0d2f9bcc339850ff48d821eccfa739369402b354c9ba946ea2",
+            "size": 16
           },
           "archipelago/data/sprites/ladx/Matty_LA.bdiff": {
             "sha256": "80d53b9832da238ce0e0f9720acb0898ee590e83b49b54c6e54001922a539bfc",
             "size": 4433
           },
           "archipelago/data/tiles/JK.json": {
-            "sha256": "7c76b6644047261e8ae5de48fc78dc363087c54659acc21c7cd45038eb6bde1c",
-            "size": 678
+            "sha256": "f6ce3113df566149def0a7bb88474089e6ea7117ec9f585d88c518ba015c6932",
+            "size": 746
           },
           "archipelago/data/tiles/LTTP.json": {
-            "sha256": "f48aac47e9a14a0734486abba45e0f7ee6c1cb56499f173c84835326f3422bd7",
-            "size": 798
+            "sha256": "8707a8c629df4280f80660238f795249fa750d5f82e2451d698dc983d914dbb2",
+            "size": 878
           },
           "archipelago/data/tiles/NO.json": {
-            "sha256": "3810151c585b567a8fa0dc32fb9ece1a7e8fa17e95f47d70bc52c5c3f84df3a3",
-            "size": 838
+            "sha256": "e82844f8ce092c7c8848aad8f97f6576c54cc75850c4b9348b97ea4dca6d3be8",
+            "size": 922
           },
           "archipelago/data/tiles/TILE.json": {
-            "sha256": "57c298ec4be63d7e68bd4b79a128b0b366e7795ab51c449d53a1ce9e9b50f7ee",
-            "size": 838
+            "sha256": "e5196bf74af0a87261ca11bcb509f5a9acf1f4a4eecc5f5b301af0cf4c0f21ea",
+            "size": 922
           },
           "archipelago/data/tiles/YMCA.json": {
-            "sha256": "df29484f3caa782bb4b872d050d6a7d5ca426ffc3497b124ecd1b4cfde183702",
-            "size": 918
+            "sha256": "1c507a8a99a93eff71619495c3e2811be56273d24c9fbdadda8b8d2086f8b626",
+            "size": 1010
           },
           "archipelago/data/tiles/arrghus.json": {
-            "sha256": "34e941ff1048bcd6c112c9032a2b56e3ba08ea85e2e3fe251a036c56b2a3ecfd",
-            "size": 918
+            "sha256": "eccb5cba15f704d3600d0ea7e6b5c66e855d3984e6147af3c4fc2a42fa6f7f72",
+            "size": 1010
           },
           "archipelago/data/tiles/bomb.json": {
-            "sha256": "a76991c19cd2e5bed043897dbfa37c22abf77e1395b49d0193efd146686397b0",
-            "size": 718
+            "sha256": "bac909eae9bbb89e73cf1d6a9f231546466ab8a3876b43b49fd14a188b443771",
+            "size": 790
           },
           "archipelago/data/tiles/boot.json": {
-            "sha256": "765e7656c5044f4f8f4484fb36cd63e4ccd329385faebc8e3bc494617ea36b9d",
-            "size": 918
+            "sha256": "f2bd28b950943efa293991e65fce697d3494b8d45e6eecf5f9e167be6eaca05c",
+            "size": 1010
           },
           "archipelago/data/tiles/clown face happy.json": {
-            "sha256": "66a42e1f36ce0fd25aa7b00de146b13e3b6e444daa66552d0a26797287756cab",
-            "size": 918
+            "sha256": "663bdc9866957fc5afbb38c5f189822795826107aa82ac475922e4c71cb56c1e",
+            "size": 1010
           },
           "archipelago/data/tiles/cowboy smile.json": {
-            "sha256": "2e13f843368192de24eba18b3b9c140f7910ffbf0c45ccfaca5e8ab8617fd4cb",
-            "size": 838
+            "sha256": "1dcd51d498522c7ea1ee373a5cc32c930540cc5f6d435e087af6c8d4c743edaf",
+            "size": 922
           },
           "archipelago/data/tiles/creeper face.json": {
-            "sha256": "da89d3697cd87e0b76b2670bcf6a4b9b7bc9d8fd7e2a231f6ee623ebc84f9d19",
-            "size": 758
+            "sha256": "c79377af296d9f5c3509b5b502943f8c15161d9b56ab5bbe4c2bd2b458a5c178",
+            "size": 834
           },
           "archipelago/data/tiles/dollar sign.json": {
-            "sha256": "730d2936be148f6d9d7692666c9b3f68270eaa2f24b7b38b177e6a105afe6b3e",
-            "size": 878
+            "sha256": "c03e5669032b56234b9056a5065b0cadb93ef6d04cd507863b7bcdee5a46b763",
+            "size": 966
           },
           "archipelago/data/tiles/generic happy face.json": {
-            "sha256": "95420b78ebcee6df317ebcc2e958e352f73dcd8eefadab4e1668225028f1b429",
-            "size": 918
+            "sha256": "a9e7cd5d3e4c4be02f83e89f15038fbe21f2a46b8e7cf713e18aefaab6ba69f6",
+            "size": 1010
           },
           "archipelago/data/tiles/heart soft.json": {
-            "sha256": "85ce764991e6996b39391b858758354d4e5d30f017f6f62b474871e655c3860c",
-            "size": 758
+            "sha256": "6f668de1211284daed826bdf2eb311d84b3d9eaa41dff4dac80eabaa14aa6410",
+            "size": 834
           },
           "archipelago/data/tiles/heart.json": {
-            "sha256": "06df86cea99ee0863660e2f8bc96d2e0e424a8933c8d9a3b108cb679e95f8f27",
-            "size": 678
+            "sha256": "81bdc6730284c7416304a4f8afddb1092bb2416b19837cf7ae0174dcb5b498aa",
+            "size": 746
           },
           "archipelago/data/tiles/javalogo.json": {
-            "sha256": "cebf09b38b95632f6a2c9f32021196257f2964b92d67197a06d13a89cccc002e",
-            "size": 838
+            "sha256": "4d3d55231fa5a3afe74fc96dfa9afc67e96f04a75d49ad3153838a1e4ca05d6c",
+            "size": 922
           },
           "archipelago/data/tiles/kitty.json": {
-            "sha256": "89b09c51d9b1afcfcb0ae53270ff705f522fc3d191d79d916e9db16788dc4033",
-            "size": 918
+            "sha256": "62bd5bb7e7eb3705427decc471895b9757ffa83fee4020dcf18c7039cf2bd6b8",
+            "size": 1010
           },
           "archipelago/data/tiles/mario mushroom.json": {
-            "sha256": "adfe6a2350363a5bf53d0b0077fc3a7c6dfa8eda8157dcbfdaa623005163d0cc",
-            "size": 878
+            "sha256": "738454fd553488dba58fe8de35c3bf6a48ac0b9c9a4245af5abddc43dffcd4e3",
+            "size": 966
           },
           "archipelago/data/tiles/metroid.json": {
-            "sha256": "0c042685740760cc4d71c492698de087d10c005747fb9e832e599f84d20f885a",
-            "size": 918
+            "sha256": "ff1cee64b3fc62223b17af42225210adbf3db21df331fba2fe0d08512cffb388",
+            "size": 1010
           },
           "archipelago/data/tiles/moldorm vertical.json": {
-            "sha256": "c362debad944f96d0582bb7377744ad65b827b12e5863bf914ff493074af78b0",
-            "size": 918
+            "sha256": "b098512433e87a35659627d1c0daa4eacd77705ac443093fb31ec82b7de906d1",
+            "size": 1010
           },
           "archipelago/data/tiles/moldorm.json": {
-            "sha256": "5f2d1be41e301ce2ac2f762a1ad45ef5f6f76a03e4d91ed5f35730af3e9ee206",
-            "size": 918
+            "sha256": "ee60946b7e54f16a2192670d75538915244cd24245ef6f0efc4866a030f62784",
+            "size": 1010
           },
           "archipelago/data/tiles/panda shocked emoji.json": {
-            "sha256": "eb4ae27e5554c612ee46c030945e342d02a1a3d175f9244c377cfd7c506408a4",
-            "size": 918
+            "sha256": "732c2c2adc0cae7c579287cd0a4c1de30ea606447d548d2f7fbfc43cd8184ba7",
+            "size": 1010
           },
           "archipelago/data/tiles/panda thinking emoji.json": {
-            "sha256": "3b7bf8d25338f3a54c3c3de820892a58f2f8b6259ab2d8d8312f193e3269aae6",
-            "size": 758
+            "sha256": "753a7e96221f985e18f5b6bbeb5a12e9c028c7a7b28cc438a18a8a5ff1011a73",
+            "size": 834
           },
           "archipelago/data/tiles/pokata and ender key.json": {
-            "sha256": "2f3ca5fedcf3a244e2b6ef78ce1c912c601b3df1e3346847cd6ccb0f820fbac3",
-            "size": 798
+            "sha256": "5bcb47c638b4596dda78e5a64eb65d6dd8143cb99fb419c34fa9ae7ead074f81",
+            "size": 878
           },
           "archipelago/data/tiles/pokata key.json": {
-            "sha256": "86c4081fd5647989fde90a7ae4f7f8a87e909bc50992c4d802ad46e3ef6f7f8e",
-            "size": 878
+            "sha256": "fe7fb02e8b98d23c9799b12bee8197c52eed22a1830c9a3364ef3f4bfb01dc56",
+            "size": 966
           },
           "archipelago/data/tiles/rupee diagonal.json": {
-            "sha256": "ff0c16dbdf17d6254f1ada55141d12af631d89888c5069c6bdec916ba3afacb7",
-            "size": 878
+            "sha256": "271b8436c58e8af5816f1770f2d023b9736c0c1f1d2e6ac72ae6a28b1d129eab",
+            "size": 966
           },
           "archipelago/data/tiles/scream emoji.json": {
-            "sha256": "12eb932707371d446cb1fb6b3c71dab7efd0ccbde005f23ab4f644f75cf2d76e",
-            "size": 918
+            "sha256": "d855c1643709e9d922be5bce8c574de3bd4577edd8530c8c4eadf386d3168592",
+            "size": 1010
           },
           "archipelago/data/tiles/screw attack.json": {
-            "sha256": "059096138534f0aed1067cf6e8dc4e391586d73e976ea707e4cb700139648672",
-            "size": 918
+            "sha256": "fe6d5d721eaa2796590b809692113da03fdbfd48e5efc63d797b2f6cadc10df8",
+            "size": 1010
           },
           "archipelago/data/tiles/space invader metroid.json": {
-            "sha256": "7c2ffc5d405cd921b7ade2f227e5e8a54ac01ea1d7bf120f831eb983381c5f97",
-            "size": 838
+            "sha256": "8725f8b3387acf4be56423c798c2e048021d34952771fd5873c6942483f5deb7",
+            "size": 922
           },
           "archipelago/data/tiles/sword.json": {
-            "sha256": "49605e7e78033b7db3eb391d13bcef67a432d3af7ea1d021be55de4b6ef2b27a",
-            "size": 838
+            "sha256": "e3aca876701173e780a503ddfca70f2b4b2f03476131f9627c8abf9cfaf3ca84",
+            "size": 922
           },
           "archipelago/data/tiles/thinking emoji.json": {
-            "sha256": "9362632fbcc6ce33f0288cf6a29e40eab870610ce181bd5dcebb6126bdb6cf60",
-            "size": 638
+            "sha256": "1177ee802eabc7f3de4975fbfa4bcb90df17ba1597f02181cf21153fce919758",
+            "size": 702
           },
           "archipelago/data/tiles/tile shaped tiles randomish.json": {
-            "sha256": "7fee5609761a776092ca79bbf371dc8407bcdc0f9d96bff7c374da301c007ad5",
-            "size": 918
+            "sha256": "f9b2188cd294e3fcbc28b26f7fae35680093ba70fabce770abfaa5718a12a05b",
+            "size": 1010
           },
           "archipelago/data/tiles/tile shaped tiles.json": {
-            "sha256": "5f3a085310b648475b9043b3984accf3e57c03749ecde178f35443b462c892fa",
-            "size": 918
+            "sha256": "1e3e05ec3222a492809982e424bd356332d462bd3548bafd7de20f5213e9d089",
+            "size": 1010
           },
           "archipelago/data/tiles/triangle.json": {
-            "sha256": "92f4728c6d8b25ac2edf0cd23cbd4ed598bd4e13f8604b4c640cb015f8860d83",
-            "size": 678
+            "sha256": "a576f32d5d87257e0866e1d7a89516a9aa3afe0b340bc2aaebbd82c910b592bb",
+            "size": 746
           },
           "archipelago/data/tiles/triple triforce.json": {
-            "sha256": "4e2c0ce5cfb578a6b83c3bc148715f79053d14548eea4dc2c397fbe08583e15c",
-            "size": 518
+            "sha256": "b3c8faf1beecdaf9a775e62c64d1ad3e214f9c794ee477fd8e09451dedc05ceb",
+            "size": 570
           },
           "archipelago/data/tiles/vanilla wrong order.json": {
-            "sha256": "5a424c2a963741c9be0a44a7963ed28dd0bbbef7d9ef4da450cfd7146a72600a",
-            "size": 918
+            "sha256": "257d2fdb052337ba3f3247cf7ce6ab5a12a7790accd9419588039fd036590f67",
+            "size": 1010
           },
           "archipelago/data/tiles/vanilla.json": {
-            "sha256": "e85c77b1b8fd25732a35761fe3f98292e0ef7f355d7849501c5d7a4bdb1cb335",
-            "size": 404
+            "sha256": "f649eadcd39f45c95bcc47a3588468abe8807cee644f109b70afc40d11efa9f8",
+            "size": 430
           },
           "archipelago/data/tiles/z1 dungeon 4.json": {
-            "sha256": "fe7d7701829445d1ca21b2b5463be26323cca9d91c40911096df8bf9d4bb4d6e",
-            "size": 799
+            "sha256": "ad1692aeeee771d522083e8a75d6806dae5da7794b02b4b869dfc187dfe1ef52",
+            "size": 880
           },
           "archipelago/data/tiles/z1 dungeon1.json": {
-            "sha256": "d1f1958b8cd96346bcee56e4284f9aaa8b349caa73d548a48aadc8ded9bc2d37",
-            "size": 718
+            "sha256": "2efb7133eb76d3b41721e881e65542d250bf4ecf35b03de589d9eec959f932b3",
+            "size": 790
           },
           "archipelago/data/tiles/ze.json": {
-            "sha256": "b0238cd5c102613b7086c0be2bc63fe856f956cea9ee19810e76611645498089",
-            "size": 838
+            "sha256": "5ce7e7542cbdc671d486065db924adc95fdea7256b4c7f2e2635a0ae74002faf",
+            "size": 922
           },
           "archipelago/data/yatta.ico": {
             "sha256": "fa1abf70dc63c67eeeecb5a85bc92fee3d9afc7f3da8b89a604df217059ff37b",
@@ -2561,13 +2601,29 @@
             "sha256": "ccda4e830630343f314eb1a9397dfd25897dce06297db9212c61636856044250",
             "size": 58570
           },
-          "archipelago/logs/DoomEternalClient_2026_10_23_10_52_26.txt": {
-            "sha256": "e062c0c3e5f9e58d8f9191089af0350fb32f7ce607b58fc266a1726634d16c26",
-            "size": 1703
+          "archipelago/logs/Generate_29168247417724559744_2026_11_28_20_03_31.txt": {
+            "sha256": "7d9cc8910aa2be1515ebc7ac1eb958206acdaabdb70382cd86600705487af04e",
+            "size": 21898
           },
-          "archipelago/logs/DoomEternalClient_2026_10_23_10_53_32.txt": {
-            "sha256": "7eef0fa046a50e2cccf1022e2b48b002de7921c952f04fc4d9f86eb50fb44efa",
-            "size": 759
+          "archipelago/logs/Generate_29168247417724559744_2026_11_29_00_58_04.txt": {
+            "sha256": "ed42890b8390fbcd5bbc8dcf40f69e8755443041933abc9cea0199b28416a543",
+            "size": 21875
+          },
+          "archipelago/logs/Generate_29168247417724559744_2026_11_29_02_55_00.txt": {
+            "sha256": "2d09114f5ca3821109b17e9e95024024dcbffa47d7666062b53638c2ce68f950",
+            "size": 1997
+          },
+          "archipelago/logs/Generate_37251944537164064034_2026_11_28_17_29_18.txt": {
+            "sha256": "94a93fdf54781dcdc56f2fae7e853b9714840440aa5692f8dfdb1faa541f7472",
+            "size": 21892
+          },
+          "archipelago/logs/Generate_430201351236842573_2026_11_28_17_30_24.txt": {
+            "sha256": "bc42256a90f1ac8fda11dd3f60a0a46812b8c55e7a8e1a789664e242c947d737",
+            "size": 21891
+          },
+          "archipelago/logs/Generate_98585449781287692058_2026_11_28_17_28_36.txt": {
+            "sha256": "968544d477c0b28a2cab4d70d2ed38c4ce08b439faa7b6055606aed39119646b",
+            "size": 21873
           },
           "archipelago/meta.yaml": {
             "sha256": "b18729f4ae2c3b0513395837955dc1a39f7cec8006b87a8ae57dd4c6eff7cc64",
@@ -2584,6 +2640,10 @@
           "archipelago/output/AP_74307728783842935183.zip": {
             "sha256": "1a2e9a74e34b0dbc0b8fe66d9e4a0252d82ffeec761bfb3b59e1657e60511ba6",
             "size": 6608
+          },
+          "archipelago/output/ks-ml-check/AP_18405833659587033032.zip": {
+            "sha256": "e3e966042242284c1a2a41d507128fd10d8e90c2cdf2e5df879b36cf90c2eec1",
+            "size": 372592
           },
           "archipelago/pytest.ini": {
             "sha256": "c3d6b1935ece5641473cf9d60aca1accce47238acec96240709bdef911b1632a",
@@ -2602,16 +2662,16 @@
             "size": 0
           },
           "archipelago/rule_builder/cached_world.py": {
-            "sha256": "75ea6dae7fe2de21ff2d3736503cd26ccdc29aa221461cf90cc033ac23cd6a2f",
-            "size": 7020
+            "sha256": "c50fe92598aa0921051ef6e3c9cf13e61dbb5cc580b5d1bd99f9d456018f50ab",
+            "size": 7166
           },
           "archipelago/rule_builder/field_resolvers.py": {
-            "sha256": "df7e749cb22906243d32a98a264d6c978e5cfa0500362f39bcffa2de61a4867c",
-            "size": 5935
+            "sha256": "738d2ecb62eb399a22ef7cca2b30e737b080d0b1a5de440b249041307f7d12bc",
+            "size": 6097
           },
           "archipelago/rule_builder/options.py": {
-            "sha256": "01fd54e435568f7f4969944acf5baa7d8babcecc5e919680e28341ad4942f9ba",
-            "size": 3372
+            "sha256": "669a3fe2ede95b84180f6b6b563dcd4788f19d3fcf726010bd75e8a152a3ac1e",
+            "size": 3463
           },
           "archipelago/rule_builder/rules.py": {
             "sha256": "914487363e60fa6b7c943387a458b6c56b2ad3aee1806566477496fdc32a1b6d",
@@ -4361,13 +4421,25 @@
             "sha256": "a9f2f86dbdbaa7ec118e970cba20e9fd4c66ee7e72c3d324f5d5fb1085d8b3aa",
             "size": 35
           },
+          "archipelago/worlds/doometernal/.ruff_cache/.gitignore": {
+            "sha256": "9e3a60f1e6ec4ae60215c11d54b171392745ec25e9dded433d5bd921363af316",
+            "size": 35
+          },
+          "archipelago/worlds/doometernal/.ruff_cache/0.9.9/1820766676687089373": {
+            "sha256": "ccbd67caff8fe37155e4100be7e5b0447638923cc4924b86e9873d9365400462",
+            "size": 119
+          },
+          "archipelago/worlds/doometernal/.ruff_cache/CACHEDIR.TAG": {
+            "sha256": "5953156d7e0c564a427251316eaf26f8870e6483ae2197f916b630e4f93e31ae",
+            "size": 43
+          },
           "archipelago/worlds/doometernal/__init__.py": {
             "sha256": "5bea9014c8500791739f2233524fa1ff905f248d52d5700e3076dca437ef2c2e",
             "size": 51252
           },
           "archipelago/worlds/doometernal/archipelago.json": {
-            "sha256": "00a65f49a80657e14e529bcfbe6c73ec34d4990fbcd9ed6dd94223157d577fd1",
-            "size": 126
+            "sha256": "59a990f491ede3cfd1888ed19bf1786af1f17dae8ba1ffe1a4002deaf5088b36",
+            "size": 134
           },
           "archipelago/worlds/doometernal/campaign.py": {
             "sha256": "01ecbaa91827a9981be256f2f89376a42f7326794880f05433f4770d777c8252",
@@ -4398,32 +4470,32 @@
             "size": 2454
           },
           "archipelago/worlds/doometernal/docs/setup_en.md": {
-            "sha256": "e5def760ac655a3763740eb6750b3e3ca16b447a4b4426bf4f4400693aacab06",
-            "size": 7760
+            "sha256": "9a85a968f2589f051fbbfe454fb2cf59e0272abd53039f52dfa53a5114020cea",
+            "size": 7896
           },
           "archipelago/worlds/doometernal/doom_logo.png": {
             "sha256": "fb6fd971c27abe314fa4c22f62df80ac007a918f474037f262b4486f156e240b",
             "size": 215140
           },
           "archipelago/worlds/doometernal/enemy_options.py": {
-            "sha256": "c987e9529a5fef288063e75f2436e064cd3df3abbfea52fb2e32ec842ae434ab",
-            "size": 15002
+            "sha256": "9a4a8ec0cbb1d1607f2ec414ba3e497131610cae16ab4ae5ad856b67324ea350",
+            "size": 15867
           },
           "archipelago/worlds/doometernal/enemy_plan.py": {
             "sha256": "8d187e574eb28b108ad329f40669798a6fefef50ff8a271cc1611e0cc82f6d86",
             "size": 9916
           },
           "archipelago/worlds/doometernal/enemy_species.json": {
-            "sha256": "9006eecfc1dd641ef6d160d6e27c7ee4f700e15d637a793e5c4591169599af25",
-            "size": 99508
+            "sha256": "ecde16a8ac8e11918dc9ef1320891061fd00cad2f9971cecc7a7455674bac2cd",
+            "size": 97068
           },
           "archipelago/worlds/doometernal/enemy_species.py": {
             "sha256": "6df38eb764adbca779e0aaf89057e2b5ca068dc6df3a5c5b1be97f8083167a73",
             "size": 6999
           },
           "archipelago/worlds/doometernal/fortress_economy.py": {
-            "sha256": "8ab11e90a57393e4fe315becc9bc4b7a5aa5dbd2a98b6a4f45ea86e5fc3f0aa8",
-            "size": 704
+            "sha256": "e73151ac4dff96b8e77ffae45eb93d413c75b899fb71c60dfc54c498fe05f19d",
+            "size": 719
           },
           "archipelago/worlds/doometernal/generated_content.py": {
             "sha256": "13aa780096f40fb8ec2d13a056ce0c320e0b1786f9ee2ebffac4c35c1a4b1d11",
@@ -4458,8 +4530,8 @@
             "size": 49085
           },
           "archipelago/worlds/doometernal/native_enemy_catalog.json": {
-            "sha256": "2170cbf822059894397fc38847c731d98877d3d081ef7d6dc13d7bc25f9c3629",
-            "size": 6544282
+            "sha256": "17563fd274fe9b39f4a94482d413c0eeb41e15c1a352bfa7b338d5b897c41149",
+            "size": 6544283
           },
           "archipelago/worlds/doometernal/native_enemy_plan.py": {
             "sha256": "a3cff9b13864cacd372b225d54d03158e0dc07cff0994f5047eef706bdd9f067",
@@ -4478,8 +4550,8 @@
             "size": 40544
           },
           "archipelago/worlds/doometernal/secret_encounter_timers.json": {
-            "sha256": "dcaf3ada6b414dab1850852698350fb6b45a2d2fbb15040c54096e2af42a4c50",
-            "size": 11466
+            "sha256": "376397784d5378a6d2c1f1578e4a1999230c20f87c1ff7ba00e4f7c428bd0806",
+            "size": 11120
           },
           "archipelago/worlds/doometernal/secret_encounter_timers.py": {
             "sha256": "7a8f9bb31f39c7dffbc9083a5a17113ddb5575444e1f963e1379feedd2840efa",
@@ -4494,8 +4566,8 @@
             "size": 2256
           },
           "archipelago/worlds/doometernal/vanilla_enemy_profiles.json": {
-            "sha256": "fb5cd861b444fe2969f1aac5a7f9bdf9d0ee08a9d78fc06ef5749c2b73ea9548",
-            "size": 7078443
+            "sha256": "94bb007a3ba532f38f50b67cb4f29b55a2c393ef235865aef963cd557403b03e",
+            "size": 7078444
           },
           "archipelago/worlds/doometernal/vanilla_enemy_profiles.py": {
             "sha256": "2c2b1e72e5a1e70a2123ccbb7bed36e64b8803f9bc524cc018ef034c5a4c1d0d",
@@ -4954,36 +5026,36 @@
             "size": 11488
           },
           "archipelago/worlds/generic/Rules.py": {
-            "sha256": "ab5af54f49f8831bc1bdf5ad068c2dad7b55efe3840f3edff5c3d0cd61313392",
-            "size": 8418
+            "sha256": "cb57b2762ba989cfe0ef2651610cd850f91d1c77972e3bb63bcac47c75d67bfb",
+            "size": 8607
           },
           "archipelago/worlds/generic/__init__.py": {
-            "sha256": "6487816d30832fb66430c5defaff0dbb65656c80b3fdfc17057240bd73825f7e",
-            "size": 2662
+            "sha256": "eb5bffcfc4175b1dd15ea1271a399a738e620c715ff144c283d1928bb75263ee",
+            "size": 2716
           },
           "archipelago/worlds/generic/docs/advanced_settings_en.md": {
-            "sha256": "79c8b3037589feb8ce3ed527e8cc17b69af941ea0a3580244714bf359c794f0a",
-            "size": 17883
+            "sha256": "dd910230d8c5635a07ed81084401ea099002a6b314aabd2e4a9c69357bc9f643",
+            "size": 18217
           },
           "archipelago/worlds/generic/docs/commands_en.md": {
-            "sha256": "3707f688b1cc02ab516dac38421bd80744a639ffb7fb8cfd41dd4b7bbe8ddaf2",
-            "size": 6401
+            "sha256": "633c79d325217cacc71aacc1204e8d31ac7a623bf3b943e8985247130222af88",
+            "size": 6513
           },
           "archipelago/worlds/generic/docs/example_room.png": {
             "sha256": "dfee69cd35020a706e5bf5ebfff46e0cfc7e593979d513a1fc27d6b7601d90f1",
             "size": 168854
           },
           "archipelago/worlds/generic/docs/mac_en.md": {
-            "sha256": "c04661467d6acf190b240dd1f97dfd61cc2a3ec36d92982d093f393418bfe4da",
-            "size": 4233
+            "sha256": "49f22e16d2b819e932ac4a68201b32783c94b47975a4f3216361f3a7e18a662d",
+            "size": 4271
           },
           "archipelago/worlds/generic/docs/other_en.md": {
-            "sha256": "16fecf071905826bb8695ed1e1af93f4853deaf7169a670f4eeb4632ee9e56c0",
-            "size": 2959
+            "sha256": "36f2a195c6253a3525e29626f1f629b6af6fc029f5698192a657b115ef041933",
+            "size": 2996
           },
           "archipelago/worlds/generic/docs/plando_en.md": {
-            "sha256": "f6e79b086417f2e715aec96895ddcea1e225e12f5195aafa23d649d90d25e710",
-            "size": 14985
+            "sha256": "4c3c95fad106e6f2fc55d09fb9108dd04148171c6a86e0534a1d465894b88a68",
+            "size": 15304
           },
           "archipelago/worlds/generic/docs/retroarch-network-commands-en.png": {
             "sha256": "122981300810a4f8de71b9d7498fd24d27ebabefa34211db889c34a007465598",
@@ -4994,12 +5066,12 @@
             "size": 15160
           },
           "archipelago/worlds/generic/docs/setup_en.md": {
-            "sha256": "f96bc7a8f31d4f0cbfc88707022fb6600f9f58f4351bc6be7e55275f011437f1",
-            "size": 14130
+            "sha256": "fce2e52adb1ec523cc168782390d66f013c2120c3af39fa1abd320f75a30ae29",
+            "size": 14361
           },
           "archipelago/worlds/generic/docs/triggers_en.md": {
-            "sha256": "06336ce3991243d1ac1c15779a1c4ced68bf1dc9216b050e718e389a36f88aeb",
-            "size": 6180
+            "sha256": "37e31105012a5ab31ec2fe16c791e3e156f72ef550c0d31bdbc3bf1258a500f3",
+            "size": 6342
           },
           "archipelago/worlds/gl/Data.py": {
             "sha256": "5eadfe003cbe2527fa61bdf518c1479dee4eac2693d74e9ae275e87f3c54efff",
@@ -12881,6 +12953,14 @@
             "sha256": "001b13791c499a97124df4aeffecde27d882c5a6919c2b787b29ff4b1d4da399",
             "size": 5243
           },
+          "archipelago/worlds/witness/.ruff_cache/.gitignore": {
+            "sha256": "9e3a60f1e6ec4ae60215c11d54b171392745ec25e9dded433d5bd921363af316",
+            "size": 35
+          },
+          "archipelago/worlds/witness/.ruff_cache/CACHEDIR.TAG": {
+            "sha256": "5953156d7e0c564a427251316eaf26f8870e6483ae2197f916b630e4f93e31ae",
+            "size": 43
+          },
           "archipelago/worlds/witness/__init__.py": {
             "sha256": "7a0ff12e0c4a1a91e00149f403264e895ad476da63a863a72a9f9a41b55ab77c",
             "size": 22076
@@ -13334,22 +13414,22 @@
             "size": 136
           }
         },
-        "fingerprint": "5887e92f3747c3f02fc7ce8dc03bab04b1dacef2188c2b731c1ce6155b074e3c",
+        "fingerprint": "66ec62eefb919801e2a68b11639abd885462d717cc9850c36207469f811e01a1",
         "kind": "working_tree_snapshot"
       }
     },
     "mod": {
-      "base_commit_sha": "0dbcbdf7c8807a544d6cac0b942f7b3005cfee37",
+      "base_commit_sha": "d97c29dc13c9018dff1421c8f2b25c0f6da1d9be",
       "source_state": {
         "byte_contract": "exact_file_bytes",
         "files": {
           ".github/workflows/ci.yml": {
-            "sha256": "d3dcebe68a548dde07d3fe4bd4a5021be0738875c3a6652ae30053ee9ec23539",
-            "size": 1421
+            "sha256": "9e205d000c1858674df993e2e596b35e4800fe53bf9140586ec603c6d4565c87",
+            "size": 2594
           },
           ".github/workflows/cross-platform-build.yml": {
-            "sha256": "53cca25a85a452740bdf604e03a6e5d9d32f9d106cde67dd444edb8b8b956c61",
-            "size": 25426
+            "sha256": "b53b269deabac6bac47556d027dc6a4bc484737acf1678f706da766a77784cc9",
+            "size": 26043
           },
           ".github/workflows/integration-audit.yml": {
             "sha256": "4de070bc84d3aeac92f97377c75459c2773ae1a477488ebc7910ee1def2bd492",
@@ -14164,8 +14244,8 @@
             "size": 6955
           },
           "data/publisher_contracts.json": {
-            "sha256": "b23ed958defb522ef193d0554293fc9eba4d947e833c953d81eebfc5a6bdbd70",
-            "size": 15107
+            "sha256": "e24aca9d0a6952f345493313942f97510c8fdb139f9b95dd43e9bfd15b9e483b",
+            "size": 15637
           },
           "data/report_endpoint.json": {
             "sha256": "b4127f11fa6228a1fb269fab909effdd2845a50235b66e300f9f8e8b238a9735",
@@ -14192,8 +14272,8 @@
             "size": 7351
           },
           "doom_eap/__init__.py": {
-            "sha256": "9c95f8f38ce75b5e49400ff5460b34ae3e358db677e48c103f8d7699b26b9c12",
-            "size": 71
+            "sha256": "2dd9c4e5f1750bca9b4dd113c140e03cc59dc381fbd6c685c48a5b48e7b655cf",
+            "size": 73
           },
           "doom_eap/content/__init__.py": {
             "sha256": "b8dbf0cbfa7f820a23cbfb4f86902a7bacf21ed8ec714ccafd76391caff5c77a",
@@ -14216,16 +14296,16 @@
             "size": 1719
           },
           "doom_eap/content/compiler_identity.py": {
-            "sha256": "646281c1932f7aebe8740112ea6088f01c646af44676a43c8ef4a7c2bd043391",
-            "size": 2209
+            "sha256": "9d3f05374bbf14bd0f05481ffa376d53aa24ad51d154f96460bc87683c9f28b1",
+            "size": 2225
           },
           "doom_eap/content/content_catalog.py": {
             "sha256": "58f969f96ff0acb6e824c0992c7374c5b0b969111727e1e16a406bcbe15db8a5",
             "size": 35843
           },
           "doom_eap/content/enemy_options.py": {
-            "sha256": "c987e9529a5fef288063e75f2436e064cd3df3abbfea52fb2e32ec842ae434ab",
-            "size": 15002
+            "sha256": "9a4a8ec0cbb1d1607f2ec414ba3e497131610cae16ab4ae5ad856b67324ea350",
+            "size": 15867
           },
           "doom_eap/content/enemy_plan.py": {
             "sha256": "8d187e574eb28b108ad329f40669798a6fefef50ff8a271cc1611e0cc82f6d86",
@@ -14240,12 +14320,12 @@
             "size": 6999
           },
           "doom_eap/content/fortress_economy.py": {
-            "sha256": "8ab11e90a57393e4fe315becc9bc4b7a5aa5dbd2a98b6a4f45ea86e5fc3f0aa8",
-            "size": 704
+            "sha256": "e73151ac4dff96b8e77ffae45eb93d413c75b899fb71c60dfc54c498fe05f19d",
+            "size": 719
           },
           "doom_eap/content/item_classification.py": {
-            "sha256": "3979d509c8111e600f66a78bacdbc7550b053f2dfe25f1cf2aadeb16b7caec1f",
-            "size": 4541
+            "sha256": "cc63fd5401b90d8744848ef8f02de1738682e36a563faf46fa9ca64594161240",
+            "size": 4654
           },
           "doom_eap/content/killsanity_plan.py": {
             "sha256": "31d878aa2e7f2c7aa247ec2ee1889b439a039284893169dffee732913e3f09ef",
@@ -14280,8 +14360,8 @@
             "size": 22048
           },
           "doom_eap/content/physical_options.py": {
-            "sha256": "d42368b639db8c2a91cabfc7212f334c6c49bc37aeb104b301f81ea05ca1b354",
-            "size": 3587
+            "sha256": "fe263663059cf633f92022d0b67c10fcd809df2cfe5ce6fbea97735fa57bb7e6",
+            "size": 3694
           },
           "doom_eap/content/publisher_loader.py": {
             "sha256": "22b7e6f820f26c20b3adc698a0c004c1551428e2153a5b4ec545cc9362d8fcdc",
@@ -14308,12 +14388,12 @@
             "size": 40
           },
           "doom_eap/contracts/ap_visual_contract.py": {
-            "sha256": "2fd82a5b16111e556c13e770ad94d71a82065ef2591b6e8caf59367bbfc0f1ac",
-            "size": 1581
+            "sha256": "eed70462f43442e06585fd8ed4649b7e6eee0a6eab6ef08c20c51ec12e7afd2b",
+            "size": 1617
           },
           "doom_eap/contracts/campaign_goal_contract.py": {
-            "sha256": "6a6ed1b6302e96f2a962686198ac37b0e67a30c1e92504a1d38ece0413afc7b8",
-            "size": 1753
+            "sha256": "5685f0fc2d60e3bc9e3563c2d69f60185c8005a3c15b27ba3076f8388c2eafbc",
+            "size": 1800
           },
           "doom_eap/contracts/challenge_registry.py": {
             "sha256": "b2d1fb8a4182662e62bf073afb85cb5e30d0c3484ef38e33e02e9dfb4db467c4",
@@ -14344,8 +14424,8 @@
             "size": 7992
           },
           "doom_eap/contracts/item_contracts.py": {
-            "sha256": "c75f091dcf77c7641632623a1f2f0263e450f4d63bc82a30d69521e1c2eb843a",
-            "size": 4238
+            "sha256": "9a03442cfce51694ca3428312a3bf40dc907015cc06f3855e6cf1fa247bbea51",
+            "size": 4328
           },
           "doom_eap/contracts/materialization.py": {
             "sha256": "0d4ef964533974cc6f5ae69b97813110e74f52ccda5b6c1857c641295f184497",
@@ -14392,32 +14472,32 @@
             "size": 17213
           },
           "doom_eap/launcher/connection_errors.py": {
-            "sha256": "3c0d118100498114007846d015585ee24aa36d30898e36f5fcb26d88b9b4a330",
-            "size": 7460
+            "sha256": "e56b4cb6dfd35f009c7b193a546f2ed800f79242561ecccf516d61f611900356",
+            "size": 7717
           },
           "doom_eap/launcher/launcher_app.py": {
             "sha256": "cb112c99e7824b52232fa29dbfd70a00482c18dd2134a4ee95ab155aa85719ff",
             "size": 18932
           },
           "doom_eap/launcher/launcher_controller.py": {
-            "sha256": "cba2317c7f35dd070759b39ddfc93c937314d67a3e4ef9042562335f9297b976",
-            "size": 93897
+            "sha256": "550012fbb9c6f49568c0a672050e4f58a69407dd23718bd7cd24a1963cc13ef4",
+            "size": 95853
           },
           "doom_eap/launcher/launcher_core.py": {
-            "sha256": "47fc1ad7edd466c512c79adf517369717962ed677977f3832457ff8742ab7d89",
-            "size": 85134
+            "sha256": "5642fd058c9e81d8d076d74348adb6c53e7f42e2426e868afafb48419087f668",
+            "size": 85008
           },
           "doom_eap/launcher/launcher_core_install.py": {
-            "sha256": "a1b9571ccc6221e5e98e7748ce15eb220364460db2bbd5e350dbcc9a6903ad79",
-            "size": 7083
+            "sha256": "bb7f22d4299b82f3a364c233e928de5ce6f3156bbf8e081de28cac2bc92f875e",
+            "size": 7223
           },
           "doom_eap/launcher/launcher_core_runtime.py": {
             "sha256": "68dfa14a69b362b28497a1718c3fea3b3e2427e448e5b534f8cbceddbfadf636",
             "size": 12024
           },
           "doom_eap/launcher/launcher_doctor.py": {
-            "sha256": "4206ea8bdb6667a8478323bc1bd2fd0593b1c05326a4f63b9c9c676d2e7dc51e",
-            "size": 116982
+            "sha256": "08cda7026fdc1eacd56818013d44ff5012a4809240f442f687a524b8f8ef64c7",
+            "size": 119427
           },
           "doom_eap/launcher/launcher_integration.py": {
             "sha256": "5f563bcfe226eb39a426d320bd26546838374a4300ffca2f900cab4d6bda2f9d",
@@ -14428,8 +14508,8 @@
             "size": 3554
           },
           "doom_eap/launcher/launcher_native_health.py": {
-            "sha256": "3b8f53fc5f17b43b5bcaf313e961893378a4b062c560ea95b2543f5fa0c33b4a",
-            "size": 6953
+            "sha256": "2d799f912c0a7ca6cf05a96fe231a7b1679456e25822b6b26f8c1faba2b2cc98",
+            "size": 7165
           },
           "doom_eap/launcher/launcher_platform.py": {
             "sha256": "b14f143cab4639b2657629f1e83946c712d7cb9a289b3d76e9ff10b80b8b322b",
@@ -14444,16 +14524,16 @@
             "size": 6976
           },
           "doom_eap/launcher/launcher_session.py": {
-            "sha256": "b0652b610e68db0769a2ee76f46231bf3c95b01f1a58266bffc07d7183ba979b",
-            "size": 57835
+            "sha256": "f7a009ac4510b39ba924117e5a003d2f7de4c4412ae49f52edfd4c5342577ca0",
+            "size": 58771
           },
           "doom_eap/launcher/launcher_supervisor.py": {
-            "sha256": "d9d7056dbd1f7e1be7e9acbe446802de04174a318f674d87e6081e820156fe48",
-            "size": 11844
+            "sha256": "550b0400754863b1fbcbe675ecd2216c06811e6d98f179d6d6786ac17ff640d1",
+            "size": 13237
           },
           "doom_eap/launcher/launcher_ui.py": {
-            "sha256": "0be0375d5b08e843664e920f8061142d0a780551db840caba44f871c24464e68",
-            "size": 199209
+            "sha256": "ed81bac04a390ff8fc97e154d660f09fd66bb7abde446cac550c85a99b8e2dbe",
+            "size": 203316
           },
           "doom_eap/launcher/launcher_workers.py": {
             "sha256": "dcf713c0c8dfdb0c3705e4c7345954c298d0fde9b14cf30ed0cafcbdca7a49e3",
@@ -14476,8 +14556,8 @@
             "size": 4247
           },
           "doom_eap/presentation.py": {
-            "sha256": "6a49e09d092ffecf106940941e79dade8bc67142037c974a945435b2ada1e388",
-            "size": 1138
+            "sha256": "5042cd7094369a289d3075642b4c7a2bc9e0a8e05b09d863252ea1aec43264ba",
+            "size": 1175
           },
           "doom_eap/runtime/__init__.py": {
             "sha256": "d19dff38bea52f5ac3ade154540e32e66fe909671b5cb95bdafc28d3387be5d7",
@@ -14496,12 +14576,12 @@
             "size": 7795
           },
           "doom_eap/runtime/bootstrap_actions.py": {
-            "sha256": "6c82d0e56aacf9ef65fa9dc5f944e50092ea7750af405d9e0a4aa6bfc60f1a17",
-            "size": 7180
+            "sha256": "668fdcaa9c99c05bda5515493b1522f5b0364af49b3eae3f56758331402bb37f",
+            "size": 7344
           },
           "doom_eap/runtime/bridge_client.py": {
-            "sha256": "4fdca9350bad17fae79d572c30de80bc70cee883db45c3109f353b40a8791081",
-            "size": 334134
+            "sha256": "1fd9d5e3f752caab7d3dcbe0ccfaf34e0788c64bfffa991fed2438a3b2671f7d",
+            "size": 341551
           },
           "doom_eap/runtime/campaign_menu.py": {
             "sha256": "66e440c0b2719d8bc27fd2062e711bc28c8bb9fee33a749caecbc5f9f80a2f03",
@@ -14528,8 +14608,8 @@
             "size": 11739
           },
           "doom_eap/runtime/context_registry.py": {
-            "sha256": "be59ec11eb48b7c0a4fd3f75abf1d2625148b4d5baabdf72f5c280fb106e054c",
-            "size": 8277
+            "sha256": "4616f3aae317825096d0c03c400891f56e0e8f12356bd1309a4934e0eaffb8c0",
+            "size": 8151
           },
           "doom_eap/runtime/death_observation.py": {
             "sha256": "b25b1cf48f7148093bdb131a3057be14bbca766c68afd31a6d93b3a9bbc05ffe",
@@ -14576,8 +14656,8 @@
             "size": 12735
           },
           "doom_eap/runtime/location_names.py": {
-            "sha256": "3aabac5d9c11dced8a9bf0f632dd800cbd0df7c1a4e9059fb9fb88587e4cb6b8",
-            "size": 2107
+            "sha256": "e0f8fa6b88fb135a3cf3d617108a47d57f9da53d172e5bbcf8e78f19aee188ed",
+            "size": 2062
           },
           "doom_eap/runtime/location_setup.py": {
             "sha256": "a4f3aacdb2e7dec3e7989a81b49c785d2dc403c067c27b8028b493bb1849a029",
@@ -14596,8 +14676,8 @@
             "size": 6395
           },
           "doom_eap/runtime/native_worker.py": {
-            "sha256": "2e00cba70b76c31c88ea3292ec58084413f1388fb18d0b989a0d7c4abe5b3dcc",
-            "size": 1709
+            "sha256": "37355ae157189ec391a375da596e5b311417ecd4574542b7e9fd37fbd8158d43",
+            "size": 1751
           },
           "doom_eap/runtime/observer_lifecycle.py": {
             "sha256": "9a8d6fd6d03eeb23b7d6a077af9724c3a24d89f453b88743a9419a63adba5f7c",
@@ -14664,16 +14744,16 @@
             "size": 7303
           },
           "doom_eap/runtime/save_observer.py": {
-            "sha256": "1ea8c7b46052341dc54b00be07b57fa874a12fe1ed77f419d141f9adb25687f6",
-            "size": 13411
+            "sha256": "68f68c6b9118f6c39166a7c2a97fead2e72647e680e5dd5b6549269afac9631e",
+            "size": 13414
           },
           "doom_eap/runtime/save_records.py": {
             "sha256": "53e77c559088b94471c40ec78d3a066d42820c901ed59f6f0875d46afbdf4aff",
             "size": 3953
           },
           "doom_eap/runtime/server_connection.py": {
-            "sha256": "fe5c4d51bb0e655b0df76b294a3b27fc4ff8b160afd2219215d6a4ca9b200c03",
-            "size": 3629
+            "sha256": "be2dbe346b1fe69072c1605b364033d95393ae89f73e9e260a089d25532ecb1f",
+            "size": 3703
           },
           "doom_eap/runtime/task_supervision.py": {
             "sha256": "54300289244628119f4d5d9e92af414dc32800a44ff553656b6451bfca4f99d9",
@@ -14692,8 +14772,8 @@
             "size": 10796
           },
           "doom_eap/runtime/weapon_points.py": {
-            "sha256": "c0fcbc00d89d397daf73ff96ab003c4f17fd7f626a28e647cb06b5754866a7fe",
-            "size": 34239
+            "sha256": "896a092dfc897e78c47febe2d7c8041a5e2040b64e8389edbfda83134b9f1525",
+            "size": 34803
           },
           "manifests/e1m1_intro.json": {
             "sha256": "1750e8b30de29fe258e785716b03959ef75926bdc596bf3117bc654b09b479a1",
@@ -14772,8 +14852,8 @@
             "size": 579
           },
           "manifests/e5m4_boss.json": {
-            "sha256": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
-            "size": 3
+            "sha256": "e3566b3a06430868d71e9287dfd6c6c520a3da027aabea01951d407ee131dc2f",
+            "size": 4
           },
           "manifests/hub.json": {
             "sha256": "95dace3e3470c27ea6110fcd5622f61e951d75bc6da9c7b0d89c754e52990904",
@@ -14784,40 +14864,40 @@
             "size": 8513
           },
           "native/client/ammo_hotkey.h": {
-            "sha256": "971c5c860678a8fed91c9a62d37e5b7fe39839ad1010b13a6df4e10bcb020500",
-            "size": 1335
+            "sha256": "492f7532bfacf0de5bf8ac14e8199f3583d7c22549a796b27c7b273fb764849e",
+            "size": 1382
           },
           "native/client/ap_client.rc": {
-            "sha256": "b716f4d7193b36fafddb225b1f2df757dc379b70bd9c02b58aecf1324310fe42",
-            "size": 863
+            "sha256": "b86f74d768f244b2c42f86cb0559808e4b82f1db8c8d9ddb4d921c2cc88a6b80",
+            "size": 891
           },
           "native/client/ap_client_exe.cpp": {
-            "sha256": "ce33dffdd870d0884831f5c1dd15650179eaef3dd4392f1e0b2628b0f1815800",
-            "size": 53049
+            "sha256": "e57483e4270da2c3a365e6fb066a69299ab369b5b5288e64e60172b57dd45ad0",
+            "size": 54572
           },
           "native/client/ap_client_path_utils.cpp": {
-            "sha256": "47e0c1b37be9d39cf7c3da972f3170731ece24366971215bdd7affb8dba14710",
-            "size": 4706
+            "sha256": "92c32af7bf4f7e19f72f647b9ecd5573c1b8acd898bb028d5fcaa93f902b234c",
+            "size": 4842
           },
           "native/client/ap_client_path_utils.h": {
-            "sha256": "c7e93e962a46c00c2a61c71f5315bc3717979b59d912d27a8fb232da0b02707b",
-            "size": 1292
+            "sha256": "90e9898a103ed2dca8b76cb3e4b8b7782ef1bfb78c03ae4fdfb1231821b76d76",
+            "size": 1341
           },
           "native/client/ap_rpc_health_state.cpp": {
-            "sha256": "b32811cf5a8c3bc7563b80d827388c5c0af9a29f756acae0eac1085c9d48ffac",
-            "size": 5224
+            "sha256": "487774741de342d7174586e06011c7c9d74de0d9383338a8993a93952063d58e",
+            "size": 5387
           },
           "native/client/ap_rpc_health_state.h": {
             "sha256": "fb86e68874099d0c4dadf25d427d95338391d22267189e6b0b593f6e46f35292",
             "size": 1096
           },
           "native/client/command_queue.cpp": {
-            "sha256": "49d92fb1ec735cad596054e4e933f8128cada86856a8125fc08c948a6015efe5",
-            "size": 63607
+            "sha256": "32bb033c1cbb7b5beae9de894af9bf0760715748838bdb8ee40e02c667ff0a2b",
+            "size": 63642
           },
           "native/client/command_queue.h": {
-            "sha256": "e1001c17a1b6580f1d6cd753989885798a6bf5a0a110a936d378573eeccae981",
-            "size": 6191
+            "sha256": "9ce89bd00ada2588d32b75d01e895ae18ced8f600d61b40347607e2570752239",
+            "size": 6193
           },
           "native/client/command_queue_contracts.h": {
             "sha256": "d97d935ccb2e45890271a362f80920e6c19295c6e8aa9571ea5b4de5cfe96ff6",
@@ -14828,28 +14908,28 @@
             "size": 611
           },
           "native/client/game_state_probe.cpp": {
-            "sha256": "8806183e596705c62e068dac097b3bc5759cf3ac3f410faa981e89ec318c5bea",
-            "size": 17222
+            "sha256": "87b9a40f62d013414de94afddddb376a8ea16aebb22f200b87e621f949f842c5",
+            "size": 17781
           },
           "native/client/game_state_probe.h": {
-            "sha256": "0868c7fdaf7304f9c448deb027005ba1c0a38a596d890a1b0d0784a71857d57d",
-            "size": 2316
+            "sha256": "fc1eba42b375426c00bb93df4228f8726d0eaf2c473079795d2a7c5ac14d5549",
+            "size": 2398
           },
           "native/client/sentinel_command_client.cpp": {
-            "sha256": "e75953dcb4f2464afcff8b9b22f645c318cfc53594e8f22ff9116c83a472d963",
-            "size": 4734
+            "sha256": "f3860293f87bae0595e79944d95037f647cc96810fe9116c5693aef6f002e072",
+            "size": 4735
           },
           "native/client/sentinel_command_client.h": {
-            "sha256": "ef09b2f80f04f787730e5a822552443e8e4b1071caa670eac690d99ae99ac101",
-            "size": 1248
+            "sha256": "a48ad5ab85621bdaf34d32495b7b626d9fe326bf151ff140a0c62d4216611ee9",
+            "size": 1250
           },
           "native/probes/ap_logger.cpp": {
-            "sha256": "68275b9f77a0c66060a62af08aaefb2cf0f974620ba6900ed57a5743e7f0e087",
-            "size": 3350
+            "sha256": "ea8a999294990f72040cf4b1c0e2dd27c36a4b724c154586dfe1e1ec5e3de18d",
+            "size": 3434
           },
           "native/probes/save_death_probe.cpp": {
-            "sha256": "1411eb34eb8a6391365d3f4b176f0e62eb52a7ea8408750d0c944815b806f377",
-            "size": 4893
+            "sha256": "b3a2e50c3a6e48c577980fc23b52b3a0c604bc11b0c232a962a8bc7d02c7502b",
+            "size": 5042
           },
           "native/probes/save_oodle_probe.cpp": {
             "sha256": "d18b75844428b670cfc4e9354377aa70746f2b9307654cf50b2459419683e8b3",
@@ -14860,8 +14940,8 @@
             "size": 282
           },
           "packaging/hub_world_text_assetsinfo.json": {
-            "sha256": "ab2add8bfad76b03bc0862b1d5a2370afcffc00ff29736b8ce6981426d66da5f",
-            "size": 368
+            "sha256": "1bebedd9f506320add4d924b64588d321218ba88397beaa3adaeccf394c47f2c",
+            "size": 352
           },
           "packaging/mod_assets/e1m1_intro/art/pickups/codex.lwo": {
             "sha256": "fa617a2f3d43a99510a512c6d7ea47fd3f7ed3a1ac32c4e01d36561f20478ac1",
@@ -15416,8 +15496,8 @@
             "size": 686
           },
           "scripts/validate/affected.sh": {
-            "sha256": "713ed191256b4dabf948a70e99b801062afc3b345b2b6dd37ce45c07075430e7",
-            "size": 144
+            "sha256": "0efce193f321373cd9b62604c84ccd9a50edf0a407bb3b8cf87dadd56fc33bcd",
+            "size": 148
           },
           "scripts/validate/all.sh": {
             "sha256": "8809aef38cdcf50b92e1aa23e81f0bcde97c572dc4de925431e7c54196246554",
@@ -15428,32 +15508,32 @@
             "size": 144
           },
           "scripts/validate/package-preflight.sh": {
-            "sha256": "a548c4d27b59152e55c203be51a826b4d325728b2da0424ee6cb97a78d2defd5",
-            "size": 153
+            "sha256": "d807455385e956c3805e1e386b8d857fa3f296adbcb7886a143211389af13de0",
+            "size": 157
           },
           "scripts/validate/playtest.sh": {
-            "sha256": "eb369e4d7fed856eb83e2656476e0b030c513b21483b31b0b776cac57c07e277",
-            "size": 144
+            "sha256": "5d58018b751bf73fc73facfce961eae46764c7e4e391fb193f337db62a392503",
+            "size": 148
           },
           "scripts/validate/runtime_install.sh": {
             "sha256": "a36c510bd447213ff6890a991151d3281487bc8e8d0338106756cd3a9164de8d",
             "size": 4869
           },
           "scripts/validate/seed-smoke.sh": {
-            "sha256": "ea42134e193bc65e1be24d51517935e458fdbce6f2423adfe818dcb08c29865c",
-            "size": 146
+            "sha256": "dc98ade7adbbfd29e2f190fd1d7f9b655b9135d0309c70dde81dd41900101ebf",
+            "size": 150
           },
           "tools/__init__.py": {
             "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "size": 0
           },
           "tools/catalog/__init__.py": {
-            "sha256": "ff902b3b399797a54ee7a78afa1752d1dd52ac9734f088e768e9fad2c33a9431",
-            "size": 35
+            "sha256": "f7b5b4984f90dad7083f0ea9fc4f4aad2af1b8bd32ff6ddd92ffa1e1d7f9e9ae",
+            "size": 36
           },
           "tools/catalog/compile_catalog.py": {
-            "sha256": "fec8b02cc10a239ef1c651a094a4427e1d29dc66dc0d39dbfff93f50761d18a1",
-            "size": 470
+            "sha256": "00c8438f5f9ebe9c6787c8163dfce7af54e095c34d894659ba07ca3ec24179e5",
+            "size": 485
           },
           "tools/content/__init__.py": {
             "sha256": "cbb956a9c9bc5e93d0cb1070f559ca41f83b26da79ea5816a9b32ac65417a6c9",
@@ -15476,16 +15556,16 @@
             "size": 12450
           },
           "tools/content/compile_start_inventory_catalog.py": {
-            "sha256": "ebebd6f3647b150332c513651f74a8681c5747317504afcf9fec603695170969",
-            "size": 3674
+            "sha256": "c99dde5d7805f697c0efa84b4d6cdc265190102b0ae5f0993bfbfdd952c92372",
+            "size": 3770
           },
           "tools/content/describe_map.py": {
-            "sha256": "ceb630a7199398ece6d71f28b7e44568e110b2ac55d3a39636ca1906b61fface",
-            "size": 2543
+            "sha256": "3eda6f16308e2cf657d64fb2bfcbf12a20bbf9e70c42a24d099500a55d167701",
+            "size": 2620
           },
           "tools/content/new_map.py": {
-            "sha256": "0f837f68ea3873f33e7861a9dbb8a18e8810edd38d247ed97b05fec6123f9669",
-            "size": 3064
+            "sha256": "189502309edc02837c6a5b08ca5f8d33f895eef76f8b9fcb423a59e8f3d7534f",
+            "size": 3163
           },
           "tools/content/read_native_asset_tables.ps1": {
             "sha256": "8f616fa337f8915abf31f97fd67b56b067e89f7e2f2241133deb182cdb97b739",
@@ -15520,8 +15600,8 @@
             "size": 101309
           },
           "tools/decls/weapon_stripping_builder.py": {
-            "sha256": "a24c61e1e6b99b9ec2e4734d2acdf871bd75390ceec8be66bcc8b80d45bc5138",
-            "size": 12350
+            "sha256": "b2448240651fc5c2a8c21dfba066194a291153fb06b656cb2eefc763862f4cc3",
+            "size": 12597
           },
           "tools/diagnostics/save_inspector.py": {
             "sha256": "4f02fd844d580eaf205457ca7e50e5d5160560d1d41ac8b6c1812173e14273e8",
@@ -15544,8 +15624,8 @@
             "size": 12183
           },
           "tools/maps/automap_native_decl_builder.py": {
-            "sha256": "3f563f87e4a79deb9e4c084849f4fa03262cc632d9d20dc17c69940eb881675b",
-            "size": 4725
+            "sha256": "1e10c7307e885a2d9bfdf8e3c63712d4da0243afc4afd37a451bef5465e71598",
+            "size": 4841
           },
           "tools/maps/encounter_catalog.py": {
             "sha256": "92dacf3a93d07b2f64f97681ad8f2c55a0cf077656e16c3c6cd841f3653bbe91",
@@ -15580,8 +15660,8 @@
             "size": 7100
           },
           "tools/maps/map_preflight.py": {
-            "sha256": "87c2c02771455edd02722346919af3e3da4e506fc719b6012691b4cc1820ad65",
-            "size": 8699
+            "sha256": "9af020b9cfae52298aa4091d17aaa8069e12bed013e24babe34c9cfb045dd6c9",
+            "size": 8867
           },
           "tools/maps/map_semantic_baseline.py": {
             "sha256": "4b08479ed74eb632a942d6eaae390753c1496f5ba9ab6659c32dc8abf164118e",
@@ -15656,8 +15736,8 @@
             "size": 11416
           },
           "tools/release/ci_preflight.py": {
-            "sha256": "c081ca8d55e807ac3d887afc0d89f72639c2146486bcea6dfdfbe0aec048a06d",
-            "size": 10865
+            "sha256": "8fb67f67315f83c57d639e1f4d89670ab997df64689b4771a6a7ae894174d9de",
+            "size": 10867
           },
           "tools/release/generate_foundation_test_plan.py": {
             "sha256": "3b47413497298ab49141fb364ff15f9330f36242319ab4d557b2066b226a9ab4",
@@ -15692,8 +15772,8 @@
             "size": 3046
           },
           "tools/release/stage_room_resources.py": {
-            "sha256": "a395626730b655bfa470562423ec89f1129a1eb66fd99a77826705c7971cec2d",
-            "size": 7255
+            "sha256": "0139147485b872b72f685492d81802b547d36c3f82a1e09e2afe601ef40c4692",
+            "size": 7260
           },
           "tools/release/verify_launcher_runtime.py": {
             "sha256": "26ed231189703424259cc7cc2560bd6c96c2a79ab8c84f587b17540607127c9f",
@@ -15728,12 +15808,12 @@
             "size": 16777
           },
           "tools/validation/audit_resource_packages.py": {
-            "sha256": "c95b15e38b6ff8bbaed48836890880789b962c4f5e322a9ffb0f1357f3d9c0e4",
-            "size": 25307
+            "sha256": "c429f7fa30a0b28692e4e8719d9851c7abcb0eb4b53fa302523f791f6dcf1d37",
+            "size": 25914
           },
           "tools/validation/audit_scripted_location.py": {
-            "sha256": "64b324433367dd556ad2843e894f3fc1cff03c15f370c6cbe351593714722d8d",
-            "size": 12913
+            "sha256": "6427d48aa518dc18265f6c0db51fa062b396f773d7cc3b302e082cb68d464281",
+            "size": 13193
           },
           "tools/validation/authorial.py": {
             "sha256": "33665ee5b773867ecd622a9edb6cdef886e3ac895d34e44de7f5c43c7a4da407",
@@ -15744,16 +15824,16 @@
             "size": 2148
           },
           "tools/validation/physical_option_room_contract.py": {
-            "sha256": "55a6952ceab03707328b7b4db0a37f4ec19730da660b849b3e1483121a0ea7e7",
-            "size": 3175
+            "sha256": "c11109c4f4aeedbb6606df6912bf191847d917090606122b78351c4bbd272e81",
+            "size": 3241
           },
           "tools/validation/pipeline.py": {
             "sha256": "52d9a7dd31ecd047ea486cdbeb1883d88a0274d4d0e039823b03377294a99493",
             "size": 63285
           },
           "tools/validation/release_layout.py": {
-            "sha256": "47cc930899d240a1248c41909a6ac1096a6884b5f2fab2bb3e8b08d1625948cf",
-            "size": 1782
+            "sha256": "0cc9adb36ff18db37c58a1a2766a62793fdb0e561bcd194a069aed7e26bdbdfc",
+            "size": 1843
           },
           "tools/validation/validate_challenge_overrides.py": {
             "sha256": "5ef3281c5b95fa79959857243e82915f34d25c173520a1f07a00f9070228d34b",
@@ -15772,7 +15852,7 @@
             "size": 19292
           }
         },
-        "fingerprint": "47282ba9b5a2153c56b579c43e8f30fdc4ccce8478106232ce1b1e3b55e8946d",
+        "fingerprint": "2f7baddfc041f86a13468c82d61f861b531c519331cff0fadfdb69299c9852cc",
         "kind": "working_tree_snapshot"
       }
     }

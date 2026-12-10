@@ -29,7 +29,7 @@ from tools.decls.devinv_builder import (
 )
 from .launcher_platform import IDFILE_DECOMPRESSOR, publish_file
 from doom_eap.content.compiler_identity import load_compiler_source_identity
-from doom_eap.content.enemy_options import normalize_enemy_options
+from doom_eap.content.enemy_options import enemies_match_generated_options
 from doom_eap.content.killsanity_plan import milestone_ids, validate_killsanity_plan
 from doom_eap.content.enemy_plan import validate_frozen_enemy_plan
 
@@ -190,9 +190,7 @@ def _normalize_slot_data(raw: Mapping[str, Any]) -> dict[str, Any]:
             raise ValueError(f"Connected.slot_data.{key} is required")
         if not isinstance(slot_data[key], bool):
             raise ValueError(f"Connected.slot_data.{key} must be boolean")
-    if not isinstance(slot_data.get("enemies"), dict) or json.dumps(slot_data["enemies"], sort_keys=True) != json.dumps(
-        normalize_enemy_options(slot_data), sort_keys=True
-    ):
+    if not enemies_match_generated_options(slot_data):
         raise ValueError("Connected.slot_data.enemies does not match its generated options")
     if slot_data.get("logic_difficulty") not in {"Relaxed", "Standard", "Expert"}:
         raise ValueError("Connected.slot_data.logic_difficulty is invalid")

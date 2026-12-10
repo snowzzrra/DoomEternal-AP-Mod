@@ -8,7 +8,7 @@ from typing import Any, Iterable, Mapping
 
 from doom_eap.contracts.runtime_context import DlcEvidence, RuntimeContext
 from doom_eap.runtime.lifecycle import RuntimeLifecycle
-from doom_eap.content.enemy_options import normalize_enemy_options
+from doom_eap.content.enemy_options import enemies_match_generated_options
 from doom_eap.content.killsanity_plan import validate_killsanity_plan
 from doom_eap.content.enemy_plan import validate_frozen_enemy_plan
 from doom_eap.contracts.materialization import (
@@ -128,9 +128,7 @@ def validate_slot_contract(slot_data: Mapping[str, Any]) -> dict[str, Any]:
         )
     if slot_data.get("slot_data_schema_version") != _SLOT_IDENTITY["slot_data_schema_version"]:
         raise ValueError("slot_data_schema_version is incompatible")
-    if not isinstance(slot_data.get("enemies"), dict) or json.dumps(slot_data["enemies"], sort_keys=True) != json.dumps(
-        normalize_enemy_options(slot_data), sort_keys=True
-    ):
+    if not enemies_match_generated_options(slot_data):
         raise ValueError("enemies does not match its generated options")
     required = slot_data.get("required_capabilities")
     if (
