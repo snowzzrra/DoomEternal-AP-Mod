@@ -18,6 +18,7 @@ _SUPERSEDED_COMMAND = """EXISTS (SELECT 1 FROM commands replacement
     WHERE replacement.supersedes_id=c.command_id AND
     (c.state IN ('stale','rejected') OR (c.replay='idempotent'
      AND replacement.context_id<>c.context_id AND replacement.effect_key=c.effect_key)))"""
+MASTERY_MOD_MISSING = "mastery_mod_missing"
 
 
 class LedgerError(Exception):
@@ -100,6 +101,7 @@ class ItemReason(str, Enum):
     EXECUTION = "execution"
     CONTEXT = "context"
     DEPENDENCY = "dependency"
+    MASTERY_MOD_MISSING = MASTERY_MOD_MISSING
     CONFIRMATION = "confirmation"
     REJECTED = "rejected"
     EFFECT_UNKNOWN = "effect_unknown"
@@ -1426,9 +1428,11 @@ class Ledger:
         key = ledger_schema._room_values(room)
         paid = self._connection.execute(
             f"SELECT 1 FROM receipts WHERE {ledger_schema._ROOM_WHERE} AND ap_index=? AND state='satisfied' "
-            f"UNION ALL SELECT 1 FROM commands WHERE {ledger_schema._ROOM_WHERE} AND effect_key=? "
-            "AND (state='confirmed' OR (command_id<>? AND attempt_count>0 AND state NOT IN ('stale','rejected'))) LIMIT 1",
-            (*key, plan.receipt_index, *key, plan.effect_key, plan.command_id)).fetchone()
+            f"UNION ALL SELECT 1 FROM commands c WHERE {ledger_schema._ROOM_WHERE} AND effect_key=? "
+            "AND (state='confirmed' OR resolution='accepted_by_player' OR "
+            "(command_id<>? AND command_id IS NOT ? AND attempt_count>0 AND state NOT IN ('stale','rejected') "
+            f"AND NOT ({_SUPERSEDED_COMMAND}))) LIMIT 1",
+            (*key, plan.receipt_index, *key, plan.effect_key, plan.command_id, plan.supersedes_id)).fetchone()
         return paid is None
 
     async def retained_attempt_result(self, room, command_id, number):
@@ -1704,6 +1708,8 @@ def _waiting_item_reason(receipt, commands):
     pending = _pending_item_command(commands)
     if pending is None:
         return ItemReason.EXECUTION if receipt["state"] == ReceiptState.DEFERRED else ItemReason.PLANNING
+    if pending["reason"] == MASTERY_MOD_MISSING:
+        return ItemReason.MASTERY_MOD_MISSING
     dependency = next((command for command in commands if command["command_id"] == pending["predecessor_id"]), None)
     if dependency is not None and dependency["state"] != CommandState.CONFIRMED and dependency["resolution"] is None:
         return ItemReason.DEPENDENCY

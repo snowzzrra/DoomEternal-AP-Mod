@@ -2152,8 +2152,9 @@ def _acquisition_allowed(family, live):
 
 def _unresolved_items(ownership, context, scope, policies, special_mode, selection, observation):
     selected = _selected_ids(ownership, context, scope, policies, _special_ids(special_mode), selection)
-    return tuple(item_id for item_id in selected if observation.get_state(item_id) == UNKNOWN
-                 or (item_id == MEAT_HOOK and not observation.is_owned(SUPER_SHOTGUN)))
+    return tuple(item_id for item_id in selected if item_id != 7770092
+                 and (observation.get_state(item_id) == UNKNOWN
+                      or (item_id == MEAT_HOOK and not observation.is_owned(SUPER_SHOTGUN))))
 
 
 def _dependencies(plan, native_effects):
@@ -2287,7 +2288,9 @@ def _command_missing(command, observation, counts):
         return observation.is_owned(SUPER_SHOTGUN) and observation.is_proven_missing(MEAT_HOOK)
     if item_id == 7770021:
         return _suit_stage_missing(observation.progression, command.stage)
-    if item_id in {7770017, 7770088, 7770092}:
+    if item_id == 7770092:
+        return command.stage < min(MAX_CAPACITY_TIER, counts[item_id])
+    if item_id in {7770017, 7770088}:
         if observation.get_state(item_id) == UNKNOWN:
             return False
         observed = observation.get_observed_stage(item_id) if observation.is_owned(item_id) else 0

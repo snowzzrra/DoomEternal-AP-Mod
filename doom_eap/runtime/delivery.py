@@ -15,7 +15,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from doom_eap.contracts.foundation import MASTERY_ITEM_BITS, classify_item_definition, compile_item_delivery_plan
 from doom_eap.contracts.inventory_domain import (
-    UNKNOWN,
+    MASTERY_BASE_MODS,
     Currency,
     CurrencyGrant,
     EffectExpectation,
@@ -46,6 +46,7 @@ from doom_eap.runtime.inventory import (
     progression_observation,
 )
 from doom_eap.runtime.ledger import (
+    MASTERY_MOD_MISSING,
     AmmoState,
     Attempt,
     AttemptChange,
@@ -491,8 +492,8 @@ class DeliveryCoordinator:
     def _classify(command, response, **proof):
         if _mastery_mask(command.plan):
             return _mastery_result(command.plan, response) or classify(response)
-        if _ammo_capacity_rpc(command.plan) and _capacity_dispatched(command, response):
-            return _capacity_state(command, proof.get("evidence"))
+        if _ammo_capacity_rpc(command.plan):
+            return CommandState.CONFIRMED if _capacity_dispatched(command, response) else classify(response)
         if _hook_authorization(command.plan):
             return _hook_authorization_state(response)
         return DeliveryCoordinator._grant_state(command, response, proof)
@@ -1263,9 +1264,17 @@ class RoomDelivery:
         after = await self._snapshot(context, evidence)
         if after is not None:
             await self._recover(after)
+            await self._deliver_ready_masteries(snapshot.readback.observation, after, compiler.pending_sources)
             eligible = {i: r for i, r in enumerate(receipts) if (i, None) not in compiler.pending_sources}
             await self._satisfied(eligible, after.readback.observation, compiler)
         return compiler.with_deferred_sources(plan)
+
+    async def _deliver_ready_masteries(self, before, after, pending_sources):
+        observation = after.readback.observation
+        ready = {item for item, mod in MASTERY_BASE_MODS.items()
+                 if observation.is_owned(mod) and not before.is_owned(mod)}
+        if ready:
+            await self._execute(after, {}, (), pending_sources, mastery_items=ready)
 
     async def _planning_obligations(self, epoch, rows, receipts, sources, restart):
         contexts, obligations = {}, []
@@ -1280,14 +1289,15 @@ class RoomDelivery:
     async def _obligation_applies(self, epoch, row, value, contexts):
         visit_only = (value.item_id in GATE_KEY_TO_MAP and value.state is CommandState.CONFIRMED
                       and not (self.restart_visit and value.item_id == self.restart_visit[0]))
-        if epoch is None and not visit_only:
+        projected_mastery = value.item_id in MASTERY_BASE_MODS and value.state is CommandState.CONFIRMED
+        if epoch is None and not (visit_only or projected_mastery):
             return True
         context_id = row.plan.context_id
         if context_id not in contexts:
             contexts[context_id] = await self.ledger.saved_context(self.key, context_id)
         if visit_only:
             return self.coordinator._same_context(contexts[context_id])
-        return _obligation_in_epoch(row, contexts[context_id], self.coordinator.context)
+        return _obligation_in_epoch(row, contexts[context_id], self.coordinator.context, epoch, projected_mastery)
 
     async def _compile_and_execute(self, plan, compiler, receipts, rows, replacements, snapshot, selected):
         hook_authorized = _hook_authorized(compiler.context, rows)
@@ -1295,9 +1305,9 @@ class RoomDelivery:
             self._notifications(compiler, receipts)
         commands, local_sources = compiler.compile(plan, selected=selected, hook_authorized=hook_authorized,
                                                    hook_retry=_hook_retry(compiler.context, rows))
-        commands = await self._unpaid_capacity(commands)
         commands = restore_confirmed(commands, rows)
         commands = _link_restoration(commands, _stale_gate_keys(rows) | replacements)
+        commands = await self._unpaid_capacity(commands)
         self.planned_ids = tuple(c.command_id for c in commands)
         batteries = await self._store_plan(commands, local_sources)
         if compiler.restart_key and any(c.realization_key == compiler.restart_key[1] for c in commands):
@@ -1336,16 +1346,18 @@ class RoomDelivery:
 
     async def _missing_after_core_loss(self, rows, observation):
         contexts, replacements = {}, {}
+        superseded = {row.plan.supersedes_id for row in rows if row.plan.supersedes_id}
         for row in rows:
-            if (not row.plan.required or row.plan.replay is not ReplayPolicy.IDEMPOTENT
-                    or row.state is not CommandState.EFFECT_UNKNOWN or _ammo_capacity_rpc(row.plan)):
+            if not _core_loss_candidate(row, superseded):
                 continue
-            if row.plan.context_id not in contexts:
-                contexts[row.plan.context_id] = await self.ledger.saved_context(self.key, row.plan.context_id)
-            if contexts[row.plan.context_id].native_instance != self.coordinator.context.native_instance:
-                item, stage = effect_identity(row.plan)
-                if _hook_authorization(row.plan) or _persistent_missing(observation, item, stage):
-                    replacements[row.plan.command_id] = row.plan.effect_key
+            context_id = row.plan.context_id
+            if context_id not in contexts:
+                contexts[context_id] = await self.ledger.saved_context(self.key, context_id)
+            if contexts[context_id].native_instance == self.coordinator.context.native_instance:
+                continue
+            if (_ammo_capacity_rpc(row.plan) or _hook_authorization(row.plan)
+                    or _persistent_missing(observation, *effect_identity(row.plan))):
+                replacements[row.plan.command_id] = row.plan.effect_key
         return replacements
 
     async def _store_plan(self, commands, local_sources):
@@ -1373,9 +1385,7 @@ class RoomDelivery:
     async def _satisfied(self, receipts, observation, compiler):
         hook_authorized = observation.is_owned(MEAT_HOOK) and _hook_authorized(
             compiler.context, await self._rows((CommandState.CONFIRMED,)))
-        ammo_stages = {source: stage for stage, source in enumerate(compiler.by_item.get(7770092, ()))}
-        indices = [i for i, receipt in receipts.items() if self._receipt_owned(
-            receipt.item, observation, hook_authorized, ammo_stages.get(f"ap:{i}"))]
+        indices = [i for i, receipt in receipts.items() if self._receipt_owned(receipt.item, observation, hook_authorized)]
         await self._satisfy_indices(indices, b"inventory_snapshot")
         await self._satisfy_access(receipts)
 
@@ -1408,13 +1418,11 @@ class RoomDelivery:
                 logger.debug("CAMPAIGN_ACCESS_DESTINATION stage=%s unavailable=%s", stage_id, error)
             self._access_diagnostics.add(stage)
 
-    def _receipt_owned(self, item, observation, hook_authorized, ammo_stage):
-        if item in ACCESS_IDS or item not in self.definitions:
+    def _receipt_owned(self, item, observation, hook_authorized):
+        if item == 7770092 or item in ACCESS_IDS or item not in self.definitions:
             return False
         if item == MEAT_HOOK:
             return hook_authorized
-        if item == 7770092:
-            return ammo_stage is not None and observation.confirms_repair(item, ammo_stage)
         return classify_item_definition(self.definitions[item]) == "no_op" or observation.is_owned(item)
 
     async def _satisfy_indices(self, indices, evidence):
@@ -1425,14 +1433,13 @@ class RoomDelivery:
         rows = await self._rows()
         superseded = {row.plan.supersedes_id for row in rows if row.plan.supersedes_id}
         for row in rows:
-            if row.plan.command_id not in superseded or not _mastery_mask(row.plan):
-                await self._recover_row(row, snapshot)
+            if row.plan.command_id in superseded and (_mastery_mask(row.plan) or _ammo_capacity_rpc(row.plan)):
+                continue
+            await self._recover_row(row, snapshot)
 
     async def _recover_row(self, row, snapshot):
         if row.state in (CommandState.CONFIRMED, CommandState.REJECTED) or row.resolution is not None:
             await self._ack(row)
-        elif _ammo_capacity_rpc(row.plan) and snapshot.readback.observation.confirms_repair(*effect_identity(row.plan)):
-            await self._confirm_capacity(row)
         elif row.state is CommandState.STALE:
             await self.coordinator.recover(row.plan.command_id)
             await self._ack(row)
@@ -1441,17 +1448,11 @@ class RoomDelivery:
         elif row.state in (*ACTIVE, CommandState.DEFERRED):
             await self._recover_active(row, snapshot)
 
-    async def _confirm_capacity(self, row):
-        if row.attempt_count:
-            stored = await self.coordinator._attempt(row)
-            response = _stored_response(row.plan, stored, stored.result or stored.acceptance)
-            await self.coordinator._record(row, stored, CommandState.CONFIRMED, response,
-                                           proof=b"inventory_snapshot", missing_reason=None)
-        else:
-            change = CommandChange(row.plan.command_id, row.revision, CommandState.CONFIRMED, None, b"inventory_snapshot", None)
-            await self.ledger.apply(self.binding, (change,), (), ())
-
     async def _recover_active(self, row, snapshot):
+        if not row.attempt_count:
+            row = await self._mastery_mod_status(row, snapshot.readback.observation)
+            if row.reason == MASTERY_MOD_MISSING:
+                return
         if row.state is CommandState.EFFECT_UNKNOWN and not row.plan.required and row.plan.kind == "command":
             await self._ack(row)
         elif row.attempt_count:
@@ -1472,13 +1473,14 @@ class RoomDelivery:
         if _ammo_capacity_rpc(row.plan):
             if not _capacity_dispatched(row, response):
                 return False
-            state = _capacity_state(row, snapshot.readback)
+            state = CommandState.CONFIRMED
         else:
             state = _mastery_result(row.plan, response)
         if state is None:
             return False
-        proof = b"ammo_tier_below_stage" if state is CommandState.EFFECT_UNKNOWN and _ammo_capacity_rpc(row.plan) else b""
-        await self.coordinator._record(row, stored, state, response, proof=proof)
+        if row.state is not CommandState.DEFERRED or state is not CommandState.DEFERRED:
+            await self.coordinator._record(row, stored, state, response)
+            row = await self.ledger.command(self.key, row.plan.command_id)
         if state is CommandState.DEFERRED:
             await self._retry_mastery(row, snapshot, response)
         return True
@@ -1493,17 +1495,36 @@ class RoomDelivery:
         return None
 
     async def _retry_mastery(self, row, snapshot, response):
+        row = await self._mastery_mod_status(row, snapshot.readback.observation)
+        if row.reason == MASTERY_MOD_MISSING:
+            return
         mask = _mastery_mask(row.plan)
         host = MASTERY_HOSTS[mask.bit_length() - 1]
         if not snapshot.readback.observation.is_owned(host):
             return
-        current = await self.ledger.command(self.key, row.plan.command_id)
-        if current.next_eligible_at and current.next_eligible_at > time.time_ns() // 1000:
+        if row.next_eligible_at and row.next_eligible_at > time.time_ns() // 1000:
             return
-        replacement = self.coordinator._replacement_plan(current)
+        replacement = self.coordinator._replacement_plan(row)
         replacement = replace(replacement, realization_key=f"mastery-host:{replacement.command_id}")
-        await self.ledger.resolve(self.binding, ManualResolution(row.plan.command_id, current.revision,
+        await self.ledger.resolve(self.binding, ManualResolution(row.plan.command_id, row.revision,
                                   ResolutionAction.TRY_AGAIN, replacement, response.body))
+
+    async def _mastery_mod_status(self, row, observation):
+        if not _mastery_mask(row.plan):
+            return row
+        item, _ = effect_identity(row.plan)
+        mod = MASTERY_BASE_MODS[item]
+        owned = observation.is_owned(mod)
+        if mod == MEAT_HOOK and not owned:
+            owned = _hook_authorized(self.coordinator.context, await self._rows((CommandState.CONFIRMED,)))
+        if (row.reason == MASTERY_MOD_MISSING) == (not owned):
+            return row
+        reason = (MASTERY_MOD_MISSING if not owned else "mastery_host" if row.state is CommandState.DEFERRED else None)
+        change = CommandChange(row.plan.command_id, row.revision, row.state, reason, row.result, None)
+        await self.ledger.apply(self.binding, (change,), (), ())
+        logger.info("MASTERY_DEPENDENCY receipt=%s item=%s mod=%s reason=%s",
+                    row.plan.receipt_index, item, mod, "mod_observed" if owned else MASTERY_MOD_MISSING)
+        return await self.ledger.command(self.key, row.plan.command_id)
 
     async def _recover_legacy_points(self, row):
         if row.state is CommandState.EFFECT_UNKNOWN:
@@ -1516,10 +1537,11 @@ class RoomDelivery:
                                            proof=row.result, missing_reason="weapon_points_attempt_unconfirmed")
 
     async def _recover_attempt(self, row, snapshot):
-        if row.state in (CommandState.PLANNED, CommandState.QUEUED) and not await self._retained_gate_key(row):
+        if row.state in (CommandState.PLANNED, CommandState.QUEUED) and not await self._recover_prepared(row):
             return
         proof = {}
-        if row.plan.required and row.plan.replay is ReplayPolicy.IDEMPOTENT and row.plan.ammo_operation_id is None:
+        if (row.plan.required and row.plan.replay is ReplayPolicy.IDEMPOTENT
+                and row.plan.ammo_operation_id is None and not _ammo_capacity_rpc(row.plan)):
             attempts = await self.ledger.attempts(self.key, row.plan.command_id, row.attempt_count - 1, 1)
             item_id, stage = effect_identity(row.plan)
             original = await self.ledger.saved_context(self.key, row.plan.context_id)
@@ -1527,6 +1549,12 @@ class RoomDelivery:
                 proof = dict(expectation=EffectExpectation(attempts[0].attempt.reference, snapshot.readback.after_scope,
                                                            InventoryEffect(item_id, stage)), evidence=snapshot.readback)
         await self._finalize(row, **proof)
+
+    async def _recover_prepared(self, row):
+        if _ammo_capacity_rpc(row.plan):
+            original = await self.ledger.saved_context(self.key, row.plan.context_id)
+            return original.native_instance != self.coordinator.context.native_instance
+        return await self._retained_gate_key(row)
 
     async def _retained_gate_key(self, row):
         if not row.plan.required or not row.plan.effect_key.startswith(GATE_KEY_PREFIXES):
@@ -1559,17 +1587,17 @@ class RoomDelivery:
         if response is None or response.response["error"] in (CommandError.NONE, CommandError.NOT_FOUND):
             self._acked[row.plan.command_id] = row.revision
 
-    async def _execute(self, snapshot, batteries, local_sources, pending_sources):
+    async def _execute(self, snapshot, batteries, local_sources, pending_sources, *, mastery_items=None):
         rows = await self._rows((CommandState.PLANNED, CommandState.QUEUED), unresolved_only=True)
         existing = {row.plan.command_id: row for row in rows
                     if (row.plan.receipt_index, row.plan.local_source_id) not in pending_sources}
-        plans = [row.plan for row in existing.values()]
-        for command in _execution_batch(plans + list(batteries.values())):
+        plans = [row.plan for row in existing.values()] + list(batteries.values())
+        for command in _execution_batch(plans, mastery_items):
             if self._waiting_for_inventory(command, snapshot.readback.observation):
                 continue
             try:
                 row = await self._execution_row(command, existing, local_sources)
-                if not await self._execute_command(row):
+                if not await self._execute_if_ready(row, snapshot.readback.observation):
                     return
             except Conflict:
                 continue
@@ -1578,6 +1606,10 @@ class RoomDelivery:
                     raise
                 return
             await asyncio.sleep(0)
+
+    async def _execute_if_ready(self, row, observation):
+        row = await self._mastery_mod_status(row, observation)
+        return row.reason == MASTERY_MOD_MISSING or await self._execute_command(row)
 
     def _waiting_for_inventory(self, plan, observation):
         if not plan.required:
@@ -1736,7 +1768,8 @@ def _mastery_result(plan, response):
         return None
     if result.get("kind") != 4 or not result.get("masteries_ap_after", 0) & mask:
         return None
-    if result.get("outcome") in (0, 1, 2) and result.get("masteries_effective_after", 0) & mask:
+    if result.get("outcome") in (0, 1) and (
+            result.get("masteries_effective_after", 0) & mask or result.get("flags", 0) & ARSENAL_EFFECTIVE_UNOBSERVED):
         return CommandState.CONFIRMED
     return CommandState.DEFERRED if result.get("outcome") == 2 else None
 
@@ -1766,27 +1799,6 @@ def _capacity_dispatched(command, response):
         return False
     result = response.result
     return result is None or (result.get("kind"), result.get("outcome"), result.get("native_exception")) == (1, 1, 0)
-
-
-def _capacity_state(row, readback):
-    if readback is None:
-        return CommandState.DISPATCHED
-    observation = readback.observation
-    if observation.confirms_repair(*effect_identity(row.plan)):
-        return CommandState.CONFIRMED
-    if observation.get_state(7770092) == UNKNOWN and not _capacity_contradicted(row):
-        return CommandState.CONFIRMED
-    return CommandState.EFFECT_UNKNOWN
-
-
-def _capacity_contradicted(row):
-    if row.result == b"ammo_tier_below_stage":
-        return True
-    if not row.result.startswith(b'{"evidence":'):
-        return False
-    proof = json.loads(row.result).get("evidence", {}).get("observation", {})
-    item = proof.get("items", {}).get("7770092", {})
-    return item.get("state") in ("missing", "owned") and item["observed_stage"] <= effect_identity(row.plan)[1]
 
 
 def _stored_response(plan, stored, raw):
@@ -1923,6 +1935,15 @@ def _persistent_missing(observation, item, stage):
     return observation.get_state(item) != UNKNOWN and not observation.confirms_repair(item, stage)
 
 
+def _core_loss_candidate(row, superseded):
+    plan = row.plan
+    if not plan.required or plan.replay is not ReplayPolicy.IDEMPOTENT or row.state is not CommandState.EFFECT_UNKNOWN:
+        return False
+    if _ammo_capacity_rpc(plan):
+        return row.resolution is None and plan.command_id not in superseded
+    return True
+
+
 def _stale_gate_keys(rows):
     superseded = {row.plan.supersedes_id for row in rows}
     return {row.plan.command_id: row.plan.effect_key for row in rows
@@ -1942,11 +1963,15 @@ def _link_restoration(commands, replacements):
 
 
 def _planning_rows(rows, replacements):
-    return [row for row in rows if row.plan.command_id not in replacements]
+    superseded = {row.plan.supersedes_id for row in rows if row.plan.supersedes_id}
+    return [row for row in rows if row.plan.command_id not in replacements
+            and not (row.plan.command_id in superseded and (_ammo_capacity_rpc(row.plan) or _mastery_mask(row.plan)))]
 
 
-def _obligation_in_epoch(row, original, current):
-    if original.save_id == current.save_id:
+def _obligation_in_epoch(row, original, current, epoch, projected_mastery):
+    if projected_mastery and original.native_instance != current.native_instance:
+        return False
+    if epoch is None or original.save_id == current.save_id:
         return True
     if row.plan.ammo_operation_id is not None:
         return False
@@ -1960,7 +1985,9 @@ def _gameplay_evidence(evidence):
     return evidence
 
 
-def _execution_batch(plans):
+def _execution_batch(plans, mastery_items=None):
+    if mastery_items is not None:
+        plans = [plan for plan in plans if _mastery_mask(plan) and effect_identity(plan)[0] in mastery_items]
     ordered = sorted(plans, key=lambda p: (p.receipt_index is None, p.receipt_index, p.ordinal, p.command_id))
     return [p for p in ordered if p.required] + [p for p in ordered if not p.required][:64]
 
@@ -1993,6 +2020,7 @@ if TYPE_CHECKING:
 
 MASTERY_HOSTS = (7770900, 7770900, 7770000, 7770000, 7770001, 7770001, 7770002,
                  7770002, SUPER_SHOTGUN, 7770004, 7770004, 7770005, 7770005)
+ARSENAL_EFFECTIVE_UNOBSERVED = 1 << 6
 GATE_KEY_PREFIXES = tuple(f"{item}:" for item in GATE_KEY_TO_MAP)
 TERMINAL = frozenset((CommandState.CONFIRMED, CommandState.REJECTED, CommandState.EFFECT_UNKNOWN, CommandState.STALE))
 HOOK_AUTHORIZATION_RETRIES = 20
