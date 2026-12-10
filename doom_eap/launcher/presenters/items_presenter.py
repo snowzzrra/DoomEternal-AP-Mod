@@ -1,8 +1,10 @@
-"""Reduce scoped ledger pages into Items state; no Qt, disk access, or delivery decisions."""
+"""Reduce scoped ledger pages into Items state and format their status."""
 
 from dataclasses import dataclass, replace
 from uuid import uuid4
 
+from doom_eap.content.item_classification import packaged_item_names
+from doom_eap.contracts.inventory_domain import MASTERY_BASE_MODS
 from doom_eap.runtime.ledger import (
     Authority,
     ItemAction,
@@ -222,6 +224,9 @@ class ItemsPresenter:
             return text("launcher.items", "player_resolved") if row.resolution is Resolution.ACCEPTED_BY_PLAYER else ""
         key = row.status.value
         if key in {"received", "waiting"}:
+            if row.reason_code is ItemReason.MASTERY_MOD_MISSING:
+                base_mod = packaged_item_names()[MASTERY_BASE_MODS[row.item]]
+                return text("launcher.items", "waiting_for_base_mod", mod=base_mod)
             if row.reason_code is ItemReason.CONTEXT:
                 return text("launcher.items", "waiting_for_mission")
             unplanned = row.status is ItemStatus.RECEIVED and row.reason_code is ItemReason.PLANNING

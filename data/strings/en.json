@@ -1027,5 +1027,6 @@
   "options.skip_cutscenes.description": "Skip the opening cutscenes of Hell on Earth, UAC Atlantica and The World Spear.\nSkip the endings and credits of Final Sin and The Dark Lord (Davoth).\nIn The Holt, Samur's death scene plays and the DLC1 campaign credits are skipped.",
   "launcher.setup.installation_pending": "The room mod installation was interrupted. Select UPDATE ROOM MOD to continue it.",
   "launcher.items.waiting_for_mission": "Arrives in its mission",
-  "launcher.items.waiting_for_frag_grenade": "Waiting for Frag Grenade"
+  "launcher.items.waiting_for_frag_grenade": "Waiting for Frag Grenade",
+  "launcher.items.waiting_for_base_mod": "Waiting for {mod}"
 }
