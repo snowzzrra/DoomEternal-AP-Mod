@@ -14,7 +14,7 @@
     "sha256": "d705e0ffcd6445e4c32b150cd3094276df07f62a008e682085364408a5f913ad",
     "size": 18714002
   },
-  "room_resource_input_fingerprint": "190d55125a1a5a920e08afb1d2a7a9a151b5e7a1570c8865e84cf688660fa9d2",
+  "room_resource_input_fingerprint": "89f9aef35bc96d7f0bdca5504ccfc5aa3fc8ae38c6741350e1387b8d09e4d4d4",
   "schema_version": 1,
   "source_hashes": {
     "content/catalog/actorpopulation/default_iconofsin-282d6be564ae.decl": "77c53e5b6b92d5f242bc219957fab4860f6d7e57ddba35e0d202350859ad1903",
@@ -222,9 +222,9 @@
     "data/scripted_location_contracts.json": "9c29f77d5267fd9be3718b05acc7078ec8f7f55019cf5f38c6f4b5f01c791ef2",
     "data/snapshots/ice_logic_decl_patch.json": "930096474b7e67c4011575c4e04d47ee8607adb09c8f7dc99113b4df69db5fb8",
     "data/start_inventory_catalog.json": "3feb6d6c4706c34d4309f0fcaf6edcac53d691cebed65ec3338aab64287049bb",
-    "data/strings/en.json": "8fa4a8be1678f56fbb4f030be92b6393673be9c9b091c462edbe4005b7cd16fd",
+    "data/strings/en.json": "2388684f48f119940013a1354940c6149dca20a3afc6ef9b3130e7fd55f64eda",
     "data/strings/languages.json": "554056781083fe115c1d914862a460a0504e2c38063e6ecbc62d99eee709bbca",
-    "data/strings/pt-BR.json": "0a0e5629db8bc4809497fdb2741245d8ff575c76db3d51acf9dcb040eb8021e9",
+    "data/strings/pt-BR.json": "bdac66124ce7843fff12e5161d9b8be3ac4b04f4698b5d5eda305757d406acc7",
     "doom_eap/content/__init__.py": "b8dbf0cbfa7f820a23cbfb4f86902a7bacf21ed8ec714ccafd76391caff5c77a",
     "doom_eap/content/arena_checks.py": "b3150faa20f9eb6870488915d25cfcbb8221235994648ccb06ad69836482f20a",
     "doom_eap/content/automap_visual_registry.py": "2aa7167dab3502763f45dbeb3a4ac0fb242fa43561f422535ac45388695865e1",
@@ -464,10 +464,10 @@
       }
     },
     "mod": {
-      "base_commit_sha": "12d5d5dd6802725fa062fe862c13a4e984302b98",
+      "base_commit_sha": "7e2a06d7796cfa943f8ddb84caa509ee3e46fba0",
       "source_state": {
         "byte_contract": "exact_file_bytes",
-        "fingerprint": "8650946a05f6ec5fd5cad044c3feb24f8be6bfcad2a4a347801504237330d0ab",
+        "fingerprint": "b08a90ab1a19355db72e5dcb6cbf21684a45f2c82aee1eb933971e74cdc3d1d3",
         "kind": "working_tree_snapshot"
       }
     }
