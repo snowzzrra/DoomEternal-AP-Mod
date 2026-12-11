@@ -218,6 +218,7 @@
   "launcher.failures.repair": "Não foi possível reparar a instalação. Feche o DOOM Eternal e tente novamente ou salve um relatório de suporte.",
   "launcher.failures.report": "Não foi possível salvar ou enviar o relatório de suporte. Tente novamente e mantenha o launcher aberto.",
   "launcher.failures.save_directory_missing": "A pasta de saves do DOOM Eternal não existe ({path}). Abra o jogo uma vez pela Steam para que ela seja recriada e tente novamente.",
+  "launcher.failures.save_directory_not_found": "O DoomEAP ainda não encontrou a pasta de saves do DOOM Eternal. Abra o DOOM Eternal uma vez pela Steam, chegue ao menu principal, feche o jogo e conecte de novo. Se seus saves ficam em outro lugar, escolha PASTAS DO JOGO → PASTA DE SAVES.",
   "launcher.failures.saves": "A operação com o save falhou. Feche o DOOM Eternal, confira os backups em Save AP e salve um relatório de suporte.",
   "launcher.failures.uninstall": "Não foi possível remover o mod da sala. Feche o DOOM Eternal e tente novamente ou salve um relatório de suporte.",
   "launcher.help.advanced": "Avançado ▸",

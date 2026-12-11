@@ -327,6 +327,7 @@
   "launcher.failures.repair": "Setup could not be repaired. Close DOOM Eternal and try again, or save a support report.",
   "launcher.failures.report": "The support report could not be saved or sent. Try again and keep the launcher open.",
   "launcher.failures.save_directory_missing": "Your DOOM Eternal save folder is missing ({path}). Start the game once from Steam so it recreates the folder, then try again.",
+  "launcher.failures.save_directory_not_found": "DoomEAP couldn't find your DOOM Eternal save folder yet. Start DOOM Eternal once from Steam, reach the main menu, close it, then connect again. If your saves are somewhere else, choose GAME FOLDERS → SAVE FOLDER.",
   "launcher.failures.saves": "The save operation failed. Close DOOM Eternal, inspect AP Save backups, and save a support report.",
   "launcher.failures.uninstall": "The room mod could not be removed. Close DOOM Eternal and try again, or save a support report.",
   "launcher.help.advanced": "Advanced ▸",

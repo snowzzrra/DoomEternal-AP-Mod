@@ -259,6 +259,10 @@ def validate_game_root(path: Path) -> Path:
 
 
 def validate_save_directory(path: Path) -> Path:
+    if str(path).strip() in ("", "."):
+        error = PlayerError('launcher.failures', 'save_directory_not_found')
+        error.code = 'save_directory_not_found'
+        raise error
     root = path.expanduser().resolve()
     if not root.is_dir():
         error = PlayerError('launcher.failures', 'save_directory_missing', path=str(root))
