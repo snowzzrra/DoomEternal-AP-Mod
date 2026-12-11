@@ -16,6 +16,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 from doom_eap.contracts.foundation import MASTERY_ITEM_BITS, classify_item_definition, compile_item_delivery_plan
 from doom_eap.contracts.inventory_domain import (
     MASTERY_BASE_MODS,
+    MAX_CAPACITY_TIER,
     Currency,
     CurrencyGrant,
     EffectExpectation,
@@ -60,6 +61,7 @@ from doom_eap.runtime.ledger import (
     Conflict,
     Context,
     EffectSource,
+    ItemStatus,
     Ledger,
     LedgerError,
     ManualResolution,
@@ -735,6 +737,7 @@ class DeliveryPlans:
         self.restart_key = None
         for acquisition in ownership.acquisitions:
             self.by_item.setdefault(acquisition.item_id, []).append(acquisition.source_key)
+        self.ammo_receipts = tuple(int(key[3:]) for key in self.by_item.get(7770092, ()) if key.startswith("ap:"))
 
     def _source(self, item_id, stage, source_key=None):
         candidates = self.by_item.get(item_id, ())
@@ -1312,7 +1315,8 @@ class RoomDelivery:
         batteries = await self._store_plan(commands, local_sources)
         if compiler.restart_key and any(c.realization_key == compiler.restart_key[1] for c in commands):
             self._consume_restart(compiler.restart_key)
-        await self._execute(snapshot, batteries, local_sources, compiler.pending_sources)
+        excess_ammo = {(index, None) for index in compiler.ammo_receipts[MAX_CAPACITY_TIER:]}
+        await self._execute(snapshot, batteries, local_sources, compiler.pending_sources.keys() | excess_ammo)
 
     def _restart_key(self, observation):
         restart = self.restart_visit
@@ -1329,8 +1333,9 @@ class RoomDelivery:
         self.bridge.persist_session_state()
 
     def _notifications(self, compiler, receipts):
+        excess_ammo = set(compiler.ammo_receipts[MAX_CAPACITY_TIER:])
         for index, receipt in enumerate(receipts):
-            if receipt.item not in self.definitions:
+            if index in excess_ammo or receipt.item not in self.definitions:
                 continue
             with compiler.encoding(receipt.item, 0, f"ap:{index}"):
                 for ordinal, command in enumerate(self.bridge.items.delivery_notification_commands(receipt.item, index)):
@@ -1387,7 +1392,18 @@ class RoomDelivery:
             compiler.context, await self._rows((CommandState.CONFIRMED,)))
         indices = [i for i, receipt in receipts.items() if self._receipt_owned(receipt.item, observation, hook_authorized)]
         await self._satisfy_indices(indices, b"inventory_snapshot")
+        await self._satisfy_excess_ammo(receipts, compiler.ammo_receipts)
         await self._satisfy_access(receipts)
+
+    async def _satisfy_excess_ammo(self, receipts, ammo_receipts):
+        excess = [index for index in ammo_receipts[MAX_CAPACITY_TIER:] if index in receipts]
+        if not excess:
+            return
+        for index in ammo_receipts[:MAX_CAPACITY_TIER]:
+            page = await self.ledger.items(self.key, index - 1, 1, before_index=index + 1)
+            if not page.rows or page.rows[0].status != ItemStatus.DELIVERED:
+                return
+        await self._satisfy_indices(excess, b"ammo_capacity_cap")
 
     async def _satisfy_access(self, receipts):
         access = [(i, ACCESS_IDS[r.item]) for i, r in receipts.items() if r.item in ACCESS_IDS]
