@@ -205,6 +205,7 @@
   "launcher.enemy_preview.title": "PRÉVIA",
   "launcher.failures.ammo_refill": "Não foi possível usar Ammo Refill. Retome o DOOM Eternal e tente novamente ou salve um relatório de suporte.",
   "launcher.failures.ap_save_prep_failed": "Não foi possível preparar o save AP desta sala. Abra Save AP para conferir os backups e depois salve um relatório de suporte.",
+  "launcher.failures.steam_save_provider_required": "O DoomEAP precisa da pasta de saves do DOOM Eternal da sua conta Steam (Steam/userdata/<ID da conta>/782330/remote). Abra o DOOM Eternal por essa conta e crie um save. Depois, feche o jogo e reabra o launcher. Se o problema continuar, feche o launcher e informe o caminho dessa pasta em steam_remote_dir no arquivo launcher.json.",
   "launcher.failures.check": "Não foi possível verificar a instalação. Tente novamente ou salve um relatório de suporte.",
   "launcher.failures.config_publish_failed": "O launcher não conseguiu gravar o arquivo de configurações ({path}). Confira se a pasta não está como somente leitura e tente novamente.",
   "launcher.failures.connect": "Não foi possível conectar à sala. Confira os dados da sala e tente novamente.",

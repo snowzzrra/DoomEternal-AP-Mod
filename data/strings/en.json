@@ -314,6 +314,7 @@
   "launcher.enemy_preview.title": "PREVIEW",
   "launcher.failures.ammo_refill": "Ammo Refill could not be used. Unpause DOOM Eternal and try again, or save a support report.",
   "launcher.failures.ap_save_prep_failed": "This room's AP save couldn't be prepared. Open AP SAVE to check backups, then save a support report.",
+  "launcher.failures.steam_save_provider_required": "DoomEAP needs the DOOM Eternal save folder for your Steam account (Steam/userdata/<account ID>/782330/remote). Start DOOM Eternal from that account and create a save, then close the game and reopen the launcher. If setup still fails, close the launcher and set steam_remote_dir in launcher.json to that folder.",
   "launcher.failures.check": "Setup could not be checked. Try again or save a support report.",
   "launcher.failures.config_publish_failed": "The launcher couldn't write its settings file ({path}). Check that the folder isn't read-only, then Retry.",
   "launcher.failures.connect": "The room connection failed. Check the room details and try again.",

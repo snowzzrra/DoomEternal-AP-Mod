@@ -12,6 +12,7 @@ import subprocess
 import time
 import webbrowser
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
@@ -163,6 +164,24 @@ def _release_windows_mutex(handle: int) -> None:
         kernel32.ReleaseMutex(ctypes.c_void_p(handle))
     finally:
         kernel32.CloseHandle(ctypes.c_void_p(handle))
+
+
+@contextmanager
+def launcher_config_lock(path: Path):
+    if os.name == "nt":
+        key = hashlib.sha256(os.path.normcase(str(path.resolve())).encode()).hexdigest()
+        handle, _ = _acquire_windows_mutex("Local\\DoomEAP.LauncherConfig." + key)
+        try:
+            yield
+        finally:
+            _release_windows_mutex(handle)
+    else:
+        import fcntl
+
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.with_suffix(".lock").open("ab") as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX)
+            yield
 
 
 def launcher_user_paths(
@@ -626,6 +645,101 @@ def query_windows_registry_steam_roots(registry_query: Callable[[], Sequence[Pat
     except ImportError:
         pass
     return tuple(dict.fromkeys(roots))
+
+
+STEAM_PROVIDER_FIELDS = frozenset({"steam_remote_dir", "steam_id3"})
+
+
+def _steam_remote_account(remote):
+    account = remote.parent.parent.name
+    if (remote.name.casefold() == "remote" and remote.parent.name == DOOM_ETERNAL_APP_ID
+            and remote.parent.parent.parent.name.casefold() == "userdata"
+            and account.isdecimal() and 0 < int(account) <= 0xffffffff and remote.is_dir()):
+        return int(account)
+    return None
+
+
+def _steam_remote(path):
+    try:
+        remote = path.expanduser().resolve()
+        if (account := _steam_remote_account(remote)) is not None:
+            return remote, account
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return None
+
+
+def require_steam_remote(path):
+    if path and (provider := _steam_remote(Path(str(path)))) is not None:
+        return provider
+    error = PlayerError("launcher.failures", "steam_save_provider_required")
+    error.code = "steam_save_provider_required"
+    raise error
+
+
+def _steam_remote_candidate_score(remote):
+    newest = 0
+    for folder in remote.glob("*-AUTOSAVE*"):
+        if not re.fullmatch(r"(?:GAME|DLC[12]|HORDE)-AUTOSAVE\d+", folder.name):
+            continue
+        for name in ("game_duration.dat", "game.details"):
+            try:
+                newest = max(newest, (folder / name).stat().st_mtime_ns)
+            except OSError:
+                continue
+    return newest
+
+
+def _rank_steam_remotes(paths, preferred_id=None):
+    candidates = dict(provider for path in paths if (provider := _steam_remote(path)) is not None)
+    return sorted(candidates.items(), reverse=True,
+                  key=lambda pair: (str(pair[1]) == str(preferred_id), _steam_remote_candidate_score(pair[0])))
+
+
+def normalize_steam_remote_dir(path, preferred_id=None):
+    value = str(path or "").strip()
+    if not value or value == ".":
+        raise PlayerError("activity", "steam_directory_invalid")
+    selected = Path(value).expanduser()
+    name = selected.name.casefold()
+    if name == "remote":
+        provider = _steam_remote(selected)
+    elif name == DOOM_ETERNAL_APP_ID:
+        provider = _steam_remote(selected / "remote")
+    elif name.isdecimal():
+        provider = _steam_remote(selected / DOOM_ETERNAL_APP_ID / "remote")
+    else:
+        userdata = selected if name == "userdata" else selected / "userdata"
+        candidates = _rank_steam_remotes(userdata.glob(f"*/{DOOM_ETERNAL_APP_ID}/remote"), preferred_id)
+        provider = candidates[0] if candidates else None
+    if provider is not None:
+        return provider
+    raise PlayerError("activity", "steam_directory_invalid")
+
+
+def _linux_steam_roots():
+    home = Path.home()
+    flatpak = Path(".var/app/com.valvesoftware.Steam/data/Steam")
+    roots = [home / flatpak]
+    if home.is_absolute():
+        var_home = Path("/var") / home.relative_to("/")
+        roots.extend(var_home / path for path in (".local/share/Steam", ".steam/steam", flatpak))
+    return roots
+
+
+def discover_steam_remote_candidates(config, game_path):
+    roots = list(SteamInstallationLocator.default_roots())
+    if os.name != "nt":
+        roots.extend(_linux_steam_roots())
+    if configured_root := config.get("steam_root_dir"):
+        roots.append(Path(configured_root).expanduser())
+    if game_path:
+        library = next((parent.parent for parent in Path(game_path).parents if parent.name.casefold() == "steamapps"), None)
+        if library is not None:
+            roots.append(library)
+    return _rank_steam_remotes((remote for root in dict.fromkeys(roots)
+                               for remote in (root / "userdata").glob(f"*/{DOOM_ETERNAL_APP_ID}/remote")),
+                              config.get("steam_id3"))
 
 
 class SteamInstallationLocator:

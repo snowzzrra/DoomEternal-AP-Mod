@@ -13,6 +13,12 @@ import time
 from pathlib import Path
 
 from doom_eap.contracts.receipt_delivery import SUPPORT_RUNE_IDS
+from doom_eap.launcher.launcher_platform import (
+    discover_steam_remote_candidates,
+    launcher_config_lock,
+    normalize_steam_remote_dir,
+    require_steam_remote,
+)
 from doom_eap.runtime.connection_diagnostics import timed_sync_call
 from doom_eap.runtime.inventory import CLIENT_STATE_VERSION, ClientStateStore, atomic_write_json, migrate_client_state
 from doom_eap.strings import PlayerError
@@ -115,8 +121,29 @@ def load_config():
     return loaded
 
 
-def save_config():
-    atomic_write_json(CONFIG_FILE, config, indent=4, sort_keys=False)
+def save_config(*keys):
+    with launcher_config_lock(CONFIG_FILE):
+        stored = load_config()
+        stored.update({key: config[key] for key in keys})
+        atomic_write_json(CONFIG_FILE, stored, indent=4, sort_keys=False)
+
+
+def _save_steam_remote(remote, steam_id3):
+    with launcher_config_lock(CONFIG_FILE):
+        stored = load_config()
+        try:
+            remote, steam_id3 = normalize_steam_remote_dir(stored.get("steam_remote_dir"), stored.get("steam_id3"))
+        except ValueError:
+            pass
+        if remote is None:
+            return None, 0
+        fields = {"steam_remote_dir": str(remote), "steam_id3": steam_id3}
+        if any(stored.get(key) != value for key, value in fields.items()):
+            stored.update(fields)
+            atomic_write_json(CONFIG_FILE, stored, indent=4, sort_keys=False)
+            logger.info("[Setup] Saved Steam remote configuration: %s / Steam account %s.", remote, steam_id3)
+        config.update(fields)
+        return remote, steam_id3
 
 
 def parse_int(value, default=0):
@@ -297,42 +324,6 @@ def save_client_state(state, *, reason="state_update", boundary=None, boundary_b
     )
 
 
-def normalize_steam_remote_dir(path):
-    """Accept remote, 782330, account, userdata, or Steam-root selections."""
-    selected = Path(path).expanduser()
-
-    direct_candidates = _steam_remote_paths(selected)
-    valid = []
-    for candidate in direct_candidates:
-        try:
-            candidate = candidate.resolve()
-        except OSError:
-            candidate = candidate.absolute()
-
-        if not candidate.is_dir():
-            continue
-        if candidate.name.lower() != "remote":
-            continue
-        if candidate.parent.name != DOOM_STEAM_APP_ID:
-            continue
-
-        try:
-            steam_id3 = int(candidate.parents[1].name)
-        except (IndexError, ValueError):
-            continue
-
-        valid.append((candidate, steam_id3))
-
-    if not valid:
-        raise ValueError(player_text("activity", "steam_directory_invalid"))
-
-    valid.sort(
-        key=lambda pair: _steam_remote_candidate_score(pair[0]),
-        reverse=True,
-    )
-    return valid[0]
-
-
 def prompt_for_steam_remote(candidates):
     """Ask only when automatic discovery cannot choose a usable directory."""
     has_tty = bool(sys.stdin and sys.stdin.isatty())
@@ -364,39 +355,17 @@ def discover_steam_remote():
     configured_id = parse_int(config.get("steam_id3"), 0)
 
     if configured is not None:
-        configured_text = str(configured).strip()
-        if configured_text in ("", ".") or configured_id < 0:
-            logger.warning(
-                "[Setup] Invalid legacy Steam remote configuration "
-                f"detected: {configured_text!r} / ID {configured_id}. "
-                "Running auto-discovery again."
-            )
-            config.pop("steam_remote_dir", None)
-            config.pop("steam_id3", None)
-            save_config()
-            configured = None
-            configured_id = 0
-        else:
-            try:
-                remote, inferred_id = normalize_steam_remote_dir(
-                    configured_text
-                )
-                if configured_id not in (0, inferred_id):
-                    logger.warning(
-                        "[Setup] steam_id3 did not match the userdata "
-                        f"directory; using inferred ID {inferred_id}."
-                    )
-                return remote, inferred_id
-            except ValueError as error:
+        try:
+            remote, inferred_id = normalize_steam_remote_dir(configured, configured_id)
+            if configured_id not in (0, inferred_id):
                 logger.warning(
-                    "[Setup] Stored steam_remote_dir is invalid: "
-                    f"{error}. Running auto-discovery again."
+                    "[Setup] steam_id3 did not match the userdata directory; using inferred ID %s.", inferred_id,
                 )
-                config.pop("steam_remote_dir", None)
-                config.pop("steam_id3", None)
-                save_config()
+            return remote, inferred_id
+        except ValueError as error:
+            logger.warning("[Setup] Stored steam_remote_dir is invalid: %s. Trying auto-discovery.", error)
 
-    candidates = _discover_steam_remote_candidates()
+    candidates = discover_steam_remote_candidates(config, DOOM_BASE_DIR)
     if candidates:
         chosen = candidates[0]
         if len(candidates) > 1:
@@ -642,222 +611,6 @@ def _configured_game_root():
     return game_root
 
 
-def _unique_existing_paths(paths):
-    unique = []
-    seen = set()
-    for raw_path in paths:
-        if not raw_path:
-            continue
-        try:
-            path = Path(raw_path).expanduser()
-            key = os.path.normcase(os.path.abspath(str(path)))
-        except (OSError, TypeError, ValueError):
-            continue
-        if key in seen:
-            continue
-        seen.add(key)
-        unique.append(path)
-    return unique
-
-
-def _windows_steam_roots():
-    """Return likely Steam installation roots on Windows.
-
-    The game library and the Steam installation are often on different drives.
-    Steam userdata normally lives beside the Steam client, so the registry is
-    the primary source instead of the DOOM installation path.
-    """
-    if os.name != "nt":
-        return []
-
-    roots = []
-
-    try:
-        import winreg
-
-        registry_values = [
-            (
-                winreg.HKEY_CURRENT_USER,
-                r"Software\Valve\Steam",
-                "SteamPath",
-            ),
-            (
-                winreg.HKEY_LOCAL_MACHINE,
-                r"SOFTWARE\WOW6432Node\Valve\Steam",
-                "InstallPath",
-            ),
-            (
-                winreg.HKEY_LOCAL_MACHINE,
-                r"SOFTWARE\Valve\Steam",
-                "InstallPath",
-            ),
-        ]
-
-        for hive, key_name, value_name in registry_values:
-            try:
-                with winreg.OpenKey(hive, key_name) as key:
-                    value, _ = winreg.QueryValueEx(key, value_name)
-                if value:
-                    roots.append(Path(value))
-            except (FileNotFoundError, OSError):
-                continue
-    except ImportError:
-        pass
-
-    for variable in ("PROGRAMFILES(X86)", "PROGRAMFILES", "PROGRAMW6432"):
-        value = os.environ.get(variable)
-        if value:
-            roots.append(Path(value) / "Steam")
-
-    configured_root = config.get("steam_root_dir")
-    if configured_root:
-        roots.append(Path(configured_root).expanduser())
-
-    return _unique_existing_paths(roots)
-
-
-def _linux_steam_roots():
-    if os.name == "nt":
-        return []
-
-    home = Path.home()
-    homes = [home]
-    if home.is_absolute():
-        try:
-            var_home = Path("/var") / home.relative_to("/")
-            if var_home != home:
-                homes.append(var_home)
-        except ValueError:
-            pass
-
-    roots = []
-    for candidate_home in homes:
-        roots.extend(
-            [
-                candidate_home / ".local/share/Steam",
-                candidate_home / ".steam/steam",
-                candidate_home
-                / ".var/app/com.valvesoftware.Steam/data/Steam",
-            ]
-        )
-
-    configured_root = config.get("steam_root_dir")
-    if configured_root:
-        roots.append(Path(configured_root).expanduser())
-
-    return _unique_existing_paths(roots)
-
-
-def _game_library_steam_root():
-    """Return the Steam-library root inferred from the DOOM installation."""
-    try:
-        doom_base = Path(DOOM_BASE_DIR)
-    except NameError:
-        return None
-
-    for parent in [doom_base, *doom_base.parents]:
-        if parent.name.lower() == "steamapps":
-            return parent.parent
-    return None
-
-
-def _steam_roots():
-    roots = []
-    roots.extend(_windows_steam_roots())
-    roots.extend(_linux_steam_roots())
-
-    library_root = _game_library_steam_root()
-    if library_root is not None:
-        roots.append(library_root)
-
-    return _unique_existing_paths(roots)
-
-
-def _steam_remote_paths(selected):
-    direct_candidates = [selected]
-    name = selected.name.lower()
-
-    if name == "782330":
-        direct_candidates.insert(0, selected / "remote")
-    elif name.isdigit():
-        direct_candidates.insert(
-            0,
-            selected / DOOM_STEAM_APP_ID / "remote",
-        )
-    elif name == "userdata":
-        direct_candidates.extend(
-            selected.glob(f"*/{DOOM_STEAM_APP_ID}/remote")
-        )
-    else:
-        direct_candidates.extend(
-            (selected / "userdata").glob(
-                f"*/{DOOM_STEAM_APP_ID}/remote"
-            )
-        )
-
-    return direct_candidates
-
-
-def _steam_remote_candidate_score(remote):
-    duration_files = [
-        p for p in remote.glob("*-AUTOSAVE*/game_duration.dat")
-        if re.fullmatch(r"(?:GAME|DLC[12]|HORDE)-AUTOSAVE\d+", p.parent.name)
-    ]
-    details_files = [
-        p for p in remote.glob("*-AUTOSAVE*/game.details")
-        if re.fullmatch(r"(?:GAME|DLC[12]|HORDE)-AUTOSAVE\d+", p.parent.name)
-    ]
-    save_files = duration_files + details_files
-
-    newest_mtime = 0
-    for save_file in save_files:
-        try:
-            newest_mtime = max(
-                newest_mtime,
-                save_file.stat().st_mtime_ns,
-            )
-        except OSError:
-            continue
-
-    return (
-        bool(duration_files),
-        bool(details_files),
-        newest_mtime,
-    )
-
-
-def _discover_steam_remote_candidates():
-    discovered = []
-    seen = set()
-
-    for steam_root in _steam_roots():
-        userdata = steam_root / "userdata"
-        if not userdata.is_dir():
-            continue
-
-        for remote in userdata.glob(
-            f"*/{DOOM_STEAM_APP_ID}/remote"
-        ):
-            try:
-                normalized, steam_id3 = normalize_steam_remote_dir(remote)
-            except ValueError:
-                continue
-
-            key = os.path.normcase(
-                os.path.abspath(str(normalized))
-            )
-            if key in seen:
-                continue
-            seen.add(key)
-            discovered.append((normalized, steam_id3))
-
-    discovered.sort(
-        key=lambda pair: _steam_remote_candidate_score(pair[0]),
-        reverse=True,
-    )
-    return discovered
-
-
 def _describe_steam_remote_candidate(remote, steam_id3):
     duration_files = [
         p for p in remote.glob("*-AUTOSAVE*/game_duration.dat")
@@ -970,9 +723,7 @@ def _prefix_proton(prefix):
 
 
 def _proton_environment(configuration, prefix):
-    remote = Path(configuration["steam_remote_dir"]).resolve()
-    if remote.name != "remote" or remote.parent.name != "782330" or remote.parents[2].name != "userdata":
-        raise RuntimeError("Select DOOM Eternal's Steam userdata directory")
+    remote, _ = require_steam_remote(configuration.get("steam_remote_dir"))
     environment = dict(os.environ, STEAM_COMPAT_DATA_PATH=str(prefix),
                        STEAM_COMPAT_CLIENT_INSTALL_PATH=str(remote.parents[3]), WINEPREFIX=str(prefix / "pfx"))
     return environment
@@ -1111,7 +862,7 @@ if "doom_base_dir" in config and "save_games_dir" in config:
     ):
         config["doom_base_dir"] = DOOM_BASE_DIR
         config["save_games_dir"] = SAVE_GAMES_DIR
-        save_config()
+        save_config("doom_base_dir", "save_games_dir")
 elif LAUNCHER_EVENTS_ENABLED and os.environ.get("DOOM_AP_CONFIG_FILE"):
     missing = [key for key in ("doom_base_dir", "save_games_dir") if key not in config]
     error = PlayerError("activity", "config_invalid_paths", path=str(CONFIG_FILE), error=f"missing {', '.join(missing)}")
@@ -1154,7 +905,7 @@ else:
 
     config["doom_base_dir"] = DOOM_BASE_DIR
     config["save_games_dir"] = SAVE_GAMES_DIR
-    save_config()
+    save_config("doom_base_dir", "save_games_dir")
     if sys.stdin and sys.stdin.isatty():
         print('Configuration saved to ap_config.json!{newline}'.format(newline='\n'))
 
@@ -1196,30 +947,10 @@ BRIDGE_LOG_DIR = discover_bridge_log_dir()
 BRIDGE_LOG_PATH = BRIDGE_LOG_DIR / "bridge.log"
 logger = configure_bridge_logger()
 _native_probe_log_signatures = {}
-DOOM_STEAM_APP_ID = "782330"
-STEAM_REMOTE_DIR, STEAM_ID3 = discover_steam_remote()
+STEAM_REMOTE_DIR, STEAM_ID3 = _save_steam_remote(*discover_steam_remote())
 
 
-if (
-    STEAM_REMOTE_DIR is not None
-    and STEAM_ID3 > 0
-    and STEAM_REMOTE_DIR.is_dir()
-):
-    remote_path = str(STEAM_REMOTE_DIR)
-    if (
-        config.get("steam_remote_dir") != remote_path
-        or parse_int(config.get("steam_id3"), 0) != STEAM_ID3
-    ):
-        config["steam_remote_dir"] = remote_path
-        config["steam_id3"] = STEAM_ID3
-        save_config()
-        logger.info(
-            "[Setup] Saved Steam remote configuration: "
-            f"{remote_path} / Steam account {STEAM_ID3}."
-        )
-else:
-    STEAM_REMOTE_DIR = None
-    STEAM_ID3 = 0
+if STEAM_REMOTE_DIR is None:
     logger.warning(
         "[Setup] Steam remote directory is unavailable. "
         "DeathLink SEND and save-based goal fallback are disabled "

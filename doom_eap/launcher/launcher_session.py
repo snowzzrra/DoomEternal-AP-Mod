@@ -31,6 +31,7 @@ from doom_eap.runtime.observers import same_executable_path, windows_game_proces
 from doom_eap.strings import PlayerError
 
 from .checkpoint import CheckpointPlan, CheckpointState, RecoveryState, recovery_observation
+from .launcher_platform import require_steam_remote
 from .ui.strings import checkpoint_blocked
 
 
@@ -320,6 +321,7 @@ class _ProtonSessionOwner:
                 self.retire(reason="game_exited")
 
     def prepare(self, snapshot, config, *, recover_prelaunch=False):
+        require_steam_remote(config.get("steam_remote_dir"))
         bridge_config = _proton_bridge_config(self.client_dir, self.config_path, self.archipelago_source)
         windows_path = bridge_config.windows_path
         namespace = namespace_id(snapshot.seed_name, snapshot.team, snapshot.slot,
@@ -657,12 +659,8 @@ class APSessionOwner:
         return namespace_dir, contract, native_exists
 
     def _campaign_session_provider(self, config, namespace, snapshot, recovery_basename):
-        remote = Path(str(config.get("steam_remote_dir", ""))).resolve()
-        if remote.name.casefold() != "remote" or remote.parent.name != "782330" or remote.parent.parent.parent.name.casefold() != "userdata":
-            raise RuntimeError('Select the Steam account save provider before preparing the AP session')
+        remote, _ = require_steam_remote(config.get("steam_remote_dir"))
         account = remote.parent.parent.name
-        if not account.isdecimal() or not 0 < int(account) <= 0xffffffff:
-            raise RuntimeError('Steam account identity is invalid')
         local = Path(str(config["save_games_dir"])).resolve()
         campaign_root = self.data_dir / "campaigns"
         campaign_root.mkdir(parents=True, exist_ok=True)

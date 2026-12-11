@@ -26,16 +26,20 @@ from doom_eap.content.options_foundation import load_options_schema, save_player
 from doom_eap.launcher.launcher_doctor import Diagnostic, DoctorReport, LauncherDoctor
 from doom_eap.launcher.launcher_injector import client_config_write, probe_core, probe_runtime_prerequisites
 from doom_eap.launcher.launcher_platform import (
+    STEAM_PROVIDER_FIELDS,
     ProcessInspectionError,
     SavedGamesSelection,
     SteamInstallationLocator,
     cleanup_legacy_doomeap_cfg,
     cleanup_stale_doom_config_bind,
     detect_doom_processes,
+    discover_steam_remote_candidates,
     doom_saved_games_base,
     launch_doom_via_steam,
+    launcher_config_lock,
     launcher_user_paths,
     migrate_legacy_launcher_data,
+    normalize_steam_remote_dir,
     publish_file,
     read_ap_hotkey_state,
     redact_secrets,
@@ -252,12 +256,26 @@ class LauncherController:
                 pass
         return {}
 
-    def _persist_config(self) -> None:
-        self.config.pop("password", None)
+    def _persist_config(self, *, updates=None, discovery=None) -> None:
         temporary = self.config_path.with_suffix(".tmp")
         try:
-            temporary.write_text(json.dumps(self.config, indent=2, sort_keys=True) + '\n', encoding='utf-8')
-            publish_file(temporary, self.config_path, operation="launcher_config_publish")
+            with launcher_config_lock(self.config_path):
+                stored = self._load_config()
+                if STEAM_PROVIDER_FIELDS & stored.keys():
+                    for key in STEAM_PROVIDER_FIELDS:
+                        self.config.pop(key, None)
+                        if key in stored:
+                            self.config[key] = stored[key]
+                if updates:
+                    if "steam_remote_dir" in updates and "steam_id3" not in updates:
+                        self.config.pop("steam_id3", None)
+                    self.config.update(updates)
+                if discovery is not None:
+                    self._discover_steam_remote(discovery)
+                    self.config.update(discovery)
+                self.config.pop("password", None)
+                temporary.write_text(json.dumps(self.config, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+                publish_file(temporary, self.config_path, operation="launcher_config_publish")
         except OSError as error:
             error.code = "config_publish_failed"
             error.destination_path = str(self.config_path)
@@ -336,8 +354,7 @@ class LauncherController:
             for key in ("proton_executable", "proton_compat_data_dir"))
         if proton_changed and self.is_game_running():
             raise RuntimeError('Close DOOM Eternal before changing Proton.')
-        self.config.update(updates)
-        self._persist_config()
+        self._persist_config(updates=updates)
         self._write_client_preferences()
         self._proton_config_changed(proton_changed)
         self.emit("configuration_saved", keys=tuple(updates))
@@ -402,22 +419,15 @@ class LauncherController:
         )
 
     def _discover_steam_remote(self, found):
-        remote_candidates: list[Path] = []
-        for root in SteamInstallationLocator.default_roots():
-            userdata = root / "userdata"
-            if not userdata.is_dir():
-                continue
-            remote_candidates.extend(
-                candidate
-                for candidate in userdata.glob("*/782330/remote")
-                if candidate.is_dir()
-            )
-        unique_remote = sorted({candidate.resolve() for candidate in remote_candidates})
-        if len(unique_remote) == 1:
-            found["steam_remote_dir"] = str(unique_remote[0])
-            found["steam_id3"] = LaunchWorkflow._steam_id3(found["steam_remote_dir"])
-        elif len(unique_remote) > 1:
-            found["ambiguous_steam_remote_dirs"] = [str(path) for path in unique_remote]
+        try:
+            remote, steam_id3 = normalize_steam_remote_dir(self.config.get("steam_remote_dir"), self.config.get("steam_id3"))
+        except ValueError:
+            candidates = discover_steam_remote_candidates(self.config, found.get("game_root") or self.config.get("doom_base_dir"))
+            if not candidates:
+                return
+            remote, steam_id3 = candidates[0]
+        self.config.pop("ambiguous_steam_remote_dirs", None)
+        found.update(steam_remote_dir=str(remote), steam_id3=steam_id3)
 
     def discover(self) -> dict[str, object]:
         found: dict[str, object] = {"platform": "windows" if os.name == "nt" else "linux"}
@@ -445,9 +455,7 @@ class LauncherController:
                 source=selection.source, reason=selection.reason,
             )
 
-        self._discover_steam_remote(found)
-        self.config = {**self.config, **found}
-        self._persist_config()
+        self._persist_config(discovery=found)
         self._write_client_preferences()
         self.emit("discovery_changed", attempt_id=None, launcher_job_generation=None, setup_progress_room=None, **found)
         return found

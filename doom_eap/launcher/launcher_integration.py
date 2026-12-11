@@ -103,7 +103,7 @@ def specific_setup_failure_message(error):
     code = error.get("code") if isinstance(error, dict) else getattr(error, "code", None)
     if code == "checkpoint_recovery_blocked":
         code = "ap_save_prep_failed"
-    if code in ("process_identity_unknown", "game_running", "ap_save_prep_failed"):
+    if code in ("process_identity_unknown", "game_running", "ap_save_prep_failed", "steam_save_provider_required"):
         return player_text("launcher.failures", code)
     if code == "config_publish_failed":
         path = error.get("destination_path") if isinstance(error, dict) else error.destination_path
