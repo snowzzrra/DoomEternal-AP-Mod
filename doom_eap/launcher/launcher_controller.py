@@ -1214,7 +1214,7 @@ class LauncherController:
             self._setup_failure_state(kind, payload)
             self.emit(kind, **payload)
         if runtime_changed:
-            self.workflow._publish_client_config(runtime_config=self.config)
+            self._write_client_preferences()
             supervisor = self.supervisor
             if supervisor is not None and supervisor.running:
                 try:
