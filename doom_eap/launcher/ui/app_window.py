@@ -94,6 +94,7 @@ from .controls import (
     _label,
     _ScanlineButton,
     _scroll,
+    readable_tooltip,
 )
 from .doom_style import DoomBackground, animations_enabled, fade_page
 from .doom_style import DoomButton as QPushButton
@@ -543,7 +544,7 @@ class LauncherUI(QMainWindow):
         backup_actions = QHBoxLayout()
         backup_actions.setSpacing(12)
         backup_button = QPushButton(player_text("launcher.ui", "ap_save"))
-        backup_button.setToolTip(player_text('launcher.ui', 'save_actions_help'))
+        backup_button.setToolTip(readable_tooltip(player_text('launcher.ui', 'save_actions_help')))
         backup_button.clicked.connect(self._ap_save_actions)
         self.ap_save_button = backup_button
         backup_actions.addWidget(backup_button)
@@ -651,14 +652,15 @@ class LauncherUI(QMainWindow):
         description = player_text(
             'launcher.ui', 'ammo_refills_value_0_key_value_1', value_0=f'{state}', value_1=f'{keybind}',
         )
-        self.player_ammo_refills.setToolTip(description)
+        tooltip = readable_tooltip(description)
+        self.player_ammo_refills.setToolTip(tooltip)
         self.player_ammo_refills.setVisible(self._room_connected and available is not None)
         self.player_ammo_refills.setAccessibleName(player_text("launcher.ui", "ammo_refill_availability"))
         self.player_ammo_refills.setAccessibleDescription(description)
         self.ammo_refill_key.setText(keybind)
         self.ammo_refill_key.setToolTip(player_text("launcher.ui", "ammo_refill_key", keybind=keybind))
         self.ammo_refill_pips.set_available(available)
-        self.ammo_refill_pips.setToolTip(description)
+        self.ammo_refill_pips.setToolTip(tooltip)
         self._update_ammo_refill_button()
 
     def _update_ammo_refill_button(self) -> None:
@@ -731,9 +733,11 @@ class LauncherUI(QMainWindow):
         self.help_view.doctor_room_status.setStyleSheet(f"color:{self.COLORS[tone]};")
         button = self.help_view.symptom_buttons[ActionId.REINSTALL]
         button.setEnabled(self._room_connected)
-        button.setToolTip("" if self._room_connected else player_text("launcher.play", "connect_guidance"))
+        guidance = "" if self._room_connected else player_text("launcher.play", "connect_guidance")
+        tooltip = readable_tooltip(guidance)
+        button.setToolTip(tooltip)
         self.resync_inventory_button.setToolTip(self.player_inventory.text() if not self.resync_inventory_button.isEnabled() else "")
-        self.help_view.uninstall_button.setToolTip("" if self._room_connected else player_text("launcher.play", "connect_guidance"))
+        self.help_view.uninstall_button.setToolTip(tooltip)
 
     def _set_connection_badge(self, text: str, connected: bool) -> None:
         self.connection_badge.setText(text)
@@ -1301,7 +1305,7 @@ class LauncherUI(QMainWindow):
         grace_layout.addWidget(self.death_link_grace, 1)
         grace_layout.addWidget(increase)
         self.death_link_grace.setValue(int(self.controller.config.get("death_link_grace", 0)))
-        self.death_link_grace.setToolTip(player_text("launcher.settings", "deathlink_help"))
+        self.death_link_grace.setToolTip(readable_tooltip(player_text("launcher.settings", "deathlink_help")))
         self.death_link_grace.valueChanged.connect(self._save_death_link_grace)
 
     def _ammo_refill_block(self):
@@ -2571,7 +2575,9 @@ class LauncherUI(QMainWindow):
         self.join_button.setText(player_text("launcher.ui", "disconnect") if self._room_connected else player_text("launcher.ui", "connect"))
         self.join_button.setObjectName("secondary" if self._room_connected else "primary")
         self.join_button.setEnabled(not self._connection_pending)
-        self.join_button.setToolTip(player_text("launcher.play", "connecting_guidance", server=self.server.text()) if self._connection_pending else "")
+        guidance = (player_text("launcher.play", "connecting_guidance", server=self.server.text())
+                    if self._connection_pending else "")
+        self.join_button.setToolTip(readable_tooltip(guidance))
         self.join_button.style().unpolish(self.join_button)
         self.join_button.style().polish(self.join_button)
 

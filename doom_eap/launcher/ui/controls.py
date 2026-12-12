@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import html
+import re
+from itertools import groupby
 from typing import ClassVar, cast
 
 from PySide6.QtCore import (
@@ -47,6 +50,44 @@ from .strings import option_text
 from .strings import text as player_text
 
 QPushButton = DoomButton
+
+
+def readable_tooltip(text: object, width: int = 420) -> str:
+    source = str(text).replace("\r\n", "\n").replace("\r", "\n")
+    escaped = html.escape(source, quote=False)
+    if len(source) <= 60 and "\n" not in source:
+        return escaped
+
+    escaped = re.sub(r"(\*\*|__)(.+?)\1", r"<b>\2</b>", escaped)
+    escaped = re.sub(r"(?<!\*)\*([^*\n]+)\*(?!\*)", r"<i>\1</i>", escaped)
+    parts = []
+    for block in re.split(r"\n\s*\n", escaped.strip()):
+        for bullets, lines in groupby(block.splitlines(), key=lambda line: line.startswith("- ")):
+            if bullets:
+                items = "".join(f"<li>{line[2:]}</li>" for line in lines)
+                parts.append(f"<ul>{items}</ul>")
+            else:
+                parts.append("<p>" + "<br>".join(lines) + "</p>")
+    return (f'<table width={width} cellpadding=0 cellspacing=0><tr><td style="line-height:130%">'
+            + "".join(parts) + "</td></tr></table>")
+
+
+class OptionComboBox(QComboBox):
+    def __init__(self):
+        super().__init__()
+        self.setMaximumWidth(288)
+        model = self.model()
+        for signal in (model.rowsInserted, model.rowsRemoved, model.dataChanged, model.modelReset):
+            signal.connect(self._fit_popup)
+
+    def _fit_popup(self):
+        view = self.view()
+        extra = view.verticalScrollBar().sizeHint().width() + 2 * view.frameWidth()
+        view.setMinimumWidth(view.sizeHintForColumn(0) + extra if self.count() else 0)
+
+    def showPopup(self):
+        self._fit_popup()
+        super().showPopup()
 
 
 def _simple_physical_key_token(event: QKeyEvent) -> str | None:
@@ -354,7 +395,7 @@ class NamedRangeControl(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
-        self.special = QComboBox()
+        self.special = OptionComboBox()
         self.special.addItem(player_text("launcher.ui", "exact_value"), None)
         self.special_values: dict[str, object] = {}
         for special in cast(list[dict[str, object]], option["special_values"]):
@@ -556,7 +597,7 @@ class OptionSetControl(QWidget):
             key = choice.get("key")
             check = ListCheckBox(option_text(option["key"], "choice", str(choice.get("label", key)), choice_key=key))
             check.setObjectName("requirementOption")
-            check.setToolTip(self.TOOLTIPS.get(str(key), ""))
+            check.setToolTip(readable_tooltip(self.TOOLTIPS.get(str(key), "")))
             check.setChecked(key in selected)
             self.flow.add_entry(check)
             self.checks.append((key, check))
@@ -596,7 +637,8 @@ class OptionSetControl(QWidget):
             check.setEnabled(not locked and not unavailable)
             check.setProperty("goalLocked", locked)
             prefix = self.LOCKED_PREFIX if locked else self.UNAVAILABLE_PREFIX if unavailable else ""
-            check.setToolTip(prefix + check.text() + "\n" + self.TOOLTIPS.get(name, ""))
+            tooltip = (prefix + check.text() + "\n" + self.TOOLTIPS.get(name, "")).rstrip()
+            check.setToolTip(readable_tooltip(tooltip))
             style = check.style()
             style.unpolish(check)
             style.polish(check)

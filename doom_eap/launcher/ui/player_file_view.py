@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import html
-import re
 from pathlib import Path
 from typing import cast
 
@@ -43,6 +41,7 @@ from doom_eap.strings import PlayerError
 from .controls import (
     DictionaryControl,
     NamedRangeControl,
+    OptionComboBox,
     OptionSetControl,
     ToggleSwitch,
     _card,
@@ -50,6 +49,7 @@ from .controls import (
     _OptionCategory,
     _ScanlineButton,
     _scroll,
+    readable_tooltip,
 )
 from .doom_style import DoomButton
 from .option_grid import Description, TileGrid, stepper
@@ -387,12 +387,6 @@ class PlayerFileView(QWidget):
             layout.addWidget(cell, 1 + index // 3, index % 3)
         return card
 
-    @staticmethod
-    def _format_markdown(text: object) -> str:
-        escaped = html.escape(str(text), quote=False).replace("\n", "<br>")
-        escaped = re.sub(r"(\*\*|__)(.+?)\1", r"<b>\2</b>", escaped)
-        return re.sub(r"(?<!\*)\*([^*\n]+)\*(?!\*)", r"<i>\1</i>", escaped)
-
     def _option_widget(self, option):
         key, default = str(option["key"]), option.get("default")
         self.option_defaults[key] = default
@@ -407,7 +401,8 @@ class PlayerFileView(QWidget):
         description = option_text(key, "description", option["description"])
         title = self._label(name)
         title.setMinimumWidth(0)
-        title.setToolTip(self._format_markdown(description))
+        tooltip = readable_tooltip(description)
+        title.setToolTip(tooltip)
         heading.addWidget(title, 1)
         control = self._option_control(option)
         if option["ui_type"] == "toggle":
@@ -420,7 +415,7 @@ class PlayerFileView(QWidget):
         help = QPushButton('?')
         help.setObjectName("helpIcon")
         help.setFixedSize(14, 14)
-        help.setToolTip(title.toolTip())
+        help.setToolTip(tooltip)
         help.setAccessibleName(name)
         heading.addWidget(help)
         layout.addLayout(heading, 0, 0)
@@ -438,7 +433,7 @@ class PlayerFileView(QWidget):
             control.setAccessibleName(option_text(key, "name", str(option["display_name"])))
             control.setChecked(bool(default))
         elif kind == "choice":
-            control = QComboBox()
+            control = OptionComboBox()
             control.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             control.setMinimumContentsLength(1)
             for choice in option["choices"]:

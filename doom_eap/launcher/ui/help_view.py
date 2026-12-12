@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 
 from ..events import ActionId
 from ..presenters.diagnostics_presenter import DiagnosticsModel
-from .controls import ToggleSwitch, _card, _label
+from .controls import ToggleSwitch, _card, _label, readable_tooltip
 from .doom_style import DoomButton as QPushButton
 from .strings import text as player_text
 
@@ -49,7 +49,8 @@ class HelpView(QScrollArea):
         self.doctor_evidence.setText(model.summary)
         self.doctor_action.setText(model.action)
         self.fix_button.setEnabled(model.can_fix)
-        self.fix_button.setToolTip("" if model.can_fix else player_text("launcher.help", "check_first"))
+        hint = "" if model.can_fix else player_text("launcher.help", "check_first")
+        self.fix_button.setToolTip(readable_tooltip(hint))
 
     def _button(self, label, action, kind="secondary"):
         button = QPushButton(label)
@@ -160,7 +161,7 @@ class HelpView(QScrollArea):
         buttons.addWidget(self._button(player_text('common', 'check_setup'), ActionId.DIAGNOSE, 'primary'))
         self.fix_button = self._button(player_text('launcher.ui', 'fix_setup'), ActionId.FIX_SETUP)
         self.fix_button.setEnabled(False)
-        self.fix_button.setToolTip(player_text("launcher.help", "check_first"))
+        self.fix_button.setToolTip(readable_tooltip(player_text("launcher.help", "check_first")))
         buttons.addWidget(self.fix_button)
         buttons.addStretch()
         layout.addLayout(buttons)
@@ -185,7 +186,7 @@ class HelpView(QScrollArea):
         self.doctor_proton_button.hide()
         self.uninstall_button = self._button(player_text('launcher.ui', 'uninstall_mod'), ActionId.UNINSTALL, 'danger')
         self.uninstall_button.setEnabled(False)
-        self.uninstall_button.setToolTip(player_text("launcher.play", "connect_guidance"))
+        self.uninstall_button.setToolTip(readable_tooltip(player_text("launcher.play", "connect_guidance")))
 
     def _symptoms(self, layout):
         section = QWidget()

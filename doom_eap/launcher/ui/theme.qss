@@ -89,7 +89,7 @@ QPushButton#symptom { border:0; color:@text@; min-height:32px; max-height:32px; 
 QPushButton#symptom:hover { color:@accent@; }
 
 QDialog,QMenu { background:@ink@; }
-QToolTip { background:@panel2@; color:@text@; border:1px solid @line@; padding:4px; }
+QToolTip { background:@panel2@; color:@text@; border:1px solid @line@; padding:8px 10px; font-size:10pt; }
 QPushButton#helpIcon { padding:0; border:0; min-height:14px; max-height:14px; color:@muted@; font-size:9pt; }
 QPushButton#helpIcon:hover { color:@accent@; }
 QWidget#stepper QPushButton,QWidget#compactStepper QPushButton { border:1px solid @line@; padding:0; }
