@@ -31,7 +31,7 @@ class PlayView(QWidget):
         self._pulse_index = None
         self._pulse_animation = None
         trail = QWidget()
-        trail.setFixedHeight(40)
+        trail.setMinimumHeight(40)
         steps = QHBoxLayout(trail)
         steps.setContentsMargins(0, 0, 0, 0)
         steps.setSpacing(0)
@@ -59,7 +59,8 @@ class PlayView(QWidget):
                 line.setObjectName("stepLine")
                 heading.addWidget(line, 1, Qt.AlignmentFlag.AlignVCenter)
             else:
-                heading.addStretch()
+                label.setWordWrap(True)
+                heading.setStretchFactor(label, 1)
             step.addLayout(heading)
             detail = QLabel()
             detail.setTextFormat(Qt.TextFormat.PlainText)
@@ -155,9 +156,15 @@ class PlayView(QWidget):
 
     @staticmethod
     def _pending_step_labels(model):
-        install = model.installation in {InstallationState.REQUIRED, InstallationState.INSTALLING, InstallationState.AWAITING_CONFIRMATION}
-        return (text("launcher.play", "find_game"), text("launcher.play", "connect_room"),
-                (text('launcher.play', 'install_room') if install else text('launcher.play', 'get_ready')))
+        if model.game_loading:
+            third = text("launcher.save", "waiting_for_game_load")
+        elif model.installation in {
+            InstallationState.REQUIRED, InstallationState.INSTALLING, InstallationState.AWAITING_CONFIRMATION,
+        }:
+            third = text("launcher.play", "install_room")
+        else:
+            third = text("launcher.play", "get_ready")
+        return text("launcher.play", "find_game"), text("launcher.play", "connect_room"), third
 
     def _update_pulse(self, index):
         if not self.isVisible() or not animations_enabled(self) or index is None or index >= 3:

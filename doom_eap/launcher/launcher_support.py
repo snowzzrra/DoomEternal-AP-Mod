@@ -942,16 +942,24 @@ def _summary_verdict_state(payload, install, receipt, health, native, session, d
 
 
 def _summary_status_lines(game, checks, core, core_known, install, core_module, staged, receipt, game_connected, health, ap_connected, session, delivery, delivery_state, lines):
+    connection_detail = str(health.get("reason", "no current evidence"))
+    admission = checks.get("ap_session", {}).get("status")
+    if admission == "attention":
+        game_connected = False
+        connection_detail = "admission_refused"
+    elif admission == "waiting" or (game_connected is False and connection_detail == "game_loading"):
+        game_connected = "waiting"
+        connection_detail = player_text("launcher.save", "waiting_for_game_load")
     for name, value, detail in (
         (player_text('launcher.play', 'game_found'), game, checks.get("game", {}).get("message", "")),
         ('Core installed and compatible', core if core_known else None,
          f"ownership={install['ownership']['status']}, compatibility={install['compatibility']['status']}, Core runtime module={core_module}"),
         ('Room mod staged', staged, 'receipt unavailable' if receipt.get("status") != "available" else 'installation receipt'),
-        (player_text('launcher.support', 'game_connection'), game_connected, str(health.get("reason", 'no current evidence'))),
+        (player_text('launcher.support', 'game_connection'), game_connected, connection_detail),
         ('AP connection', ap_connected, str(session.get("identity_source", "unavailable"))),
         ('Item delivery', delivery, 'ledger={value_0}, counts={value_1}, truncated={value_2}'.format(value_0=f"{delivery_state.get('status', 'unavailable')}", value_1=f"{delivery_state.get('counts', {})}", value_2=f"{delivery_state.get('truncated', False)}")),
     ):
-        verdict = 'PASS' if value is True else 'FAIL' if value is False else 'UNKNOWN'
+        verdict = {True: "PASS", False: "FAIL", "waiting": "WAIT"}.get(value, "UNKNOWN")
         lines.append(f"{verdict} {name}: {detail}".rstrip(": "))
 
 

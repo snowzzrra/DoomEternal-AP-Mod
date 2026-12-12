@@ -53,7 +53,7 @@ from doom_eap.runtime.delivery import control_room
 from doom_eap.strings import PlayerError, load_catalog
 
 from .connection_errors import enrich_connection_failure, validate_server_address
-from .events import EventOrigin, LauncherEvent, adapt_event
+from .events import EventOrigin, LauncherEvent, adapt_event, is_game_loading
 from .install_journal import InstallationRecoveryRequired
 from .launcher_core import ROOM_SLOT_DEFAULTS, LaunchWorkflow, RoomSnapshot, release_identity
 from .launcher_integration import (
@@ -1456,7 +1456,8 @@ class LauncherController:
         session = dict(self.workflow.session_owner.status)
         result["session"] = session
         if result.get("ready") and not session.get("ready"):
-            result.update(state="not_ready", ready=False, reason=session["state"])
+            reason = "game_loading" if is_game_loading(session) else session["state"]
+            result.update(state="not_ready", ready=False, reason=reason)
         if result.get("native_state") is not None:
             self._last_native_health = dict(result)
         return result
@@ -1562,7 +1563,7 @@ class LauncherController:
             except InstallationRecoveryRequired:
                 pass
         semantic = (current_running, status.get("state"), status.get("pid"), status.get("namespace_id"),
-                    status.get("process_created"),
+                    status.get("process_created"), status.get("reason"),
                     status.get("admission", {}).get("instance_id"), status.get("ready"),
                     status.get("recovery_state"), status.get("resume_verified"), status.get("recovery_reason"))
         if semantic != self._last_ap_session_status:

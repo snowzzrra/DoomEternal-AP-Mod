@@ -38,6 +38,7 @@ class PlayModel:
     installation: InstallationState = InstallationState.CHECKING
     session_prepared: bool = False
     game_confirmed: bool = False
+    game_loading: bool = False
     action: ActionId = ActionId.WAIT
     tone: Tone = Tone.NEUTRAL
     launch_option: str = ""
@@ -140,6 +141,7 @@ class PlayPresenter:
         if event.recovery_state == "blocked" and event.recovery_reason:
             message = checkpoint_blocked(event.recovery_reason)
         self.model = replace(self.model, session_prepared=event.prepared, game_confirmed=event.confirmed,
+                             game_loading=event.game_loading,
                              tone=Tone.ATTENTION if event.blocked else self.model.tone,
                              recovery_message=message, new_save_available=event.new_save_available)
 
@@ -155,7 +157,7 @@ class PlayPresenter:
 
     @staticmethod
     def guidance(model):
-        if model.game_confirmed:
+        if model.game_confirmed or model.game_loading:
             return ""
         if model.ready_to_play:
             return player_text("launcher.play", "ready_guidance")

@@ -61,6 +61,8 @@ class CheckpointRecoveryBlockedError(RuntimeError):
         super().__init__(checkpoint_blocked(reason))
 
 _UNSET = object()
+_UNIX_EPOCH_FILETIME = 116_444_736_000_000_000
+_FILETIME_TICKS_PER_SECOND = 10_000_000
 # Full campaign room snapshots require the same large frame limit at both ends.
 SESSION_PIPE_LIMIT = 256 * 1024 * 1024
 _INSTALL_KEYS = ("game_root", "doom_base_dir", "steam_remote_dir", "save_games_dir", "core_runtime_manifest", "selected_core_runtime_manifest", "client_state_file", "delivery_ledger_file", "delivery_ledger_expected", "proton_compat_data_dir", "proton_executable")
@@ -437,6 +439,7 @@ class APSessionOwner:
         self._control = None
         self._remote = None
         self._instance = None
+        self._loading_instance = None
         self._config_identity = None
 
     def _probe(self, *arguments: str) -> dict:
@@ -1141,6 +1144,10 @@ class APSessionOwner:
         self.verify_backup(result["basename"],namespace=namespace)
         return result
 
+    def _admission_status(self, state, *, ready=False, **details):
+        self.status.pop("reason", None)
+        self.status.update(state=state, ready=ready, **details)
+
     def _observed_game_process(self, processes):
         path_matches = False
         path_error = None
@@ -1150,20 +1157,44 @@ class APSessionOwner:
             except OSError as error:
                 path_error = error
         if not path_matches:
-            self.status.update(state="process_ambiguous", ready=False)
+            self._admission_status("process_ambiguous")
             self._capture_admission_failure(error=path_error or 'Game process count or executable does not match',
                                             processes=processes)
             return dict(self.status)
 
-    def _admission_matches(self, admission, process):
-        expected = {"state": "admitted", "namespace_id": self.namespace, "build_id": self._build,
+    def _admission_identity_matches(self, admission, process):
+        expected = {"namespace_id": self.namespace, "build_id": self._build,
                     "target_pid": process["pid"], "server_pid": process["pid"], "process_created": str(process["created"])}
-        matches = all(admission.get(key) == value for key, value in expected.items()) and admission.get("accepting_requests") is True
+        return all(admission.get(key) == value for key, value in expected.items())
+
+    def _admission_matches(self, admission, process):
+        matches = (admission.get("state") == "admitted" and admission.get("accepting_requests") is True
+                   and self._admission_identity_matches(admission, process))
         instance = admission.get("instance_id")
-        matches = matches and instance is not None and (self._instance is None or instance == self._instance)
+        expected = self._instance if self._instance is not None else self._loading_instance
+        matches = matches and instance is not None and (expected is None or instance == expected)
         if matches:
             self._instance = instance
         return matches
+
+    def _loading_identity_matches(self, admission, process):
+        instance = admission.get("instance_id")
+        if not isinstance(instance, str) or not re.fullmatch("[0-9a-f]{32}", instance) or instance == "0" * 32:
+            return False
+        pids = process["pid"], admission.get("target_pid"), admission.get("server_pid")
+        if not all(type(pid) is int and pid > 0 for pid in pids):
+            return False
+        return self._loading_instance in (None, instance) and self._admission_identity_matches(admission, process)
+
+    def _game_loading(self, admission, process):
+        if (self._instance is not None or admission.get("result") != "ok" or admission.get("state") != "binding"
+                or admission.get("fault") != "none" or admission.get("accepting_requests") is not False):
+            return False
+        created = process["created"]
+        if type(created) is not int or not self._loading_identity_matches(admission, process):
+            return False
+        age = _UNIX_EPOCH_FILETIME + time.time_ns() // 100 - created
+        return 0 <= age < 120 * _FILETIME_TICKS_PER_SECOND
 
     def _observe_remote_session(self):
         remote = self._remote
@@ -1176,7 +1207,7 @@ class APSessionOwner:
 
     def _unknown_game_process(self, processes):
         if processes is None:
-            self.status.update(state="process_unknown", ready=False)
+            self._admission_status("process_unknown")
             self._capture_admission_failure(error='Game process identity query failed', processes=None)
             return dict(self.status)
 
@@ -1184,7 +1215,7 @@ class APSessionOwner:
         process = processes[0]
         identity = process["pid"], process["created"]
         if self._process is not None and identity != self._process:
-            self.status.update(state="process_changed", ready=False)
+            self._admission_status("process_changed")
             self._capture_admission_failure(error='The prepared game process identity changed', processes=processes)
             return dict(self.status)
         self._process = identity
@@ -1192,12 +1223,15 @@ class APSessionOwner:
         try:
             admission = self._probe("--pid", str(process["pid"]), "--save-admission", "--json")
         except (RuntimeError, OSError, subprocess.SubprocessError) as error:
-            self.status.update(state="awaiting_admission", ready=False)
+            self._admission_status("awaiting_admission")
             self._capture_admission_failure(process, error=error)
             return dict(self.status)
+        if self._game_loading(admission, process):
+            self._loading_instance = admission["instance_id"]
+            self._admission_status("awaiting_admission", reason="game_loading", admission=admission)
+            return dict(self.status)
         matches = self._admission_matches(admission, process)
-        self.status.update(state="admitted" if matches else "admission_refused", ready=matches,
-                           pid=process["pid"], process_created=process["created"], admission=admission)
+        self._admission_status("admitted" if matches else "admission_refused", ready=matches, admission=admission)
         self._observe_checkpoint(matches)
         if not matches:
             self._capture_admission_failure(process, admission)
@@ -1274,5 +1308,6 @@ class APSessionOwner:
             self._control = None
             self._process = None
             self._instance = None
+            self._loading_instance = None
             self.status = {"state": "not_prepared", "ready": False}
             return True

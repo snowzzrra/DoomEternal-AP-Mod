@@ -22,7 +22,7 @@ class DiagnosticsPresenter:
             return "saved_games"
         if any(token in key for token in ("mod", "inject", "receipt")):
             return "room_mod"
-        if any(token in key for token in ("native", "xinput", "bridge", "runtime", "meathook")):
+        if key == "ap_session" or any(token in key for token in ("native", "xinput", "bridge", "runtime", "meathook")):
             return "game_connection"
         return "game"
 
@@ -31,22 +31,34 @@ class DiagnosticsPresenter:
         bad = {"failed", "error", "missing", "invalid", "incompatible", "blocked", "attention"}
         if any(status in bad for status in statuses):
             return text("launcher.support", "needs_attention")
+        if "waiting" in statuses:
+            return text("launcher.save", "waiting_for_game_load")
         if any(status in {"ok", "ready", "passed", "present", "applied"} for status in statuses):
             return text('common', 'ready')
         return (text('launcher.support', 'not_required') if statuses else text("launcher.support", "not_checked"))
+
+    @staticmethod
+    def _technical_line(item):
+        key, status, message = item["key"], item["status"], item["message"].strip()
+        if key == "ap_session":
+            details = item.get("details") or {}
+            reason = details.get("reason") or details.get("state")
+            if reason:
+                message = f"{message} ({reason})"
+        label = f"[{status.replace('_', ' ').upper()}] {key.replace('_', ' ')}"
+        return f"{label}\n  {message}" if message else label
 
     @classmethod
     def present(cls, report, *, failure, connected, room_issue):
         groups = {key: [] for key in ("game", "game_connection", "room_mod", "saved_games")}
         technical = []
         for item in report.get("diagnostics", []):
-            key, status, message = item["key"], item["status"], item["message"].strip()
-            technical.append(
-                f"[{status.replace('_', ' ').upper()}] {key.replace('_', ' ')}" + (f"\n  {message}" if message else "")
-            )
-            groups[cls.group(key.casefold())].append(status.casefold())
+            technical.append(cls._technical_line(item))
+            groups[cls.group(item["key"].casefold())].append(item["status"].casefold())
         summary = cls.summary(groups, failure, connected)
         ready = bool(report.get("ok")) and not failure
+        if ready and not room_issue and "waiting" in groups["game_connection"]:
+            return DiagnosticsModel(text("common", "waiting_for_game"), "muted", "\n".join(summary), "", tuple(technical))
         return DiagnosticsModel(
             (text('common', 'ready') if ready else text("launcher.support", "needs_attention")),
             "accent" if ready else "warn",

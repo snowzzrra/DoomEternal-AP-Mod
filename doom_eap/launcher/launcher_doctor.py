@@ -49,6 +49,7 @@ from doom_eap.launcher.launcher_support import (
 )
 from doom_eap.launcher.ui.strings import text as player_text
 
+from .events import is_game_loading
 from .install_journal import InstallJournal, InstallPhase
 from .launcher_integration import UNINSTALL_OWNED_STATES
 from .launcher_native_health import NativeHealthReader, doom_base_dir_from_config
@@ -90,7 +91,7 @@ class DoctorReport:
 
     @property
     def ok(self) -> bool:
-        return self.summary_status == "ready" and all(item.status not in {"error", "invalid", "missing", "incompatible", "failed", "attention"} for item in self.diagnostics)
+        return self.summary_status in {"ready", "waiting"} and all(item.status not in {"error", "invalid", "missing", "incompatible", "failed", "attention"} for item in self.diagnostics)
 
     def document(self) -> dict[str, object]:
         return {
@@ -1399,15 +1400,21 @@ class LauncherDoctor:
         return root
 
     def _admission_diagnostic(self, support_diagnostics, processes, checks):
-        health = support_diagnostics["game_link"]["native_rpc"].get("health")
-        admission = health.get("session") if isinstance(health, Mapping) else None
+        admission = support_diagnostics.get("ap_session")
+        if admission is None:
+            native = support_diagnostics["game_link"]["native_rpc"]
+            health = native.get("direct", native.get("health"))
+            admission = health.get("session") if isinstance(health, Mapping) else None
         game_pids = {str(process.get("pid")) for process in processes
                      if str(process.get("name", "")).casefold() in {"doometernalx64vk", "doometernalx64vk.exe"}}
-        if (isinstance(admission, Mapping) and admission.get("state") == "admission_refused"
-                and str(admission.get("pid")) in game_pids):
-            checks.append(Diagnostic("ap_session", "attention",
-                'Save setup failed. Do not load the save yet. Select Help -> SAVE SUPPORT REPORT.',
-                dict(admission)))
+        if not isinstance(admission, Mapping) or str(admission.get("pid")) not in game_pids:
+            return
+        if is_game_loading(admission):
+            checks.append(Diagnostic("ap_session", "waiting", player_text("launcher.save", "waiting_for_game_load"),
+                                     dict(admission)))
+        elif admission.get("state") == "admission_refused":
+            checks.append(Diagnostic("ap_session", "attention", player_text("launcher.save", "setup_failed"),
+                                     dict(admission)))
 
     def _linux_install_diagnostic(self, receipt, adapter_state, mode, checks, room_receipt_applied):
         try:
@@ -1574,10 +1581,22 @@ class LauncherDoctor:
         else:
             checks.append(Diagnostic("room_mod", "not_applicable", 'Installation could not be checked. Select Check Setup.'))
 
+    @staticmethod
+    def _waiting_for_game(overall, checks):
+        if not any(item.key == "ap_session" and item.status == "waiting" for item in checks):
+            return False
+        # native readiness and safety evidence both depend on admission
+        issues = overall.get("issues") or [overall.get("reason", "")]
+        return overall.get("status") != "degraded" or set(issues) <= {
+            "native_rpc_not_ready", "telemetry_or_safety_evidence_not_ready",
+        }
+
     def _overall_report_status(self, support_diagnostics, checks):
         overall = support_diagnostics.get("game_link", {}).get("overall", {})
-        overall_status = str(overall.get("status", "ready")) if isinstance(overall, Mapping) else "ready"
-        overall_reason = str(overall.get("reason", "")) if isinstance(overall, Mapping) else ""
+        if not isinstance(overall, Mapping):
+            overall = {}
+        overall_status = str(overall.get("status", "ready"))
+        overall_reason = str(overall.get("reason", ""))
         checks_ok = all(
             item.status not in {"error", "invalid", "missing", "incompatible", "failed", "attention"}
             for item in checks
@@ -1585,6 +1604,9 @@ class LauncherDoctor:
         if not checks_ok or overall_status == "attention":
             summary_status = "needs_attention"
             summary_message = overall_reason if checks_ok else ""
+        elif self._waiting_for_game(overall, checks):
+            summary_status = "waiting"
+            summary_message = player_text("launcher.save", "waiting_for_game_load")
         elif overall_status == "degraded":
             summary_status = "degraded"
             summary_message = overall_reason

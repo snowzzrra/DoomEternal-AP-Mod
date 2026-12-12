@@ -188,6 +188,7 @@ class SessionChanged(LauncherEvent):
     recovery_state: str
     recovery_reason: str
     new_save_available: bool
+    game_loading: bool = False
 
 
 @dataclass(frozen=True, eq=False)
@@ -266,6 +267,10 @@ def _installation_state(event: Mapping[str, Any]) -> InstallationState:
     return INSTALLATION_STATES[event["type"]]
 
 
+def is_game_loading(session: Mapping[str, Any]) -> bool:
+    return session.get("state") == "awaiting_admission" and session.get("reason") == "game_loading"
+
+
 def _session_event(context, kind, data, session) -> SessionChanged:
     state = session.get("state")
     resume_verified = session.get("intent") not in {"resume", "recover"} or session.get("resume_verified") is True
@@ -279,7 +284,8 @@ def _session_event(context, kind, data, session) -> SessionChanged:
                           "supervisor_unavailable", "admission_refused", "save_interrupted", "recovery_blocked"},
         recovery_state=session.get("recovery_state", "none"),
         recovery_reason=session.get("recovery_reason", session.get("checkpoint_state", "")),
-        new_save_available=session.get("new_save_available") is True)
+        new_save_available=session.get("new_save_available") is True,
+        game_loading=is_game_loading(session))
 
 
 def adapt_event(event: Mapping[str, Any], *, origin=EventOrigin.APPLICATION,
