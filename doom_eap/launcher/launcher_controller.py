@@ -831,19 +831,6 @@ class LauncherController:
             except (OSError, RuntimeError):
                 self.emit('deathlink_progress', status='unavailable', interval=max(1, deaths), remaining=None)
 
-    def request_ammo_refill(self) -> None:
-        with self._lifecycle_lock:
-            connected = self.connected_room
-            supervisor = self.supervisor
-        if not connected or supervisor is None or not supervisor.running:
-            self.emit('ammo_refill', status='blocked', message='Ammo Refill unavailable while disconnected')
-            return
-        control = json.dumps({"type": "ammo_refill"}, separators=(",", ":"))
-        try:
-            supervisor.send_command(f'AP_CONTROL {control}')
-        except (OSError, RuntimeError, ValueError, KeyError) as error:
-            self.emit("ammo_refill", status="error", message=str(error))
-
     def ap_backups(self) -> list[str]:
         if not self.connected_room or not self.setup.current_event:
             raise RuntimeError('Connect to a room before selecting its AP backups')

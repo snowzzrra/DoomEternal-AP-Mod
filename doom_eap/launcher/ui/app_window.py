@@ -77,7 +77,7 @@ from ..events import (
     ResyncProgress,
     adapt_event,
 )
-from ..items import ItemsSnapshot, LedgerAvailability
+from ..items import ItemsSnapshot
 from ..launcher_integration import RoomSetupCoordinator, specific_setup_failure_message
 from ..launcher_support import append_launcher_log
 from ..presenters.diagnostics_presenter import DiagnosticsPresenter
@@ -96,7 +96,7 @@ from .controls import (
     _scroll,
     readable_tooltip,
 )
-from .doom_style import DoomBackground, animations_enabled, fade_page
+from .doom_style import DoomBackground, KeyboardFocus, animations_enabled, fade_page
 from .doom_style import DoomButton as QPushButton
 from .help_view import HelpView
 from .items_view import ItemsView
@@ -156,10 +156,11 @@ class LauncherUI(QMainWindow):
         self._hints_state = "disconnected"
         self._ammo_refills_available: int | None = None
         self._last_ammo_refill_balance = None
-        self._ammo_refill_debounce = False
         self.items_presenter = ItemsPresenter()
         self._configure_style()
         self._build()
+        self._keyboard_focus = KeyboardFocus(self)
+        QApplication.instance().installEventFilter(self._keyboard_focus)
         self._set_chat_enabled(False)
         self._set_connection_badge(player_text("launcher.ui", "offline"), False)
         self._set_hints_state("disconnected")
@@ -205,6 +206,7 @@ class LauncherUI(QMainWindow):
         for key, target in (("play", 0), ("create_player", 3), ("help", 4), ("settings", 5)):
             button = QPushButton(player_text("common", "create_player") if key == "create_player" else player_text("launcher.navigation", key))
             button.setObjectName("nav")
+            button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
             button.setCheckable(True)
             button.clicked.connect(lambda checked=False, page=target: self._show_page(page))
             top.addWidget(button)
@@ -232,7 +234,7 @@ class LauncherUI(QMainWindow):
             self._chat_bar(), self.session_setup_action,
         )
         self.session_stack = self.play_view.tabs
-        self.session_stack.setCornerWidget(self.player_ammo_refills, Qt.Corner.TopRightCorner)
+        self.session_stack.setCornerWidget(self._ammo_refill_block(), Qt.Corner.TopRightCorner)
         self.pages.addWidget(self.play_view)
         self.player_view = PlayerFileView(self.controller, self.COLORS, self)
         self.player_view.activity.connect(self._activity_event)
@@ -271,6 +273,7 @@ class LauncherUI(QMainWindow):
         self.pages.currentChanged.connect(self._sync_navigation)
         layout.addWidget(self.pages, 1)
         self._show_page(0)
+        root.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _restore_items_view(self):
         room = self.controller.items_room
@@ -345,6 +348,7 @@ class LauncherUI(QMainWindow):
         layout.addWidget(self.room_identity)
         self.join_button = QPushButton(player_text("launcher.ui", "connect"))
         self.join_button.setObjectName("primary")
+        self.join_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.join_button.clicked.connect(self._room_action)
         layout.addWidget(self.join_button)
         self.join_error = self._label("", "warning")
@@ -396,7 +400,7 @@ class LauncherUI(QMainWindow):
         done = QPushButton(player_text("launcher.play", "done"))
         done.setObjectName("primary")
         done.clicked.connect(lambda: self._toggle_paths(force=False))
-        paths.addWidget(done)
+        paths.addWidget(done, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.insertWidget(0, self.game_paths)
         layout.addStretch()
         self.game_root.textChanged.connect(self._render_game_block)
@@ -415,7 +419,7 @@ class LauncherUI(QMainWindow):
         group.addWidget(field)
         browse = QPushButton(player_text("launcher.ui", "browse"))
         browse.clicked.connect(callback)
-        group.addWidget(browse, alignment=Qt.AlignmentFlag.AlignRight)
+        group.addWidget(browse, alignment=Qt.AlignmentFlag.AlignLeft)
         return label, browse
 
     def _room_action(self):
@@ -510,7 +514,6 @@ class LauncherUI(QMainWindow):
         identity_copy.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         identity.addWidget(identity_copy, 1, Qt.AlignmentFlag.AlignVCenter)
         identity.addStretch(1)
-        identity.addWidget(self._ammo_refill_block(), 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.connection_badge = self._label(player_text("launcher.ui", "offline"), "connectionBadge")
         self.connection_badge.setProperty("connected", False)
@@ -557,7 +560,7 @@ class LauncherUI(QMainWindow):
     def _install_shortcuts(self) -> None:
         for key, page in (("Alt+P", 0), ("Alt+J", 1), ("Alt+C", 3), ("Alt+H", 4), ("Alt+S", 5)):
             shortcut = QShortcut(QKeySequence(key), self)
-            shortcut.activated.connect(lambda target=page: self._show_page(target))
+            shortcut.activated.connect(lambda target=page: self._show_page(target, shortcut=True))
         primary = QShortcut(QKeySequence("Ctrl+Return"), self)
         primary.activated.connect(self._primary_action)
 
@@ -661,41 +664,8 @@ class LauncherUI(QMainWindow):
         self.ammo_refill_key.setToolTip(player_text("launcher.ui", "ammo_refill_key", keybind=keybind))
         self.ammo_refill_pips.set_available(available)
         self.ammo_refill_pips.setToolTip(tooltip)
-        self._update_ammo_refill_button()
 
-    def _update_ammo_refill_button(self) -> None:
-        enabled = (
-            self._room_connected
-            and not self._connection_pending
-            and not self._ammo_refill_debounce
-            and isinstance(self._ammo_refills_available, int)
-            and self._ammo_refills_available > 0
-            and self._spending_available()
-        )
-        self.ammo_refill_button.setEnabled(enabled)
-        self.ammo_refill_button.setVisible(self._spending_available())
-
-    def _spending_available(self):
-        if self.items_presenter.authority is None:
-            model = self.items_presenter.model
-            return model.room is not None and not model.loading and model.availability is LedgerAvailability.INACTIVE
-        from doom_eap.runtime.ledger import Authority
-
-        return self.items_presenter.authority is not Authority.LEDGER or self.items_presenter.model.can_spend
-
-    def _request_ammo_refill(self) -> None:
-        if not self.ammo_refill_button.isEnabled():
-            return
-        self._ammo_refill_debounce = True
-        self._update_ammo_refill_button()
-        self.controller.request_ammo_refill()
-        QTimer.singleShot(650, self._end_ammo_refill_debounce)
-
-    def _end_ammo_refill_debounce(self) -> None:
-        self._ammo_refill_debounce = False
-        self._update_ammo_refill_button()
-
-    def _show_page(self, index: int) -> None:
+    def _show_page(self, index: int, *, shortcut: bool = False) -> None:
         page = {0: 0, 1: 0, 2: 0, 3: 1, 4: 2, 5: 3}[index]
         previous = None
         if page != self.pages.currentIndex() and self.isVisible() and animations_enabled(self):
@@ -708,10 +678,14 @@ class LauncherUI(QMainWindow):
         if index == 4:
             self._refresh_help_room_package()
         self._sync_navigation(page)
+        if shortcut:
+            self.nav_buttons[page].setFocus(Qt.FocusReason.ShortcutFocusReason)
 
     def _sync_navigation(self, page: int) -> None:
         for number, button in enumerate(self.nav_buttons):
             button.setChecked(number == page)
+            if number != page and button.hasFocus():
+                button.clearFocus()
 
     def _open_game_paths(self):
         self._show_page(0)
@@ -1193,7 +1167,6 @@ class LauncherUI(QMainWindow):
         elif self._items_offline_event(kind) and self.items_presenter.model.room:
             self.items_presenter.activate(self.items_presenter.model.room, online=False)
             self.items_view.render()
-        self._update_ammo_refill_button()
 
     def _items_offline_event(self, kind):
         return kind in {"disconnected", "connection_lost", "error"} or (
@@ -1216,7 +1189,7 @@ class LauncherUI(QMainWindow):
         try:
             self.controller.resolve_item(request)
         except (RuntimeError, OSError):
-            self.items_presenter.resolution_result(request.room, request.request_id, ok=False)
+            self.items_view.resolution_result(request.room, request.request_id, ok=False)
             self.items_view.render()
 
     def _present_items_event(self, event):
@@ -1233,18 +1206,16 @@ class LauncherUI(QMainWindow):
             followup = self.items_presenter.observe(event)
             if followup:
                 self._request_items(followup)
-            self._update_ammo_refill_button()
             self.items_view.render()
             return True
         if isinstance(event, AccountingCapabilityChanged):
             if event.request_id == self._capability_request:
                 self._capability_request = None
                 self.items_presenter.capabilities(event.room, can_resolve=event.can_resolve, can_spend=event.can_spend)
-                self._update_ammo_refill_button()
                 self.items_view.render()
             return True
         if isinstance(event, ItemResolutionResult):
-            if self.items_presenter.resolution_result(event.room, event.request_id, ok=event.succeeded):
+            if self.items_view.resolution_result(event.room, event.request_id, ok=event.succeeded):
                 self.items_view.request()
             return True
         return False
@@ -1309,13 +1280,6 @@ class LauncherUI(QMainWindow):
         self.death_link_grace.valueChanged.connect(self._save_death_link_grace)
 
     def _ammo_refill_block(self):
-        ammo_refill_block = QWidget()
-        ammo_refill_block.setMinimumWidth(230)
-        ammo_refill_block.setMaximumWidth(260)
-        ammo_refill_block.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        ammo_block_layout = QVBoxLayout(ammo_refill_block)
-        ammo_block_layout.setContentsMargins(0, 0, 0, 0)
-        ammo_block_layout.setSpacing(4)
         self.player_ammo_refills = QWidget()
         self.player_ammo_refills.setObjectName("ammoRefillIndicator")
         self.player_ammo_refills.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -1329,14 +1293,8 @@ class LauncherUI(QMainWindow):
         self.ammo_refill_key.setFixedSize(20, 20)
         self.ammo_refill_key.setAlignment(Qt.AlignmentFlag.AlignCenter)
         ammo_layout.addWidget(self.ammo_refill_key)
-        ammo_block_layout.addWidget(self.player_ammo_refills)
-        self.ammo_refill_button = QPushButton(player_text("launcher.ui", "use_ammo_refill"))
-        self.ammo_refill_button.setObjectName("ammoRefillButton")
-        self.ammo_refill_button.setToolTip(player_text("launcher.ui", "use_one_available_ammo_refill_charge"))
-        self.ammo_refill_button.clicked.connect(self._request_ammo_refill)
-        ammo_block_layout.addWidget(self.ammo_refill_button)
         self._set_ammo_refill_indicator(None)
-        return ammo_refill_block
+        return self.player_ammo_refills
 
 
     _EVENT_HANDLERS: ClassVar = {
@@ -1591,6 +1549,7 @@ class LauncherUI(QMainWindow):
         self._set_chat_enabled(False)
 
     def _set_chat_enabled(self, enabled: bool) -> None:
+        enabled = enabled and self._room_connected and not self._reconnecting
         ready = enabled and self._chat_pending_text is None
         self.command_input.setEnabled(ready)
         self.command_send.setEnabled(ready)
@@ -2060,6 +2019,7 @@ class LauncherUI(QMainWindow):
         }.get(status)
         if presentation:
             detail, enabled = presentation
+            self.help_view.repair_feedback.hide()
             self.player_inventory.setText(detail)
             self.resync_inventory_button.setEnabled(enabled and self._room_connected)
             if event.get("message"):
@@ -2299,6 +2259,7 @@ class LauncherUI(QMainWindow):
         if self._reconnecting:
             return
         self._reconnecting = True
+        self._set_chat_enabled(False)
         self._set_connection_badge(player_text("launcher.ui", "reconnecting"), False)
         self._set_home(
             player_text('launcher.ui', 'room_connection_interrupted'), player_text('launcher.ui', 'reconnecting_help'),
@@ -2489,6 +2450,7 @@ class LauncherUI(QMainWindow):
         self.resync_inventory_button.setEnabled(False)
         try:
             self.controller.request_inventory_resync(domain=domain, item_id=item_id)
+            self.help_view.repair_feedback.show_message(player_text("launcher.items", "repair_requested"))
         except (OSError, RuntimeError, ValueError) as error:
             self.resync_inventory_button.setEnabled(True)
             self.player_inventory.setText(player_text('launcher.ui', 'inventory_repair_unavailable'))
@@ -2857,7 +2819,6 @@ class LauncherUI(QMainWindow):
         self.reinstall_button = self.session_setup_action
         setup_buttons.addWidget(self.session_manual_complete_action)
         setup_buttons.addWidget(self.session_manual_retry_action)
-        setup_buttons.addWidget(self.session_setup_action)
         self.session_setup_help = QPushButton(player_text('common', 'check_setup'))
         self.session_setup_help.clicked.connect(self._show_progress_help)
         self.session_setup_help.setVisible(False)
