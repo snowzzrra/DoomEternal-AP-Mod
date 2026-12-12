@@ -2,6 +2,7 @@
 /* @panel@ = #111619 */
 /* @panel2@ = #171e22 */
 /* @line@ = #3b4549 */
+/* @control@ = #637479 */
 /* @text@ = #f1f3ef */
 /* @muted@ = #9ba3a3 */
 /* @accent@ = #a8d52a */
@@ -26,23 +27,27 @@ QLabel[tone="accent"] { color:@accent@; }
 QLabel[tone="ap"] { color:@ap@; }
 QLabel[tone="warn"] { color:@warn@; }
 QLabel[tone="muted"] { color:@muted@; }
-QLineEdit,QSpinBox,QComboBox { background:#0c1113; color:@text@; border:1px solid @line@; padding:0px 8px; min-height:34px; max-height:34px; selection-background-color:@accent@; }
-QLineEdit:disabled,QSpinBox:disabled,QComboBox:disabled { background:@panel2@; color:@muted@; }
-QComboBox QAbstractItemView { background:@panel@; color:@text@; selection-background-color:@panel2@; }
-QLineEdit:focus,QSpinBox:focus,QComboBox:focus,QPushButton:focus { border:2px solid @accent@; outline:0; min-height:32px; max-height:32px; }
-QPushButton,QToolButton { background:transparent; border:1px solid @line@; color:@text@; padding:0px 16px; min-height:34px; max-height:34px; font-family:'Bahnschrift SemiCondensed','Segoe UI'; font-size:10.5pt; font-weight:700; border-radius:0px; }
-QPushButton:hover,QToolButton:hover { border-color:@accent@; }
+QLineEdit,QSpinBox,QComboBox { background:#0c1113; color:@text@; border:1px solid @control@; padding:0px 8px; min-height:34px; max-height:34px; }
+QLineEdit:disabled,QSpinBox:disabled,QComboBox:disabled { background:@panel2@; color:@muted@; border-color:@line@; }
+QComboBox QAbstractItemView { background:@panel@; color:@text@; }
+QLineEdit,QSpinBox,QComboBox,QComboBox QAbstractItemView,QPlainTextEdit { selection-color:@ink@; selection-background-color:@accent@; }
+QLineEdit[keyboardFocus="true"],QSpinBox[keyboardFocus="true"],QComboBox[keyboardFocus="true"],QPushButton[keyboardFocus="true"] { border:2px solid @accent@; outline:0; min-height:32px; max-height:32px; }
+QPushButton,QToolButton { background:transparent; border:1px solid @control@; color:@text@; padding:0px 16px; min-height:34px; max-height:34px; font-family:'Bahnschrift SemiCondensed','Segoe UI'; font-size:10.5pt; font-weight:700; border-radius:0px; }
+QPushButton:enabled:hover,QToolButton:enabled:hover { border-color:@accent@; }
 QPushButton#primary { background:transparent; color:#0b1206; }
 QPushButton[doomButton="true"] { border:0; min-height:36px; max-height:36px; }
-QPushButton#link { border:0; color:@accent@; min-height:32px; max-height:32px; }
-QPushButton#link:hover { text-decoration:underline; }
+QPushButton#link { border:0; color:@accent@; }
+QPushButton#link[compact="true"] { min-height:32px; max-height:32px; }
+QPushButton#link:enabled:hover { text-decoration:underline; }
 QPushButton#danger { background:transparent; color:@bad@; border-color:@bad@; }
-QPushButton:disabled,QToolButton:disabled { color:@muted@; background:transparent; }
+QPushButton:disabled,QToolButton:disabled,QPushButton#primary:disabled,QPushButton#danger:disabled { color:@muted@; border-color:@line@; background:transparent; }
+QPushButton#link:disabled,QPushButton#symptom:disabled,QPushButton#optionCategory:disabled { color:@muted@; }
 QPushButton#nav { border:0; padding:0px 16px; min-height:56px; max-height:56px; color:@muted@; }
-QPushButton#nav:hover { color:@text@; }
+QPushButton#nav:enabled:hover { color:@text@; }
 QToolButton#language { border:0; background:transparent; }
-QToolButton#language:hover,QPushButton#nav:hover { background:@panel2@; }
-QPushButton#nav:checked { color:@text@; }
+QToolButton#language:enabled:hover,QPushButton#nav:enabled:hover { background:@panel2@; }
+QToolButton#language[keyboardFocus="true"] { border:2px solid @accent@; padding:0px 14px; min-height:30px; max-height:30px; }
+QPushButton#nav:enabled:checked { color:@text@; }
 QLabel#milestone { color:@muted@; }
 QLabel#milestone[complete="true"] { color:@accent@; }
 QLabel#milestone[current="true"] { color:@text@; }
@@ -51,17 +56,19 @@ QTabWidget::pane { border:0; }
 QTabBar::tab { background:transparent; color:@muted@; padding:8px 16px; border-bottom:2px solid transparent; }
 QTabBar::tab:selected { color:@text@; border-bottom-color:@accent@; }
 QPlainTextEdit,QTableWidget,QListWidget { background:transparent; color:@text@; border:0; }
+QPlainTextEdit[keyboardFocus="true"],QTableWidget[keyboardFocus="true"] { border-left:2px solid @accent@; }
 QTableWidget::item,QListWidget::item { border-bottom:1px solid @line@; }
 QTableWidget::item:hover,QListWidget::item:hover { background:@panel2@; }
 QHeaderView::section { background:@panel@; color:@muted@; border:0; padding:8px; }
 QCheckBox { spacing:8px; }
-QCheckBox::indicator { width:12px; height:12px; border:1px solid @line@; background:#0c1113; }
+QCheckBox::indicator { width:12px; height:12px; border:1px solid @control@; background:#0c1113; }
 QCheckBox::indicator:checked { background:@accent@; border-color:@accent@; }
+QCheckBox[keyboardFocus="true"] { color:@accent@; }
+QCheckBox[keyboardFocus="true"]::indicator { width:10px; height:10px; border:2px solid @accent@; background:@panel@; }
+QCheckBox[keyboardFocus="true"]::indicator:checked { background:@accent@; border-color:@ink@; }
 QCheckBox#switch::indicator,QCheckBox#switch::indicator:checked { width:36px; height:18px; border:0; background:transparent; }
 QWidget#stepper QSpinBox { border-left:0; border-right:0; padding:0; }
 QWidget#stepper QPushButton { padding:0; }
-QWidget#stepper QPushButton#stepDown { border-right:1px solid @line@; }
-QWidget#stepper QPushButton#stepUp { border-left:1px solid @line@; }
 QLabel#ammoRefillTitle { color:@muted@; font-size:10.5pt; }
 QLabel#ammoRefillKey { border:1px solid @line@; color:@muted@; }
 QPlainTextEdit#technicalDetails { background:@panel@; padding:12px; font-family:'Consolas',monospace; font-size:9pt; }
@@ -71,11 +78,11 @@ QPushButton[compact="true"] { padding-left:0; padding-right:0; }
 QPushButton#link[gameChange="true"] { min-height:18px; max-height:18px; }
 QCheckBox#requirementOption[goalLocked="true"],QCheckBox:disabled { color:@muted@; }
 QPushButton[conflict="true"] { border:1px solid @warn@; }
-QPushButton[conflict="true"]:focus { border:2px solid @warn@; }
+QPushButton[conflict="true"][keyboardFocus="true"] { border:2px solid @warn@; }
 QPushButton#optionCategory { color:@accent@; font-size:9pt; letter-spacing:1px; border:0; padding:0; text-align:left; }
 QScrollBar:vertical { width:8px; margin:0; background:transparent; border:0; }
 QScrollBar:horizontal { height:8px; margin:0; background:transparent; border:0; }
-QScrollBar::handle { background:@line@; border:0; border-radius:0; }
+QScrollBar::handle { background:@control@; border:0; border-radius:0; }
 QScrollBar::handle:hover { background:@muted@; }
 QScrollBar::handle:vertical { min-height:24px; }
 QScrollBar::handle:horizontal { min-width:24px; }
@@ -86,13 +93,14 @@ QLabel#conflictWarning { color:@warn@; font-size:9pt; }
 QLabel#itemStatus { font-size:9pt; }
 
 QPushButton#symptom { border:0; color:@text@; min-height:32px; max-height:32px; padding:0; text-align:left; }
-QPushButton#symptom:hover { color:@accent@; }
+QPushButton#symptom:enabled:hover { color:@accent@; text-decoration:underline; }
 
 QDialog,QMenu { background:@ink@; }
 QToolTip { background:@panel2@; color:@text@; border:1px solid @line@; padding:8px 10px; font-size:10pt; }
-QPushButton#helpIcon { padding:0; border:0; min-height:14px; max-height:14px; color:@muted@; font-size:9pt; }
-QPushButton#helpIcon:hover { color:@accent@; }
-QWidget#stepper QPushButton,QWidget#compactStepper QPushButton { border:1px solid @line@; padding:0; }
+QPushButton#helpIcon { padding:0; border:0; min-height:22px; max-height:22px; color:@muted@; font-size:10pt; }
+QPushButton#helpIcon:enabled:hover { color:@accent@; }
+QWidget#stepper QPushButton,QWidget#compactStepper QPushButton { border:1px solid @control@; padding:0; }
+QWidget#stepper QPushButton:disabled,QWidget#compactStepper QPushButton:disabled { border-color:@line@; }
 QWidget#stepper QPushButton { min-height:34px; max-height:34px; }
 QWidget#compactStepper QSpinBox { min-height:26px; max-height:26px; border-left:0; border-right:0; padding:0; font-size:9pt; }
 QWidget#compactStepper QPushButton { min-height:26px; max-height:26px; font-size:9pt; }

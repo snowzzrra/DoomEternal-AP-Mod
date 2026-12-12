@@ -77,6 +77,7 @@ class ReportDialog(QDialog):
         instruction.setWordWrap(True)
         layout.addWidget(instruction)
         actions = QHBoxLayout()
+        actions.setSpacing(12)
 
         def document():
             return self.presenter.document(title.text(), description.toPlainText())
@@ -118,8 +119,10 @@ class ReportDialog(QDialog):
         show_zip.clicked.connect(reveal_zip)
         close = QPushButton(player_text("launcher.ui", "close"))
         close.clicked.connect(dialog.accept)
-        for button in (open_issue, copy_report, show_zip, close):
+        for button in (open_issue, copy_report, show_zip):
             actions.addWidget(button)
+        actions.addStretch()
+        actions.addWidget(close)
         layout.addLayout(actions)
         self.document = document
 

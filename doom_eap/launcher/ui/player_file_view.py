@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QSpinBox,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -414,8 +415,10 @@ class PlayerFileView(QWidget):
             heading.addWidget(action)
         help = QPushButton('?')
         help.setObjectName("helpIcon")
-        help.setFixedSize(14, 14)
+        help.setFixedSize(22, 22)
+        help.setCursor(Qt.CursorShape.PointingHandCursor)
         help.setToolTip(tooltip)
+        help.clicked.connect(lambda: QToolTip.showText(help.mapToGlobal(help.rect().bottomLeft()), tooltip, help))
         help.setAccessibleName(name)
         heading.addWidget(help)
         layout.addLayout(heading, 0, 0)

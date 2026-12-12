@@ -14,6 +14,7 @@ from PySide6.QtCore import (
     QPropertyAnimation,
     QRectF,
     Qt,
+    QTimer,
     Signal,
 )
 from PySide6.QtGui import (
@@ -70,6 +71,21 @@ def readable_tooltip(text: object, width: int = 420) -> str:
                 parts.append("<p>" + "<br>".join(lines) + "</p>")
     return (f'<table width={width} cellpadding=0 cellspacing=0><tr><td style="line-height:130%">'
             + "".join(parts) + "</td></tr></table>")
+
+
+class ActionFeedback(QLabel):
+    def __init__(self):
+        super().__init__()
+        self.setWordWrap(True)
+        self.hide()
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self.hide)
+
+    def show_message(self, message, *, duration=3500):
+        self.setText(message)
+        self.show()
+        self.timer.start(duration)
 
 
 class OptionComboBox(QComboBox):
@@ -134,9 +150,15 @@ class ToggleSwitch(QCheckBox):
         colors = self.window().COLORS
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(QColor(colors["accent" if self.isChecked() else "line"]), 1))
+        focused = self.property("keyboardFocus")
+        edge = "accent" if self.isChecked() or focused else "control"
+        painter.setPen(QPen(QColor(colors[edge]), 2 if focused else 1))
         painter.setBrush(QColor(colors["accent"]) if self.isChecked() else Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 9, 9)
+        inset = 1 if focused else 0.5
+        painter.drawRoundedRect(rect.adjusted(inset, inset, -inset, -inset), 9, 9)
+        if focused and self.isChecked():
+            painter.setPen(QPen(QColor(colors["ink"]), 2))
+            painter.drawRoundedRect(rect.adjusted(3, 3, -3, -3), 6, 6)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(colors["ink" if self.isChecked() else "muted"]))
         painter.drawEllipse(QRectF(rect.x() + (21 if self.isChecked() else 3), rect.y() + 3, 12, 12))
@@ -346,7 +368,6 @@ class _OptionCategory(DoomFrame):
         self.toggle.setText(title.replace("&", "&&"))
         self.toggle.setCheckable(True)
         self.toggle.setChecked(expanded)
-        self.toggle.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.toggle.setObjectName("optionCategory")
         heading.addWidget(self.toggle)
         heading.addWidget(self.arrow)
