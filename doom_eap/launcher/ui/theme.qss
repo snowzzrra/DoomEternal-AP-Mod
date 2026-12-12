@@ -76,6 +76,7 @@ QWidget#optionRow,QWidget#itemRow { background:transparent; border:0; }
 QWidget#optionBody,QWidget#optionDescription,QFrame#optionRow QCheckBox { background:transparent; }
 QPushButton[compact="true"] { padding-left:0; padding-right:0; }
 QPushButton#link[gameChange="true"] { min-height:18px; max-height:18px; }
+QCheckBox#requirementOption { min-height:26px; }
 QCheckBox#requirementOption[goalLocked="true"],QCheckBox:disabled { color:@muted@; }
 QPushButton[conflict="true"] { border:1px solid @warn@; }
 QPushButton[conflict="true"][keyboardFocus="true"] { border:2px solid @warn@; }
@@ -103,4 +104,5 @@ QWidget#stepper QPushButton,QWidget#compactStepper QPushButton { border:1px soli
 QWidget#stepper QPushButton:disabled,QWidget#compactStepper QPushButton:disabled { border-color:@line@; }
 QWidget#stepper QPushButton { min-height:34px; max-height:34px; }
 QWidget#compactStepper QSpinBox { min-height:26px; max-height:26px; border-left:0; border-right:0; padding:0; font-size:9pt; }
+QWidget#compactStepper QSpinBox[keyboardFocus="true"] { min-height:24px; max-height:24px; }
 QWidget#compactStepper QPushButton { min-height:26px; max-height:26px; font-size:9pt; }

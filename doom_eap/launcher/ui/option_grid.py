@@ -1,6 +1,5 @@
 """Responsive option tiles and column-first collections; values stay in their controls."""
 
-import math
 import re
 
 from PySide6.QtCore import QEvent, QPointF, QSize, Qt, QTimer
@@ -10,10 +9,12 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QSizePolicy,
     QSpinBox,
     QStyle,
     QStyleOptionButton,
+    QToolTip,
     QWidget,
 )
 
@@ -32,7 +33,7 @@ def stepper(spin: QSpinBox, *, compact=False):
     spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
     spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
     if compact:
-        spin.setFixedWidth(48)
+        spin.setFixedWidth(max(48, spin.fontMetrics().horizontalAdvance(spin.specialValueText()) + 12))
     for key, name, callback in (("\N{MINUS SIGN}", "stepDown", spin.stepDown), ("+", "stepUp", spin.stepUp)):
         button = DoomButton(key)
         button.setObjectName(name)
@@ -114,23 +115,13 @@ class ColumnFlow(QWidget):
         self.grid.setHorizontalSpacing(24)
         self.grid.setVerticalSpacing(8)
         self.grid.setAlignment(Qt.AlignmentFlag.AlignTop)
-        policy = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        policy.setHeightForWidth(True)
-        self.setSizePolicy(policy)
+        self.grid.setVerticalSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
 
     def add_entry(self, widget):
-        widget.setMinimumWidth(240)
-        policy = widget.sizePolicy()
-        policy.setHorizontalPolicy(QSizePolicy.Policy.Expanding)
-        widget.setSizePolicy(policy)
+        widget.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.entries.append(widget)
         self.grid.addWidget(widget, len(self.entries) - 1, 0)
-
-    def heightForWidth(self, width):
-        entries = [widget for widget in self.entries if not widget.isHidden()]
-        rows = math.ceil(len(entries) / self._column_count(width))
-        height = max((widget.sizeHint().height() for widget in entries), default=0)
-        return rows * height + max(0, rows - 1) * 8
 
     def resizeEvent(self, event):
         if self._column_count(self.width()) != self._columns:
@@ -143,16 +134,21 @@ class ColumnFlow(QWidget):
         for column in range(max(columns, self._columns)):
             self.grid.setColumnStretch(column, int(column < columns))
         self._columns = columns
-        rows = max(1, math.ceil(len(entries) / columns))
         while self.grid.count():
             self.grid.takeAt(0)
-        for index, widget in enumerate(entries):
-            self.grid.addWidget(widget, index % rows, index // rows)
+        rows, extra = divmod(len(entries), columns)
+        widgets = iter(entries)
+        for column in range(columns):
+            for row in range(rows + (column < extra)):
+                self.grid.addWidget(next(widgets), row, column)
+        self.grid.invalidate()
+        self.grid.activate()
         self.updateGeometry()
 
     def _column_count(self, width):
         count = sum(not widget.isHidden() for widget in self.entries)
-        return max(1, min(count, (width + 24) // 264))
+        gap = self.grid.horizontalSpacing()
+        return max(1, min(count, (width + gap) // (240 + gap)))
 
 
 class Description(QLabel):
@@ -193,10 +189,21 @@ class Description(QLabel):
 
 
 class ListCheckBox(QCheckBox):
-    def paintEvent(self, event):
+    def _style_option(self):
         option = QStyleOptionButton()
         self.initStyleOption(option)
-        option.text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, max(0, self.width() - 22))
+        rect = self.style().subElementRect(QStyle.SubElement.SE_CheckBoxContents, option, self)
+        option.text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, max(0, rect.width()))
+        return option
+
+    def event(self, event):
+        if event.type() == QEvent.Type.ToolTip and not self.toolTip() and self._style_option().text != self.text():
+            QToolTip.showText(event.globalPos(), self.text(), self)
+            return True
+        return super().event(event)
+
+    def paintEvent(self, event):
+        option = self._style_option()
         painter = QPainter(self)
         self.style().drawControl(QStyle.ControlElement.CE_CheckBox, option, painter, self)
         if self.isChecked():

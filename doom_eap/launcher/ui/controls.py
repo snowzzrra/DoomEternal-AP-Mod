@@ -501,7 +501,7 @@ class DictionaryControl(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
         name = ElidedLabel(str(entry["label"]))
-        name.setToolTip(str(entry["label"]))
+        name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         layout.addWidget(name, 1)
         spin = QSpinBox()
         spin.setRange(entry["minimum"] - 1, entry["maximum"])
@@ -618,7 +618,6 @@ class OptionSetControl(QWidget):
             key = choice.get("key")
             check = ListCheckBox(option_text(option["key"], "choice", str(choice.get("label", key)), choice_key=key))
             check.setObjectName("requirementOption")
-            check.setToolTip(readable_tooltip(self.TOOLTIPS.get(str(key), "")))
             check.setChecked(key in selected)
             self.flow.add_entry(check)
             self.checks.append((key, check))
@@ -629,10 +628,7 @@ class OptionSetControl(QWidget):
                 self._filter
             )
             layout.addWidget(search)
-            scroll = QScrollArea()
-            scroll.setFrameShape(QFrame.Shape.NoFrame)
-            scroll.setWidgetResizable(True)
-            scroll.setWidget(self.flow)
+            scroll = _scroll(self.flow)
             scroll.setFixedHeight(240)
             layout.addWidget(scroll)
         else:
@@ -658,7 +654,8 @@ class OptionSetControl(QWidget):
             check.setEnabled(not locked and not unavailable)
             check.setProperty("goalLocked", locked)
             prefix = self.LOCKED_PREFIX if locked else self.UNAVAILABLE_PREFIX if unavailable else ""
-            tooltip = (prefix + check.text() + "\n" + self.TOOLTIPS.get(name, "")).rstrip()
+            detail = self.TOOLTIPS.get(name, "")
+            tooltip = (prefix + check.text() + "\n" + detail).rstrip() if prefix or detail else ""
             check.setToolTip(readable_tooltip(tooltip))
             style = check.style()
             style.unpolish(check)

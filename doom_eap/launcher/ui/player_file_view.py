@@ -218,28 +218,20 @@ class PlayerFileView(QWidget):
                 (
                     "progression_balancing",
                     "accessibility",
-                    "local_items",
-                    "non_local_items",
                     "death_link",
                     "death_link_mode",
+                    "local_items",
+                    "non_local_items",
                 ),
             ),
         )
         self.option_categories = []
         displayed = set()
         for group_id, title, keys in groups:
+            if group_id == "multiworld":
+                self._add_other_settings(layout, options_by_key, displayed.union(keys))
             card, keys_shown = self._option_group(group_id, title, keys, options_by_key)
             displayed.update(keys_shown)
-            layout.addWidget(card)
-        remaining = set(options_by_key) - displayed
-        if remaining:
-            card = _OptionCategory(player_text("launcher.player_file", "other_settings"))
-            self.option_categories.append(card)
-            grid = TileGrid()
-            card.contents.addWidget(grid)
-            for key in options_by_key:
-                if key in remaining:
-                    self._add_tile(grid, options_by_key[key])
             layout.addWidget(card)
         self.enemy_option_keys = tuple(
             key
@@ -272,6 +264,13 @@ class PlayerFileView(QWidget):
         page.addWidget(self.scroll, 1)
         page.addWidget(footer)
 
+    def _add_other_settings(self, layout, options_by_key, grouped):
+        remaining = [key for key in options_by_key if key not in grouped]
+        if remaining:
+            title = player_text("launcher.player_file", "other_settings")
+            card, _ = self._option_group("other_settings", title, remaining, options_by_key)
+            layout.addWidget(card)
+
     def _option_group(self, group_id, title, keys, options_by_key):
         card = _OptionCategory(title)
         self.option_categories.append(card)
@@ -280,7 +279,7 @@ class PlayerFileView(QWidget):
         group_layout.addWidget(grid)
         advanced_layout = None
         if group_id == "resources":
-            advanced_layout = self._advanced_grid(group_layout)
+            advanced_layout = self._collapsible_grid(group_layout)
         if group_id == "starting_loadout":
             grid.add_tile(self._start_inventory_widget(), wide=True)
         displayed = self._add_group_rows(group_id, keys, options_by_key, grid, advanced_layout)
@@ -318,15 +317,17 @@ class PlayerFileView(QWidget):
         return card, displayed
 
     @staticmethod
-    def _advanced_grid(layout):
-        toggle = QPushButton(player_text("launcher.help", "advanced"))
+    def _collapsible_grid(layout, title=None):
+        closed = f"{title} ▸" if title else player_text("launcher.help", "advanced")
+        opened = f"{title} ▾" if title else player_text("launcher.help", "advanced_open")
+        toggle = QPushButton(closed)
         toggle.setObjectName("link")
         toggle.setProperty("compact", True)
         toggle.setCheckable(True)
         grid = TileGrid()
         grid.hide()
         toggle.toggled.connect(grid.setVisible)
-        toggle.toggled.connect(lambda checked: toggle.setText(player_text('launcher.help', 'advanced_open') if checked else player_text("launcher.help", "advanced")))
+        toggle.toggled.connect(lambda checked: toggle.setText(opened if checked else closed))
         layout.addWidget(toggle, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(grid)
         return grid
@@ -349,7 +350,9 @@ class PlayerFileView(QWidget):
         displayed = set()
         for title, section_keys in sections:
             if title == player_text("launcher.player_file", "advanced"):
-                grid = self._advanced_grid(group_layout)
+                grid = self._collapsible_grid(group_layout)
+            elif {"enemy_weights", "enemy_health"} & set(section_keys):
+                grid = self._collapsible_grid(group_layout, title)
             else:
                 group_layout.addSpacing(12)
                 group_layout.addWidget(self._label(title, "fieldLabel"))
@@ -397,22 +400,15 @@ class PlayerFileView(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
         heading = QHBoxLayout()
-        heading.setSpacing(8)
+        heading.setSpacing(6)
         name = option_text(key, "name", str(option["display_name"]))
         description = option_text(key, "description", option["description"])
         title = self._label(name)
+        title.setWordWrap(False)
         title.setMinimumWidth(0)
         tooltip = readable_tooltip(description)
         title.setToolTip(tooltip)
-        heading.addWidget(title, 1)
-        control = self._option_control(option)
-        if option["ui_type"] == "toggle":
-            heading.addWidget(control)
-        else:
-            shown = stepper(control) if isinstance(control, QSpinBox) else control
-            layout.addWidget(shown, 1, 0)
-        for action in getattr(control, "header_actions", ()):
-            heading.addWidget(action)
+        heading.addWidget(title)
         help = QPushButton('?')
         help.setObjectName("helpIcon")
         help.setFixedSize(22, 22)
@@ -421,6 +417,15 @@ class PlayerFileView(QWidget):
         help.clicked.connect(lambda: QToolTip.showText(help.mapToGlobal(help.rect().bottomLeft()), tooltip, help))
         help.setAccessibleName(name)
         heading.addWidget(help)
+        heading.addStretch(1)
+        control = self._option_control(option)
+        if option["ui_type"] == "toggle":
+            heading.addWidget(control)
+        else:
+            shown = stepper(control) if isinstance(control, QSpinBox) else control
+            layout.addWidget(shown, 1, 0)
+        for action in getattr(control, "header_actions", ()):
+            heading.addWidget(action)
         layout.addLayout(heading, 0, 0)
         layout.addWidget(Description(description), 3, 0)
         self.option_controls[key] = control
