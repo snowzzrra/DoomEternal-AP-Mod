@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
+    QLabel,
     QPlainTextEdit,
     QScrollArea,
     QVBoxLayout,
@@ -19,9 +20,23 @@ from PySide6.QtWidgets import (
 
 from ..events import ActionId
 from ..presenters.diagnostics_presenter import DiagnosticsModel
-from .controls import ToggleSwitch, _card, _label, readable_tooltip
+from .controls import ActionFeedback, ToggleSwitch, _card, _label, readable_tooltip
 from .doom_style import DoomButton as QPushButton
 from .strings import text as player_text
+
+
+class _SetupDetail(QLabel):
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("muted")
+        self.setWordWrap(True)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.hide()
+
+    def setText(self, value):
+        super().setText(value)
+        self.setVisible(bool(value.strip()))
 
 
 class HelpView(QScrollArea):
@@ -77,6 +92,12 @@ class HelpView(QScrollArea):
         self._setup(layout)
         self._heading(layout, "launcher.help", "whats_wrong")
         self._symptoms(layout)
+        self.advanced_toggle = QPushButton(player_text("launcher.help", "advanced"))
+        self.advanced_toggle.setObjectName("link")
+        self.advanced_toggle.setProperty("compact", True)
+        self.advanced_toggle.setCheckable(True)
+        self.advanced_toggle.toggled.connect(self._toggle_advanced)
+        layout.addWidget(self.advanced_toggle, alignment=Qt.AlignmentFlag.AlignLeft)
         self._heading(layout, "launcher.ui", "report_a_problem")
         layout.addWidget(self._label(player_text("launcher.help", "report_help")))
         layout.addSpacing(12)
@@ -85,29 +106,20 @@ class HelpView(QScrollArea):
         reports.addWidget(self._button(player_text('launcher.ui', 'save_support_report'), ActionId.SAVE_REPORT))
         reports.addWidget(self._button(player_text('launcher.ui', 'open_github_issue'), ActionId.OPEN_ISSUE, 'link'))
         reports.addStretch()
-        layout.addLayout(reports)
-        for widget in (self.doctor_evidence, self.doctor_room_evidence, self.doctor_action, session_card):
-            layout.addWidget(widget)
+        sections = QVBoxLayout()
+        sections.setSpacing(24)
+        sections.addLayout(reports)
+        sections.addWidget(session_card)
         log = session_log.findChild(QPlainTextEdit)
         session_log.setVisible(not log.document().isEmpty())
         log.textChanged.connect(lambda: session_log.setVisible(not log.document().isEmpty()))
-        layout.addWidget(session_log)
+        sections.addWidget(session_log)
+        layout.addLayout(sections)
         layout.addSpacing(16)
         layout.addStretch()
-        layout = QVBoxLayout(self.right)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        self.advanced_toggle = QPushButton(player_text("launcher.help", "advanced"))
-        self.advanced_toggle.setObjectName("link")
-        self.advanced_toggle.setProperty("compact", True)
-        self.advanced_toggle.setCheckable(True)
-        layout.addWidget(self.advanced_toggle, alignment=Qt.AlignmentFlag.AlignLeft)
-        advanced = QWidget()
-        self.advanced = advanced
-        advanced.hide()
-        self.advanced_toggle.toggled.connect(self._toggle_advanced)
-        self._advanced(advanced)
-        layout.addWidget(advanced, 1)
+        self.advanced = self.right
+        self.advanced.hide()
+        self._advanced(self.advanced)
         self.setWidgetResizable(True)
         self.setWidget(body)
         self.setFrameShape(QFrame.Shape.NoFrame)
@@ -150,11 +162,10 @@ class HelpView(QScrollArea):
             row = QHBoxLayout()
             row.setSpacing(12)
             label = self._label(player_text("common", "room_mod") if key == "room_mod" else player_text("launcher.ui", key))
-            label.setFixedWidth(260)
+            label.setFixedWidth(168)
             row.addWidget(label)
             state.setProperty("tone", "muted")
-            row.addWidget(state)
-            row.addStretch()
+            row.addWidget(state, 1)
             layout.addLayout(row)
         buttons = QHBoxLayout()
         buttons.setSpacing(12)
@@ -165,6 +176,11 @@ class HelpView(QScrollArea):
         buttons.addWidget(self.fix_button)
         buttons.addStretch()
         layout.addLayout(buttons)
+        self.doctor_evidence = _SetupDetail()
+        self.doctor_room_evidence = _SetupDetail()
+        self.doctor_action = _SetupDetail()
+        for detail in (self.doctor_evidence, self.doctor_room_evidence, self.doctor_action):
+            layout.addWidget(detail)
         self.repair_preview = QWidget()
         preview = QVBoxLayout(self.repair_preview)
         preview.setContentsMargins(0, 0, 0, 0)
@@ -179,9 +195,6 @@ class HelpView(QScrollArea):
         self._action_row(preview, (apply, cancel))
         self.repair_preview.hide()
         layout.addWidget(self.repair_preview)
-        self.doctor_evidence = self._label("", "muted")
-        self.doctor_room_evidence = self._label("", "muted")
-        self.doctor_action = self._label("", "muted")
         self.doctor_proton_button = self._button(player_text('launcher.ui', 'select_proton'), ActionId.SELECT_PROTON)
         self.doctor_proton_button.hide()
         self.uninstall_button = self._button(player_text('launcher.ui', 'uninstall_mod'), ActionId.UNINSTALL, 'danger')
@@ -193,7 +206,7 @@ class HelpView(QScrollArea):
         layout.addWidget(section)
         layout = QVBoxLayout(section)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(12)
+        layout.setSpacing(2)
         for key, button_text, action in (
             ('connection', player_text('launcher.help', 'go_play'), ActionId.SHOW_PLAY),
             ('game', 'Choose game folder', ActionId.CHOOSE_GAME_FOLDER),
@@ -205,16 +218,13 @@ class HelpView(QScrollArea):
             self._symptom(layout, key, button_text, action)
 
     def _symptom(self, layout, key, button_text, action):
-        toggle = QPushButton(player_text("launcher.help", key))
+        title = player_text("launcher.help", key)
+        toggle = QPushButton("▶  " + title)
+        toggle.setAccessibleName(title)
+        toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         toggle.setObjectName("symptom")
         toggle.setCheckable(True)
-        heading = QHBoxLayout()
-        heading.setSpacing(4)
-        arrow = self._label('▸ {title}'.format(title='').strip(), "muted")
-        heading.addWidget(arrow)
-        heading.addWidget(toggle)
-        heading.addStretch()
-        layout.addLayout(heading)
+        layout.addWidget(toggle, alignment=Qt.AlignmentFlag.AlignLeft)
         expanded = QWidget()
         copy = QVBoxLayout(expanded)
         copy.setContentsMargins(16, 0, 0, 0)
@@ -223,20 +233,20 @@ class HelpView(QScrollArea):
         if key == "game_connection" and sys.platform.startswith("linux"):
             description += " " + player_text("launcher.help", "game_connection_linux")
         copy.addWidget(self._label(description))
-        button = self.inventory_button if action is ActionId.REPAIR_INVENTORY else self._button(button_text, action)
         if action is ActionId.REPAIR_INVENTORY:
+            button = self.inventory_button
             copy.addWidget(self.inventory_status)
+            self.repair_feedback = ActionFeedback()
+            self._action_row(copy, (button, self.repair_feedback))
+        else:
+            button = self._button(button_text, action)
+            copy.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
         self.symptom_buttons[action] = button
-        copy.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
         expanded.hide()
-        toggle.toggled.connect(lambda checked: self._toggle_symptom(arrow, expanded, checked))
+        toggle.toggled.connect(expanded.setVisible)
+        toggle.toggled.connect(lambda checked: toggle.setText(("▼  " if checked else "▶  ") + title))
         layout.addWidget(expanded)
         self.symptom_toggles.append(toggle)
-
-    @staticmethod
-    def _toggle_symptom(arrow, expanded, checked):
-        expanded.setVisible(checked)
-        arrow.setText(('▾ {title}'.format(title='') if checked else '▸ {title}'.format(title='')).strip())
 
     def _toggle_advanced(self, checked):
         self.advanced.setVisible(checked)
@@ -258,16 +268,18 @@ class HelpView(QScrollArea):
         description.setContentsMargins(44, 0, 0, 0)
         advanced_layout.addWidget(description)
         advanced_layout.addSpacing(12)
-        self._action_row(advanced_layout, (
+        connection_actions = QVBoxLayout()
+        connection_actions.setSpacing(12)
+        self._action_row(connection_actions, (
             self._button(player_text('common', 'repair_game_connection'), ActionId.REPAIR_CORE),
+            self._button(player_text('launcher.help', 'restore_version'), ActionId.ROLLBACK_CORE, 'danger'),
+        ))
+        self._action_row(connection_actions, (
             self._button(player_text('launcher.ui', 'local_build'), ActionId.LOCAL_BUILD),
             self._button(player_text('launcher.help', 'automatic_downloads'), ActionId.AUTOMATIC_CORE),
         ))
-        advanced_layout.addSpacing(12)
-        self._action_row(advanced_layout, (
-            self._button(player_text('launcher.help', 'restore_version'), ActionId.ROLLBACK_CORE, 'danger'),
-            self.doctor_proton_button,
-        ))
+        connection_actions.addWidget(self.doctor_proton_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        advanced_layout.addLayout(connection_actions)
         self.core_status = self._label(
             player_text("launcher.ui", "using_local_game_connection_files")
             if self.controller.config.get("core_runtime_manifest")
@@ -296,7 +308,10 @@ class HelpView(QScrollArea):
         copy = QPushButton(player_text("launcher.ui", "copy"))
         copy.setObjectName("link")
         copy.setProperty("compact", True)
-        copy.clicked.connect(lambda: QApplication.clipboard().setText(self.log.toPlainText()))
+        self.copy_feedback = ActionFeedback()
+        heading.addWidget(self.copy_feedback)
+        copy.clicked.connect(self._copy_details)
+        copy.setEnabled(False)
         heading.addWidget(copy)
         details_layout.addLayout(heading)
         details_layout.addWidget(
@@ -307,12 +322,20 @@ class HelpView(QScrollArea):
         )
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
+        self.log.textChanged.connect(lambda: copy.setEnabled(not self.log.document().isEmpty()))
         self.log.setMinimumHeight(80)
         self.log.setObjectName("technicalDetails")
         self.log.setFont(QFont("Consolas", 9))
         self.log.setPlaceholderText(player_text("launcher.ui", "select_check_setup_to_collect_details"))
         details_layout.addWidget(self.log, 1)
         advanced_layout.addWidget(details, 1)
+
+    def _copy_details(self):
+        value = self.log.toPlainText()
+        clipboard = QApplication.clipboard()
+        clipboard.setText(value)
+        key = "copied" if clipboard.text() == value else "copy_failed"
+        self.copy_feedback.show_message(player_text("launcher.ui", key), duration=1800)
 
     @staticmethod
     def _heading(layout, category, key, gap=24):

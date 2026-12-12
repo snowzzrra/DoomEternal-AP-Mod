@@ -15,6 +15,7 @@ from doom_eap.presentation import ARCHIPELAGO_PRESENTATION_COLORS, item_classifi
 from doom_eap.runtime.ledger import ItemStatus, ResolutionAction
 
 from ..items import LedgerAvailability
+from .controls import ActionFeedback
 from .doom_style import DoomButton as QPushButton
 from .doom_style import ItemScanlines
 from .strings import text
@@ -32,6 +33,8 @@ class ItemsView(QWidget):
         self.item_classifications = {}
         self.row_actions = {}
         self.row_confirm = {}
+        self._feedback_room = None
+        self._feedback_index = None
         self._rendered_rows = {}
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -44,6 +47,8 @@ class ItemsView(QWidget):
         self.blocked.setCheckable(True)
         self.blocked.toggled.connect(self._filter_changed)
         filters.addWidget(self.blocked)
+        self.batch_feedback = ActionFeedback()
+        filters.addWidget(self.batch_feedback)
         self.retry_batch = QPushButton()
         self.retry_batch.setObjectName("link")
         self.retry_batch.clicked.connect(self._retry_visible)
@@ -63,9 +68,12 @@ class ItemsView(QWidget):
         self.list.verticalScrollBar().valueChanged.connect(self._scroll)
         layout.addWidget(self.list, 1)
         self.details = QLabel()
-        self.details.setObjectName("muted")
+        self.details.setProperty("tone", "warn")
         self.details.setWordWrap(True)
         layout.addWidget(self.details)
+        self.feedback = ActionFeedback()
+        self.feedback.timer.timeout.connect(self.render)
+        layout.addWidget(self.feedback)
         self._build_actions(layout)
         self.render()
 
@@ -82,7 +90,6 @@ class ItemsView(QWidget):
             button.clicked.connect(lambda checked=False, action=kind: self._choose_local(action))
             self.local_buttons[kind] = button
             local.addWidget(button)
-        layout.addLayout(local)
         self.confirm = QPushButton(text("launcher.items", "confirm"))
         self.confirm.setObjectName("link")
         self.confirm.clicked.connect(self._confirm)
@@ -91,6 +98,9 @@ class ItemsView(QWidget):
         self.cancel.clicked.connect(self._cancel)
         local.addWidget(self.confirm)
         local.addWidget(self.cancel)
+        local.addStretch()
+        layout.addLayout(local)
+
     def request(self, *, more=False, refresh=False):
         query = self.presenter.query(more=more, refresh=refresh)
         if query is not None:
@@ -115,12 +125,37 @@ class ItemsView(QWidget):
         return item.data(Qt.ItemDataRole.UserRole) if item else None
 
     def render(self):
+        model = self.presenter.model
+        if model.room != self._feedback_room or not model.online or self.presenter.resolution or self.presenter.submitted:
+            for label in (self.feedback, self.batch_feedback):
+                label.timer.stop()
+                label.hide()
         self._render_rows()
         self._render_status()
         self._render_selection()
         count = len(self.presenter.retry_actions())
         self.retry_batch.setVisible(count > 1)
         self.retry_batch.setText(f"{text('launcher.items', 'try_again')} ({count})")
+
+    def resolution_result(self, room, request_id, *, ok):
+        pending = self.presenter.resolution
+        if not self.presenter.resolution_result(room, request_id, ok=ok):
+            return False
+        if self.presenter.submitted:
+            return True
+        self._feedback_room = room
+        message = self.presenter.model.message
+        if pending is None:
+            self.batch_feedback.show_message(message)
+        else:
+            self._feedback_index = next((row.ap_index for row in self.visible_rows() if pending.action in row.actions), None)
+            self.feedback.show_message(message)
+        return True
+
+    def _row_feedback(self, index):
+        if self.feedback.timer.isActive() and index == self._feedback_index:
+            return self.feedback.text()
+        return ""
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -157,6 +192,7 @@ class ItemsView(QWidget):
         signature = (
             row, model.room, self.item_names.get(row.item), self.player_names.get(row.sender),
             self.item_classifications.get(row.item), actionable, confirming, self.presenter.submitted and (actionable or confirming),
+            self._row_feedback(row.ap_index),
         )
         item, previous = self._rendered_rows.get(row.ap_index, (None, None))
         if previous == signature:
@@ -164,7 +200,7 @@ class ItemsView(QWidget):
         if item is None:
             item = QListWidgetItem()
             item.setData(Qt.ItemDataRole.UserRole, row.ap_index)
-            item.setSizeHint(QSize(0, 40))
+            item.setSizeHint(QSize(0, 54))
             self.list.insertItem(position, item)
         tooltip = text("launcher.items", "received_index", index=str(row.ap_index))
         if row.received_at is not None:
@@ -204,7 +240,7 @@ class ItemsView(QWidget):
         widget = QWidget()
         widget.setObjectName("itemRow")
         layout = QHBoxLayout(widget)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(0, 7, 0, 7)
         layout.setSpacing(12)
         copy = QVBoxLayout()
         copy.setSpacing(0)
@@ -222,11 +258,13 @@ class ItemsView(QWidget):
         attention = QHBoxLayout()
         attention.setSpacing(16)
         attention.setAlignment(Qt.AlignmentFlag.AlignVCenter)
-        status = self.presenter.status(row)
+        feedback = self._row_feedback(row.ap_index)
+        status = feedback or self.presenter.status(row)
         if status:
             label = QLabel(status)
             label.setObjectName("itemStatus")
-            label.setProperty("tone", self.presenter.status_tone(row))
+            label.setProperty("tone", "text" if feedback else self.presenter.status_tone(row))
+            label.setWordWrap(bool(feedback))
             attention.addWidget(label)
         self._row_buttons(row, attention)
         layout.addLayout(attention)
@@ -273,13 +311,20 @@ class ItemsView(QWidget):
         self.cancel.setVisible(local)
         self.confirm.setEnabled(not self.presenter.submitted)
         self.cancel.setEnabled(not self.presenter.submitted)
-        self.details.setVisible(local or bool(self.presenter.model.message))
-        self.details.setText(self.presenter.model.message)
-        if local:
-            key = ("confirm_recover_ammo_operation" if pending.action.command_id.startswith("ammo-operation:")
-                   else "confirm_" + pending.action.kind.value)
-            self.details.setText(text("launcher.items", "retry_warning")
-                                 if key == "confirm_try_again" else text("launcher.items", key))
+        message = self._confirmation_text(pending, local)
+        self.details.setText(message)
+        self.details.setVisible(bool(message))
+        in_row = self._feedback_index in self._rendered_rows
+        self.feedback.setVisible(self.feedback.timer.isActive() and not in_row)
+
+    def _confirmation_text(self, pending, local):
+        if pending is None or self.presenter.submitted:
+            return ""
+        if local and pending.action.command_id.startswith("ammo-operation:"):
+            return text("launcher.items", "confirm_recover_ammo_operation")
+        if pending.action.kind is ResolutionAction.TRY_AGAIN:
+            return text("launcher.items", "retry_warning")
+        return text("launcher.items", "confirm_mark_as_received") if local else ""
 
     def _render_local(self):
         item_id = self.presenter.local_item_id

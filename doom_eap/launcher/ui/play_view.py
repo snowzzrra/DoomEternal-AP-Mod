@@ -23,7 +23,7 @@ class PlayView(QWidget):
         super().__init__()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 24, 24, 24)
-        layout.setSpacing(16)
+        layout.setSpacing(6)
         self.milestones = []
         self.milestone_icons = []
         self.step_details = []
@@ -69,6 +69,7 @@ class PlayView(QWidget):
             step.addWidget(detail)
             steps.addWidget(column, 1)
         layout.addWidget(trail)
+        layout.addSpacing(10)
         self.next_step = QWidget()
         next_step = QHBoxLayout(self.next_step)
         next_step.setContentsMargins(0, 0, 0, 0)
@@ -77,7 +78,7 @@ class PlayView(QWidget):
         self.guidance.setWordWrap(True)
         next_step.addWidget(self.guidance, 1)
         self.install_action = install_action
-        next_step.addWidget(self.install_action)
+        next_step.addWidget(self.install_action, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self.next_step)
         layout.addWidget(progress)
         self.launch_option_box = QFrame()
@@ -112,9 +113,10 @@ class PlayView(QWidget):
         label.show()
         row = QHBoxLayout()
         row.setSpacing(12)
-        for widget in (field, copy):
-            row.addWidget(widget)
-            widget.show()
+        row.addWidget(field, 1)
+        row.addWidget(copy)
+        field.show()
+        copy.show()
         layout.addLayout(row)
         self.launch_option_field = field
 
