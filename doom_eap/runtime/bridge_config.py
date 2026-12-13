@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -67,23 +68,87 @@ def resolve_bridge_identity(
     return _fallback_bridge_identity(root, frozen, mod_file)
 
 
-def doom_process_identity():
+_process_log_lock = threading.Lock()
+_process_logs = {}
+
+
+def _process_stderr_tail(stderr):
+    from doom_eap.launcher.launcher_support import sanitize_support_value
+
+    text = stderr.decode("utf-8", "replace") if isinstance(stderr, bytes) else str(stderr)
+    text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text)
+    password = os.environ.get("DOOM_AP_PASSWORD")
+    if password:
+        text = text.replace(password, "[REDACTED]")
+    text = re.sub(r"(?i)\b(?:wss?|https?)://\S+", "[URL]", text)
+    text = re.sub(r"(?im)--(?:password|token|secret|authorization)\b.*", "[REDACTED]", text)
+    try:
+        return " ".join(str(sanitize_support_value(text)).split())[-160:]
+    except (ValueError, TypeError, RecursionError):
+        return "[REDACTED]"
+
+
+def _log_process_result(started, result, verify):
+    stderr = result.pop("stderr", None)
+    if stderr:
+        result["stderr_tail"] = _process_stderr_tail(stderr)
+    with _process_log_lock:
+        now = time.monotonic()
+        previous, logged = _process_logs.get(verify, (None, 0.0))
+        if previous == result and now - logged < 60:
+            return
+        ok = result["reason"] == "ok"
+        recovered = ok and previous is not None and previous["reason"] != "ok"
+        _process_logs[verify] = result, now
+        log = logger.info if ok else logger.warning
+        log("[Proton] PROCESS_IDENTITY %s", json.dumps({
+            **result, "verify": verify, "elapsed_ms": round((now - started) * 1000), "recovered": recovered,
+        }, sort_keys=True))
+
+
+def doom_process_identity(*, verify=False):
     """Return current game PID plus process-start identity when available."""
     if os.name == "nt":
-        return _windows_doom_identity()
-    try:
+        identity = _windows_doom_identity()
+        if verify and identity and _windows_doom_identity() != identity:
+            return None
+        return identity
 
-        owner = APPLICATION_DIR / "APSessionOwner.exe"
-        rows = windows_processes(config, owner)
-        expected = windows_path(Path(DOOM_BASE_DIR).parent / "DOOMEternalx64vk.exe")
-        if rows is None or len(rows) != 1:
+    started = time.monotonic()
+    result = {}
+    identity = _proton_process_identity(result)
+    if verify and identity:
+        result.clear()
+        confirmed = _proton_process_identity(result)
+        if confirmed != identity:
+            if confirmed:
+                result["reason"] = "process_changed"
+            identity = None
+    _log_process_result(started, result, verify)
+    return identity
+
+
+def _proton_process_identity(result):
+    result.update(reason="unknown", returncode=None, rows=None, timeout=False,
+                  path_match=None, same_executable=None)
+    try:
+        rows = windows_processes(config, APPLICATION_DIR / "APSessionOwner.exe", diagnostics=result)
+        if rows is None:
+            return None
+        if len(rows) != 1:
+            result["reason"] = "multiple_processes" if rows else "no_process"
             return None
         row = rows[0]
-        if ((row["path"].casefold() != expected.casefold() and row.get("same_executable") is not True)
-                or type(row["pid"]) is not int or type(row["created"]) is not int):
+        expected = windows_path(Path(DOOM_BASE_DIR).parent / "DOOMEternalx64vk.exe")
+        result["path_match"] = row["path"].casefold() == expected.casefold()
+        result["same_executable"] = row.get("same_executable") is True
+        if not (result["path_match"] or result["same_executable"]):
+            result["reason"] = "path_mismatch"
             return None
+        result["reason"] = "ok"
         return f"windows:{row['pid']}:{row['created']}"
-    except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError):
+    except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
+        result["reason"] = type(error).__name__
         return None
 
 
@@ -265,6 +330,7 @@ def configure_bridge_logger():
 
 def start_bridge_logger(path=None):
     """Start a fresh production log for an active client session."""
+    _process_logs.clear()
     target = Path(path or BRIDGE_LOG_PATH)
     _native_probe_log_signatures.clear()
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -475,8 +541,9 @@ def runtime(configuration):
     return [str(proton), "runinprefix"], _proton_environment(configuration, prefix)
 
 
-def windows_processes(configuration, helper):
+def windows_processes(configuration, helper, *, diagnostics=None):
     """Return qualified guest identities, an empty tuple, or UNKNOWN (None)."""
+    details = {} if diagnostics is None else diagnostics
     try:
         command, environment = runtime(configuration)
         root = Path(configuration.get("game_root") or configuration["doom_base_dir"]).resolve()
@@ -485,14 +552,28 @@ def windows_processes(configuration, helper):
         response = subprocess.run([*command, windows_path(helper), "--process-identity",
                                    "--expected-game-exe", windows_path(expected)],
                                   env=environment, input=b"", capture_output=True, timeout=30, check=False)
-        rows = json.loads(response.stdout).get("processes")
-        if response.returncode or not isinstance(rows, list):
-            return None
-        if not _valid_process_rows(rows):
-            return None
-        return tuple(rows)
-    except (OSError, ValueError, RuntimeError, AttributeError, subprocess.SubprocessError):
+        details.update(returncode=response.returncode, stderr=getattr(response, "stderr", None))
+        return _process_rows(response, details)
+    except subprocess.TimeoutExpired as error:
+        details.update(reason="timeout", timeout=True, stderr=error.stderr)
         return None
+    except (OSError, ValueError, RuntimeError, AttributeError, subprocess.SubprocessError) as error:
+        details["reason"] = ("helper_exit" if details.get("returncode") else
+                             getattr(error, "proton_reason", type(error).__name__))
+        return None
+
+
+def _process_rows(response, details):
+    rows = json.loads(response.stdout).get("processes")
+    if isinstance(rows, list):
+        details["rows"] = len(rows)
+    if response.returncode or not isinstance(rows, list):
+        details["reason"] = "helper_exit" if response.returncode else "invalid_response"
+        return None
+    if not _valid_process_rows(rows):
+        details["reason"] = "invalid_rows"
+        return None
+    return tuple(rows)
 
 
 def _packaged_bridge_identity(app_dir, root, frozen, mod_file):

@@ -336,6 +336,10 @@ class CheckRuntime:
         self.wake = asyncio.Event()
         self._checked_wake = asyncio.Event()
         self._fortress_wake = asyncio.Event()
+        self._last_scan_ms = None
+        self._pending_files = None
+        self._last_check_status = None
+        self._next_check_status = 0.0
 
     async def request_support_condump(self):
         link = await self.ctx.items._native_game_link_async()
@@ -501,6 +505,9 @@ class CheckRuntime:
         """Consume independent map files and native transition triggers."""
         if not (await self.ctx.items.check_and_update_event_session()):
             return False
+        return await self._publish_campaign_events()
+
+    async def _publish_campaign_events(self):
         receipt_token = self.ctx.receipt_session.capture(self.ctx.state_key)
         observed = False
         quarantine_root = Path(bridge_config.INV_DUMP_DIR) / "quarantine"
@@ -844,7 +851,9 @@ class CheckRuntime:
         state_key = get_key() if get_key else None
         if not state_key or not (await self.ctx.items.check_and_update_event_session()):
             return
+        await self._publish_physical_events(state_key)
 
+    async def _publish_physical_events(self, state_key):
         event_paths_by_location, unknown_event_paths = self._physical_event_paths()
 
         for path in unknown_event_paths:
@@ -855,20 +864,84 @@ class CheckRuntime:
 
         facts = self.check_observation()
         if not _record_physical_gates(self.ctx, event_paths_by_location, facts):
-            return
+            return "item_state_not_ready"
         pending_locations = []
         for location_id, paths in event_paths_by_location.items():
             if self._observe_physical_event(location_id, paths, facts, state_key):
                 pending_locations.append(location_id)
 
         await self.ctx.physical_checks.publish(pending_locations, self.check_publication())
+        if os.name != "nt":
+            return self._physical_blocked_reason(pending_locations, event_paths_by_location,
+                                                 unknown_event_paths, facts)
+
+    def _physical_blocked_reason(self, pending_locations, event_paths_by_location, unknown_event_paths, facts):
+        after = self.check_observation()
+        if set(pending_locations) - after.submitted - after.checked:
+            return "send_retry"
+        if unknown_event_paths:
+            return "unrecognized_event"
+        if event_paths_by_location and not facts.server_locations:
+            return "slot_unavailable"
+        if event_paths_by_location.keys() & (after.submitted - after.checked):
+            return "awaiting_ack"
+        return None
 
     def _tracker_connected(self):
         socket = getattr(self.ctx.server, "socket", None)
         return self.ctx.item_state_ready and socket is not None and not socket.closed
 
+    def _report_check_status(self, reason):
+        now = time.monotonic()
+        status = self._pending_files, reason
+        if status == self._last_check_status and now < self._next_check_status:
+            return
+        self._last_check_status = status
+        self._next_check_status = now + 5
+        try:
+            bridge_config.emit_launcher_event("physical_check_status", last_scan_ms=self._last_scan_ms,
+                                              pending_files=self._pending_files, blocked_reason=reason)
+        except (OSError, ValueError):
+            bridge_config.logger.debug("[Trigger] Launcher status unavailable")
+
+    async def _flush_proton_events(self):
+        names = os.listdir(bridge_config.INV_DUMP_DIR)
+        self._pending_files = sum(name.startswith(bridge_config.CHECK_EVENT_PREFIX) and name.endswith(".txt")
+                                  and name not in PUBLISHER_MAP_EVENT_FILENAMES for name in names)
+        self._last_scan_ms = time.time_ns() // 1_000_000
+        if not self._tracker_connected():
+            return "disconnected" if self.ctx.item_state_ready else "item_state_not_ready"
+
+        campaign = not PUBLISHER_MAP_EVENT_FILENAMES.isdisjoint(names) or bool(goal_event_files())
+        pending = bool(self._pending_files or campaign)
+        timer = asyncio.get_running_loop().call_later(0.5, self._report_check_status, "qualifying_process")
+        try:
+            reason = await self.ctx.items.prepare_proton_events(pending)
+        finally:
+            timer.cancel()
+        if reason or not pending:
+            return reason
+        return await self._publish_proton_events(campaign)
+
+    def _proton_events_ready(self):
+        return self._tracker_connected() and self.ctx.items.proton_events_current()
+
+    async def _publish_proton_events(self, campaign):
+        if not self._proton_events_ready():
+            return "session_changed"
+        reason = None
+        if self._pending_files:
+            reason = await self._publish_physical_events(self.ctx.get_ap_state_key())
+        if campaign:
+            if not self._proton_events_ready():
+                return "session_changed"
+            await self._publish_campaign_events()
+        return reason
+
     async def _flush_visible_checks(self):
-        if self._tracker_connected():
+        if os.name != "nt":
+            self._report_check_status(await self._flush_proton_events())
+        elif self._tracker_connected():
             await self.flush_check_event_files()
             await self.check_campaign_goal_event()
 
@@ -877,10 +950,14 @@ class CheckRuntime:
             try:
                 await self._flush_visible_checks()
             except StaleNativeResult:
+                if os.name != "nt":
+                    self._report_check_status("session_changed")
                 continue
             except asyncio.CancelledError:
                 raise
             except (OSError, RuntimeError, ValueError, WebSocketException):
+                if os.name != "nt":
+                    self._report_check_status("scan_or_publication_error")
                 bridge_config.logger.exception("[Trigger] Check publication interrupted; retrying")
                 await asyncio.sleep(1.0)
             await asyncio.sleep(0.1)

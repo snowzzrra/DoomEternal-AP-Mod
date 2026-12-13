@@ -119,6 +119,9 @@ class ItemRuntime:
         self._ammo_publish_lock = asyncio.Lock()
         self._last_ammo_attempt = None
         self._native_wait = None
+        self._event_flight = None
+        self._event_scope = None
+        self._event_expiry = 0.0
 
     async def _owner_reconcile(self, evidence, *, selected=None):
         if self.ctx.room_delivery is None:
@@ -379,6 +382,56 @@ class ItemRuntime:
         )
         return selected
 
+    def _proton_event_scope(self):
+        directory = Path(bridge_config.INV_DUMP_DIR).resolve()
+        info = directory.stat()
+        scope = self.ctx.get_ap_state_key(), self._native_work_identity(), directory, info.st_dev, info.st_ino
+        return scope, self._event_key(directory / "ap_event_session.json")
+
+    def proton_events_current(self):
+        return time.monotonic() < self._event_expiry and self._event_scope == self._proton_event_scope()
+
+    @staticmethod
+    def _probe_event_process():
+        identity = bridge_config.doom_process_identity(verify=True)
+        return identity, time.monotonic() + 2.0
+
+    async def prepare_proton_events(self, pending=False):
+        key = self.ctx.get_ap_state_key()
+        if not key:
+            return "room_unavailable"
+        scope, bound = self._proton_event_scope()
+        if bound == key and not pending:
+            return None
+        if bound == key and self._event_scope == (scope, bound) and time.monotonic() < self._event_expiry:
+            return None
+
+        self._event_scope = None
+        expiry, reason = await self._qualify_event_scope(scope, bound)
+        if reason:
+            return reason
+        self._bind_event_session(key)
+        self._event_scope = scope, key
+        self._event_expiry = expiry
+        return None
+
+    async def _qualify_event_scope(self, scope, bound):
+        if self._event_flight is None or self._event_flight[1].done():
+            future = asyncio.get_running_loop().run_in_executor(None, self._probe_event_process)
+            self._event_flight = (scope, bound), future
+        owner, future = self._event_flight
+        identity, expiry = await asyncio.shield(future)
+        if owner != (scope, bound) or owner != self._proton_event_scope():
+            return expiry, "session_changed"
+        if not identity:
+            return expiry, "process_unqualified"
+        if time.monotonic() >= expiry:
+            return expiry, "qualification_expired"
+        return expiry, None
+
+    def _bind_events_task(self):
+        return self.check_and_update_event_session if os.name == "nt" else self.prepare_proton_events
+
     async def check_and_update_event_session(self):
         current_key = self.ctx.get_ap_state_key()
         if not current_key:
@@ -389,8 +442,10 @@ class ItemRuntime:
             return False
         if not identity or current_key != self.ctx.get_ap_state_key():
             return False
+        return self._bind_event_session(current_key)
 
-        session_file = Path(bridge_config.INV_DUMP_DIR) / "ap_event_session.json"
+    @staticmethod
+    def _event_key(session_file):
         old_key = None
         if session_file.exists():
             try:
@@ -398,6 +453,11 @@ class ItemRuntime:
                 old_key = data.get("ap_state_key")
             except (OSError, RuntimeError, ValueError, TypeError):
                 pass
+        return old_key
+
+    def _bind_event_session(self, current_key):
+        session_file = Path(bridge_config.INV_DUMP_DIR) / "ap_event_session.json"
+        old_key = self._event_key(session_file)
 
         if old_key != current_key:
             quarantine_reason = "session_changed" if old_key else "unbound_preexisting"
@@ -557,7 +617,7 @@ class ItemRuntime:
         self.ctx._room_session_authoritative = True
         self.ctx.deathlink.reconfigure_grace(bridge_config.load_config().get('death_link_grace', 0),
                                           self.ctx.persist_session_state)
-        self.ctx.session_tasks.start(self.check_and_update_event_session)
+        self.ctx.session_tasks.start(self._bind_events_task())
 
     def native_game_link(self):
         identity = bridge_config.doom_process_identity()
@@ -598,11 +658,7 @@ class ItemRuntime:
         return self.ctx._native_worker
 
     async def _query_process_identity(self):
-        def query():
-            identity = bridge_config.doom_process_identity()
-            return identity if identity and bridge_config.doom_process_identity() == identity else None
-
-        return await self._blocking_native_worker().call(query)
+        return await self._blocking_native_worker().call(bridge_config.doom_process_identity, verify=True)
 
     async def _native_game_link_async(self):
         identity = await self._query_process_identity()

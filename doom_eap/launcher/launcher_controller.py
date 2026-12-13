@@ -176,6 +176,7 @@ class LauncherController:
         self.state = LauncherState.IDLE
         self.connected_room = False
         self.item_history_status: dict[str, object] | None = None
+        self._physical_check_status = None
         self.supervisor: BridgeSupervisor | None = None
         self._lifecycle_lock = threading.Lock()
         self._condump_lock = threading.Lock()
@@ -589,6 +590,7 @@ class LauncherController:
         )
         with self._lifecycle_lock:
             self.supervisor = supervisor
+            self._physical_check_status = None
             self._supervisor_attempt = self.connection_attempt_id
             self.state = LauncherState.CONNECTING
         try:
@@ -1122,6 +1124,10 @@ class LauncherController:
         with self._lifecycle_lock:
             if supervisor is not self.supervisor:
                 return
+            if kind == "physical_check_status":
+                self._physical_check_status = {name: event.get(name) for name in (
+                    "last_scan_ms", "pending_files", "blocked_reason")}
+                return
             event = self._normalize_worker_event(kind, event)
             emit_event, stop_failed_worker, pending, intentional_disconnect, stop_native = self._worker_connection_state(kind, supervisor, emit_event, stop_failed_worker, pending, intentional_disconnect, stop_native)
         if stop_native:
@@ -1564,18 +1570,24 @@ class LauncherController:
                     if event is not None:
                         self._queue_room_readiness(event)
 
-    def _live_support_diagnostics(self) -> dict[str, object]:
-        """Expose live ownership/process facts without bridge credentials."""
+    def _supervisor_support_details(self) -> dict[str, object]:
         supervisor = self.supervisor
         if supervisor is None:
-            supervisor_details: dict[str, object] = {
+            details: dict[str, object] = {
                 'status': 'unavailable', 'running': False, 'reason': 'supervisor_not_created',
             }
         else:
-            supervisor_details = {
+            details = {
                 'status': supervisor.state.value.lower(), 'running': supervisor.running,
                 'last_error': dict(supervisor.last_error) if supervisor.last_error else None,
             }
+        if self._physical_check_status is not None:
+            details["physical_checks"] = self._physical_check_status
+        return details
+
+    def _live_support_diagnostics(self) -> dict[str, object]:
+        """Expose live ownership/process facts without bridge credentials."""
+        supervisor_details = self._supervisor_support_details()
         direct = self.read_native_health(force=True)
         expected_native_path = None
         base = doom_base_dir_from_config(self.config)
