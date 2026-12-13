@@ -74,7 +74,7 @@ ALLOWED.update(
         "</b> &nbsp; ": "HTML emphasis and spacing",
     }
 )
-SHELL_LOGS = {'echo "Starting AP Client: ${NEW_CMD[@]}" >> "$DIR/bridge_debug.log"': "technical bridge command log"}
+SHELL_LOGS = {}
 
 
 def name(node):
