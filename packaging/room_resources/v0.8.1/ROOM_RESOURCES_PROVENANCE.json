@@ -14,7 +14,7 @@
     "sha256": "d705e0ffcd6445e4c32b150cd3094276df07f62a008e682085364408a5f913ad",
     "size": 18714002
   },
-  "room_resource_input_fingerprint": "729a8417e6e498ff63243c1264881d391931f2c1db8a47da09e997ea0706475c",
+  "room_resource_input_fingerprint": "d6d619e495e0671ba73b4f336c9a586d9f924c98ce298eb5de868c9313e1a834",
   "schema_version": 1,
   "source_hashes": {
     "content/catalog/actorpopulation/default_iconofsin-282d6be564ae.decl": "77c53e5b6b92d5f242bc219957fab4860f6d7e57ddba35e0d202350859ad1903",
@@ -443,7 +443,7 @@
     "tools/maps/master_levels.py": "6231506aec937c9e5d88863cf2c0bce113335ddb467b321896b2bc8b9d18aa9f",
     "tools/maps/mission_complete_map_patcher.py": "49074ac9bf66b56d8a67a9d5db08ad4dff2f3ceec6018eea39d5d4712017765e",
     "tools/maps/native_enemy_inventory.py": "65b0fcca03f74c58a37e577b566521c7b030f5425d42e9ec72f71819717e18d0",
-    "tools/maps/native_recipe_materializer.py": "f5f231ae8e1eeefeb64cd003186ce012157ccd149742c91dd875ee82620b2ed9",
+    "tools/maps/native_recipe_materializer.py": "2f7d68f6143f03a3cd1266d9bdc511a6c6723dd243aebc88b1d4c2e9f4d475d3",
     "tools/maps/notification_formatting.py": "ca9aad1edd254b3577571428737445e16ff49fab67e77f6449cd46ad817ad447",
     "tools/maps/resource_priority.py": "c55111754b75786fd61aac618c6660bf21e0c9c5324a69cc0462d5440cc2909a",
     "tools/maps/shell_menu_visual.py": "7024a2619d04c2590c58aa70c9c9ec9132c3bdc567012d9d7a6de430c030be13",
@@ -459,15 +459,15 @@
       "base_commit_sha": "9666e2e6ee580dcfd20432ccd8abc0ff30b7ce19",
       "source_state": {
         "byte_contract": "exact_file_bytes",
-        "fingerprint": "d37b8aa18e667ba6a9b6c0926427facfb44fae50cf08ff75c2a51c11c962d4b1",
+        "fingerprint": "3cbd7c9f511c1fec9dcd070d9e55911a3d378691ebdfdd9aa57390bada5c964e",
         "kind": "working_tree_snapshot"
       }
     },
     "mod": {
-      "base_commit_sha": "7758b01e09ef49587d2453c3bea40d19f8b38ddd",
+      "base_commit_sha": "8e3d6894d10af83ccbf35942e6e718074c811e1f",
       "source_state": {
         "byte_contract": "exact_file_bytes",
-        "fingerprint": "bcf877763f935bf3dd6077f1b81f6acee4e1fc72ef0e973f1bc0d14a071e269f",
+        "fingerprint": "c4175fdca854ecf875d0f7ec622f2aaaf8cc6afbf86a7ddb26216d7ac97a8c9b",
         "kind": "working_tree_snapshot"
       }
     }
