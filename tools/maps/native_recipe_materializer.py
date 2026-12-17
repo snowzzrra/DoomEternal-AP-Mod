@@ -619,7 +619,8 @@ def _entrance_landings(recipes, records, *, map_key=None):
     floor_overrides = {
         'e1m3_cult': dict.fromkeys(('game_target_spawn_950', 'game_target_spawn_340'), 'game_target_spawn_735'),
         'e4m1_rig': {'starting_platform_target_spawn_83': 'starting_platform_target_spawn_197',
-                     'starting_platform_target_spawn_166': 'starting_platform_target_spawn_162'},
+                     'starting_platform_target_spawn_166': 'starting_platform_target_spawn_162',
+                     'destroyed_rig_target_spawn_144': 'destroyed_rig_target_spawn_143'},
         'e5m1_spear': dict.fromkeys(('ai_combat_target_spawn_348', 'ai_combat_target_spawn_353',
                                     'ai_combat_target_spawn_371'), 'ai_combat_target_spawn_189'),
     }.get(map_key, {})
