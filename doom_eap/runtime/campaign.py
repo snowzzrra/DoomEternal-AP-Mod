@@ -18,6 +18,7 @@ from websockets.exceptions import WebSocketException
 from doom_eap.content.item_classification import ITEM_CLASSIFICATION_TRAP
 from doom_eap.content.killsanity_plan import resolved_rewards
 from doom_eap.content.slot_data_contract import SlotData
+from doom_eap.contracts.challenge_registry import MISSION_CHALLENGE_RUNTIME_MAP_BY_MISSION_KEY
 from doom_eap.contracts.receipt_delivery import (
     FAST_TRAVEL_UNLOCK,
     MAP_ENTITY_SAFE,
@@ -35,6 +36,12 @@ STAGES = {stage["id"]: stage for stage in json.loads(
     (Path(__file__).resolve().parents[2] / "data/campaign_stages.json").read_text(encoding="utf-8")
 )}
 ACCESS_IDS = {stage["access_id"]: key for key, stage in STAGES.items()}
+CHALLENGE_MISSION_KEYS = {
+    stage_id: mission_key
+    for stage_id, stage in STAGES.items() if stage["variant"] == "mission"
+    for mission_key, runtime_map in MISSION_CHALLENGE_RUNTIME_MAP_BY_MISSION_KEY.items()
+    if stage["map"] == runtime_map
+}
 FAST_TRAVEL_RETRY_BASE_SECONDS = 1.0
 FAST_TRAVEL_RETRY_MAX_SECONDS = 8.0
 
@@ -303,8 +310,9 @@ class MissionPresentations:
         active = self.pickups[stage_id] & facts.server_locations
         observed = facts.checked | pending
         challenges = []
+        mission_key = CHALLENGE_MISSION_KEYS.get(stage_id, stage_id)
         for entry in self.challenges:
-            if entry["mission_key"] != stage_id or entry["location_id"] not in facts.server_locations:
+            if entry["mission_key"] != mission_key or entry["location_id"] not in facts.server_locations:
                 continue
             signal = entry["signal"]
             required = int(signal.get("required_count", 1))
@@ -319,10 +327,10 @@ class MissionPresentations:
 
 
     def _stage_challenge_entries(self, stage_id, facts):
-        entries = tuple(entry for entry in self.authored if entry["mission_key"] == stage_id
-                        and entry["location_id"] in facts.server_locations)
-        authored = next((entry for entry in self.authored if entry["mission_key"] == stage_id), None)
-        return entries, authored
+        mission_key = CHALLENGE_MISSION_KEYS.get(stage_id, stage_id)
+        authored = tuple(entry for entry in self.authored if entry["mission_key"] == mission_key)
+        entries = tuple(entry for entry in authored if entry["location_id"] in facts.server_locations)
+        return entries, authored[0] if authored else None
 
 
 class PresentationHints:
