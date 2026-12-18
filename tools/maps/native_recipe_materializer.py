@@ -618,6 +618,18 @@ def _entrance_landings(recipes, records, *, map_key=None):
         portal_floors['traversal_section_target_spawn_154'] = 'traversal_section_target_spawn_153'
     floor_overrides = {
         'e1m3_cult': dict.fromkeys(('game_target_spawn_950', 'game_target_spawn_340'), 'game_target_spawn_735'),
+        'e2m2_base': {'rooftop_target_spawn_hub_arachnotron': 'rooftop_target_spawn_hub_zomb9',
+                      'rooftop_target_spawn_hub_pinky3': 'rooftop_target_spawn_hub_zomb8',
+                      'rooftop_target_spawn_hub_hellified7': 'rooftop_target_spawn_hub_hk2',
+                      'rooftop_target_spawn_hub_hellified8': 'rooftop_target_spawn_hub_hk4',
+                      'rooftop_target_spawn_hub_hellified9': 'rooftop_target_spawn_hub_zomb8',
+                      'rooftop_target_spawn_hub_hellified10': 'rooftop_target_spawn_hub_zomb9',
+                      'rooftop_target_spawn_hub_hellified11': 'precombat_target_spawn_hub_manc_5',
+                      'rooftop_target_spawn_hub_hellified12': 'rooftop_target_spawn_hub_zomb5',
+                      'rooftop_target_spawn_whiplash_1': 'rooftop_target_spawn_hub_hk4',
+                      'rooftop_target_spawn_whiplash_2': 'rooftop_target_spawn_hub_zomb5',
+                      'rooftop_target_spawn_whiplash_3': 'rooftop_target_spawn_hub_zomb8',
+                      'rooftop_target_spawn_whiplash_4': 'rooftop_target_spawn_hub_zomb9'},
         'e4m1_rig': {'starting_platform_target_spawn_83': 'starting_platform_target_spawn_197',
                      'starting_platform_target_spawn_166': 'starting_platform_target_spawn_162',
                      'destroyed_rig_target_spawn_144': 'destroyed_rig_target_spawn_143'},
@@ -1078,7 +1090,8 @@ def _refill_barrier(binding, call, calls, label, types):
                     break
             elif event['eventDef'] == 'waitAIRemaining':
                 mask = event['args']['item[0]']['eEncounterSpawnType_t'].split()
-                barrier |= 'ENCOUNTER_SPAWN_ANY' in mask or bool(types.intersection(mask))
+                wait_label = event['args'].get('item[2]', {}).get('string', '')
+                barrier |= bool(_maintenance_stop_matches(label, mask, wait_label, types))
     return barrier
 
 
