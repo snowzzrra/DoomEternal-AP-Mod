@@ -36,6 +36,8 @@ STAGES = {stage["id"]: stage for stage in json.loads(
     (Path(__file__).resolve().parents[2] / "data/campaign_stages.json").read_text(encoding="utf-8")
 )}
 ACCESS_IDS = {stage["access_id"]: key for key, stage in STAGES.items()}
+BOSS_PUBLISHERS = {"e3m4_boss": "final_sin_mission_complete", "e5m4_boss": "dark_lord_defeated"}
+BOSS_SOURCES = ("map_event_file", "save_fallback")
 CHALLENGE_MISSION_KEYS = {
     stage_id: mission_key
     for stage_id, stage in STAGES.items() if stage["variant"] == "mission"
@@ -607,6 +609,8 @@ class FastTravel:
 class GoalProgress:
     def __init__(self, final_map, cultist_map, logger):
         self._final_map, self._cultist_map, self._logger = final_map, cultist_map, logger
+        self._goal_stage = None
+        self._recover_boss = False
         self._state = {}
         self._state_key = None
         self._generation = 0
@@ -638,13 +642,49 @@ class GoalProgress:
         self._diagnostic = None
         self._diagnostic_count = 0
 
-    def bind(self, state_key, state):
+    def bind(self, state_key, state, goal_stage):
         self.invalidate_publication()
-        if self._state_key != state_key:
+        if self._state_key != state_key or self._goal_stage != goal_stage:
             self._sent = False
             self.clear_candidate("room_changed")
-        self._state_key, self._state = state_key, state
+            self._last_details_mtime = None
+            self._completion_states.clear()
+        self._state_key, self._state, self._goal_stage = state_key, state, goal_stage
+        self._recover_boss = self.boss_proof == "missing"
         state.setdefault("goal_sent", False)
+
+    @property
+    def boss_proof(self):
+        if self._goal_stage is None:
+            return "not_required"
+        source = self._state.get(f"boss_defeat:{self._goal_stage}")
+        return source if source in BOSS_SOURCES else "missing"
+
+    def pending_boss_check(self, checked, submitted):
+        if self.boss_proof in BOSS_SOURCES:
+            location = STAGES[self._goal_stage]["completion_id"]
+            if location not in checked and location not in submitted:
+                return self._goal_stage
+        return None
+
+    def is_goal_boss(self, publisher):
+        return publisher.map_key == self._goal_stage and BOSS_PUBLISHERS.get(self._goal_stage) == publisher.key
+
+    def record_boss_defeat(self, source, locations, persist):
+        stage = self._goal_stage
+        if source not in BOSS_SOURCES or STAGES[stage]["completion_id"] not in locations:
+            return
+        if not self._state_key or self.boss_proof != "missing":
+            return
+        key = f"boss_defeat:{stage}"
+        self._state[key] = source
+        try:
+            persist()
+        except Exception:
+            self._state.pop(key)
+            raise
+        self._recover_boss = False
+        self._logger.info("[Goal] BOSS_DEFEATED stage=%s source=%s", stage, source)
 
     def connected(self, persist):
         self.invalidate_publication()
@@ -666,41 +706,69 @@ class GoalProgress:
             return False
         return True
 
-    def observe_candidate(self, selected, details):
+    def _boss_stage(self, runtime_map):
+        name = canonical_map_name(runtime_map)
+        if name in ("e3m4_boss", self._final_map):
+            return "e3m4_boss"
+        if name in ("e5m4_boss", STAGES["e5m4_boss"]["map"]):
+            return "e5m4_boss"
+        return None
+
+    @property
+    def needs_boss_save(self):
+        return self._recover_boss or self._candidate is not None
+
+    def _fresh_candidate(self, selected, details):
         candidate = self._candidate
-        if candidate is None:
-            return "invalidated"
-        if selected is not None and details and selected.slot_directory == candidate["slot"]:
-            token = details.get("_mtime_ns", selected.mtime_ns)
-            if str(details.get("_path")) == candidate["details_path"] and token is not None and int(token) > candidate["details_token_at_arm"]:
-                if details.get("completed") != "1":
-                    self.clear_candidate("fresh_incomplete_details")
-                    return "invalidated"
-                return "publish"
-        return "pending"
+        if candidate is None or selected.slot_directory != candidate["slot"]:
+            return False
+        token = details.get("_mtime_ns", selected.mtime_ns)
+        return (str(details.get("_path")) == candidate["details_path"]
+                and token is not None and int(token) > candidate["details_token_at_arm"])
+
+    def observe_candidate(self, selected, details):
+        if selected is None or not details:
+            return None
+        stage = self._boss_stage(details.get("mapName"))
+        completed = details.get("completed") == "1"
+        if self._recover_boss:
+            self._recover_boss = False
+            if completed and stage == self._goal_stage:
+                return stage
+        if not self._fresh_candidate(selected, details):
+            return None
+        if not completed or stage != self._candidate["stage"]:
+            self.clear_candidate("fresh_details_mismatch")
+            return None
+        return stage
 
     def _diagnose(self, source, objective_ids, facts, admitted, admission_missing, decision, threshold_ids, threshold):
         missing = objective_ids - threshold_ids - facts.checked
         count = len(threshold_ids & facts.checked)
         diagnostic = (objective_ids, missing, facts.checked_ready, facts.connected,
-                      admitted, tuple(admission_missing), self._sent, self._in_flight, decision, count, threshold)
+                      admitted, tuple(admission_missing), self._sent, self._in_flight, decision, count, threshold,
+                      self._goal_stage, self.boss_proof)
         self._diagnostic_count += 1
         now = monotonic()
-        if diagnostic == self._diagnostic and now - self._diagnostic_time < 30:
+        if diagnostic == self._diagnostic and (decision == "missing_boss_proof" or now - self._diagnostic_time < 30):
             return
         self._logger.info(
             "[Goal] EVALUATION source=%s evaluations=%s checked_ready=%s connected=%s "
             "admitted=%s admission_missing=%s objective_count=%s objective_ids=%s "
-            "missing_count=%s missing=%s sent=%s in_flight=%s decision=%s threshold_count=%s threshold=%s",
+            "missing_count=%s missing=%s sent=%s in_flight=%s decision=%s threshold_count=%s threshold=%s "
+            "goal_stage=%s boss_proof=%s",
             str(source)[:160], self._diagnostic_count, facts.checked_ready, facts.connected,
             admitted, list(admission_missing)[:32], len(objective_ids), sorted(objective_ids)[:32],
             len(missing), sorted(missing)[:32], self._sent, self._in_flight, decision, count, threshold,
+            self._goal_stage, self.boss_proof,
         )
         self._diagnostic, self._diagnostic_time, self._diagnostic_count = diagnostic, now, 0
 
     def _publication_block(self, admitted, facts):
         if not admitted:
             return "campaign_unavailable" if admitted is None else "campaign_not_admitted"
+        if not self._state_key:
+            return "session_unbound"
         if self._sent:
             return "already_sent"
         if self._in_flight:
@@ -731,6 +799,9 @@ class GoalProgress:
             return False
         if not facts.connected:
             diagnose("disconnected")
+            return False
+        if self.boss_proof == "missing":
+            diagnose("missing_boss_proof")
             return False
         diagnose("send")
         return await self._publish_goal(source_description, objective_ids, publication)
@@ -766,7 +837,8 @@ class GoalProgress:
         candidate = self._candidate
         if candidate is not None:
             self._logger.info(
-                "[Goal] FINAL_SIN_COMPLETION_CANDIDATE_CLEARED slot=%s load_epoch=%s reason=%s",
+                "[Goal] BOSS_COMPLETION_CANDIDATE_CLEARED stage=%s slot=%s load_epoch=%s reason=%s",
+                candidate["stage"],
                 candidate["slot"],
                 candidate["load_epoch"],
                 reason,
@@ -778,19 +850,17 @@ class GoalProgress:
     def arm_candidate(
         self, selected, details, runtime_map, load_epoch
     ):
-        if (
-            canonical_map_name(runtime_map)
-            != canonical_map_name(self._final_map)
-            or load_epoch is None
-        ):
+        stage = self._boss_stage(runtime_map)
+        if stage is None or load_epoch is None:
             return
         details_path = details.get("_path")
         details_token = details.get("_mtime_ns", selected.mtime_ns)
         if not details_path or details_token is None:
             return
         existing = self._candidate
-        identity = (selected.slot_directory, load_epoch, str(details_path))
+        identity = (stage, selected.slot_directory, load_epoch, str(details_path))
         if existing is not None and identity == (
+            existing["stage"],
             existing["slot"],
             existing["load_epoch"],
             existing["details_path"],
@@ -798,6 +868,7 @@ class GoalProgress:
             return
         self._candidate_revision += 1
         self._candidate = {
+            "stage": stage,
             "slot": selected.slot_directory,
             "load_epoch": load_epoch,
             "details_path": str(details_path),
@@ -805,8 +876,9 @@ class GoalProgress:
             "completed_at_arm": str(details.get("completed", "0")),
         }
         self._logger.info(
-            "[Goal] FINAL_SIN_COMPLETION_CANDIDATE_ARMED slot=%s load_epoch=%s "
+            "[Goal] BOSS_COMPLETION_CANDIDATE_ARMED stage=%s slot=%s load_epoch=%s "
             "details_token=%s completed=%s",
+            stage,
             selected.slot_directory,
             load_epoch,
             details_token,
@@ -847,10 +919,15 @@ class GoalProgress:
             self._observe_cultist_completion(details_path, persist)
             return
 
+        return self._completion_intent(record_map, is_completed, fresh_completion)
+
+    def _completion_intent(self, record_map, is_completed, fresh_completion):
+        stage = self._boss_stage(record_map)
+        if stage and is_completed:
+            if fresh_completion or (stage == self._goal_stage and self.boss_proof == "missing"):
+                return BOSS_PUBLISHERS[stage], f"{stage} save fallback"
         if not fresh_completion:
             return None
-        if record_map in {"e3m4_boss", "game/sp/e3m4_boss/e3m4_boss"}:
-            return "final_sin_mission_complete", "Final Sin save fallback"
         if record_map in {"e1m4_boss", "game/sp/e1m4_boss/e1m4_boss"}:
             return "doom_hunter_base_mission_complete", "Doom Hunter Base save fallback"
         return None

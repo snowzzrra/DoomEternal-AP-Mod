@@ -554,7 +554,7 @@ class ItemRuntime:
             self.ctx.session_state, namespace_id(effective_seed_name, self.ctx.team, self.ctx.slot, generation),
             slot_data["killsanity"],
         )
-        self.ctx.goals.bind(self.ctx.state_key, self.ctx.session_state)
+        self.ctx.goals.bind(self.ctx.state_key, self.ctx.session_state, bridge_checks.GOAL_POLICY.boss_stage(slot_data))
         masteries = mastery_entries_for_counts(bridge_saves.WEAPON_MASTERY_ENTRIES, slot_data["runtime"]["mastery_requirement_counts"])
         self.ctx.save_checks.bind({entry["signal"]["unlockable"]: entry for entry in masteries})
         self.ctx.publisher_dispatch.bind(self.ctx.session_state.setdefault("publisher_acknowledgements", {}))

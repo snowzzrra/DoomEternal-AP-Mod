@@ -15,6 +15,13 @@ class GoalPolicy:
         self._goal_names = frozenset(endpoint_ids) | {"Complete N Master Levels"}
         self._requirement_names = frozenset(suffixes) | {"Acquire the Unmaykr", "Complete all Master Levels"}
 
+    def boss_stage(self, slot_data):
+        options = self._goal_options(slot_data)
+        goal = options.get("goal")
+        if goal == "Complete the Full Saga":
+            return options["campaign_plan"]["goal_stage"]
+        return {"Kill the Icon of Sin": "e3m4_boss", "Kill the Dark Lord": "e5m4_boss"}.get(goal)
+
     def threshold(self, slot_data):
         campaign = slot_data.get("campaign", {})
         goal = campaign.get("goal", {})

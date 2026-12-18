@@ -37,7 +37,7 @@ from doom_eap.contracts.receipt_delivery import (
 from doom_eap.contracts.runtime_context import canonical_map_name, catalog_map_key
 from doom_eap.runtime import bridge_config, bridge_saves
 from doom_eap.runtime import sentinel_protocol_generated as codec
-from doom_eap.runtime.campaign import ACCESS_IDS, STAGES
+from doom_eap.runtime.campaign import ACCESS_IDS, BOSS_PUBLISHERS, STAGES
 from doom_eap.runtime.deathlink import DeathLinkPublication
 from doom_eap.runtime.inventory import ReconciliationBlock, submit_native_feature
 from doom_eap.runtime.native_transport import StaleNativeResult
@@ -501,7 +501,12 @@ class CheckRuntime:
         )
 
     async def execute_publisher(self, publisher, trigger_strategy, source_description):
-        self.ctx.publisher_dispatch.observe_protocol(self.check_observation())
+        facts = self.check_observation()
+        if self.ctx.goals.is_goal_boss(publisher):
+            if not self.ctx.item_state_ready:
+                return False
+            self.ctx.goals.record_boss_defeat(trigger_strategy, facts.server_locations, self.ctx.persist_session_state)
+        self.ctx.publisher_dispatch.observe_protocol(facts)
         return await self.ctx.publisher_dispatch.execute(
             publisher, trigger_strategy, source_description,
             self.check_publication(), self.ctx.persist_session_state,
@@ -529,37 +534,40 @@ class CheckRuntime:
                 return observed
         return observed
 
-    async def _publish_final_sin_candidate(self):
-        token = self.ctx.goals.candidate_token()
-        publisher = next(item for item in PUBLISHERS if item.key == "final_sin_mission_complete")
-        published = await self.execute_publisher(publisher, "save_fallback", "Final Sin Mission Select completed edge",
-        )
-        if published:
+    async def _publish_saved_boss(self, stage, token, source="save_fallback"):
+        publisher = next(item for item in PUBLISHERS if item.key == BOSS_PUBLISHERS[stage])
+        published = await self.execute_publisher(publisher, source, f"{stage} {source}")
+        candidate = self.ctx.goals.candidate
+        if published and candidate and candidate["stage"] == stage:
             self.ctx.goals.acknowledge_candidate(token)
         return published
 
-    async def evaluate_final_sin_completion_candidate(self):
-        candidate = self.ctx.goals.candidate
-        if candidate is None:
+    async def _recover_boss_completion(self, receipt_token):
+        goals = self.ctx.goals
+        token = goals.candidate_token()
+        pending = goals.pending_boss_check(self.ctx.checked_locations, self.ctx.locations_checked)
+        if pending:
+            return await self._publish_saved_boss(pending, token, "boss_proof")
+        if not goals.needs_boss_save:
             return False
-        if not self.ctx.goals.candidate_slot_allowed(self.ctx.save_observer.readiness.authoritative, self.ctx.save_observer.readiness.slot):
+        selected = await self.ctx.saves.admitted_campaign_save("game.details")
+        if token != goals.candidate_token() or not self.ctx.receipt_session.is_current(receipt_token, self.ctx.state_key):
             return False
-        selected = (await self.ctx.saves.admitted_campaign_save())
-        if selected and selected.slot_directory != candidate["slot"]:
-            selected = None
-        details = bridge_saves.read_game_details_for_selection(selected, bridge_config.STEAM_ID3, bridge_config.logger) if selected else None
-        decision = self.ctx.goals.observe_candidate(selected, details)
-        if decision == "publish":
-            return await self._publish_final_sin_candidate()
-        if decision == "pending":
-            lease = getattr(self.ctx, "runtime_observation_lease", None)
-            if lease is not None and not lease.process_probe():
-                self.ctx.goals.clear_candidate("game_process_ended")
+        readiness = self.ctx.save_observer.readiness
+        if not goals.candidate_slot_allowed(readiness.authoritative, readiness.slot):
+            return False
+        details = bridge_saves.read_game_details_for_selection(selected, bridge_config.STEAM_ID3, bridge_config.logger)
+        stage = goals.observe_candidate(selected, details)
+        if stage:
+            return await self._publish_saved_boss(stage, token)
+        lease = getattr(self.ctx, "runtime_observation_lease", None)
+        if goals.candidate and lease is not None and not lease.process_probe():
+            goals.clear_candidate("game_process_ended")
         return False
 
     async def check_campaign_goal_save_fallback(self):
         receipt_token = self.ctx.receipt_session.capture(self.ctx.state_key)
-        if await self.evaluate_final_sin_completion_candidate():
+        if await self._recover_boss_completion(receipt_token):
             return
         if not self.ctx.receipt_session.is_current(receipt_token, self.ctx.state_key):
             return
@@ -568,13 +576,15 @@ class CheckRuntime:
         if not active_map:
             return
         details = (await self.ctx.saves.observe_active_game_details())
-        if not details:
+        if not details or not self.ctx.receipt_session.is_current(receipt_token, self.ctx.state_key):
             return
         intent = self.ctx.goals.observe_completion(details, self.ctx.persist_session_state)
         if intent is not None:
             key, source = intent
-            for publisher in (item for item in PUBLISHERS if item.key == key):
-                await self.execute_publisher(publisher, "save_fallback", source)
+            for publisher in PUBLISHERS:
+                if publisher.key == key:
+                    await self.execute_publisher(publisher, "save_fallback", source)
+                    break
 
     async def check_campaign_goal(self):
         if not self.ctx.item_state_ready:
