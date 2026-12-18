@@ -14,7 +14,7 @@
     "sha256": "d705e0ffcd6445e4c32b150cd3094276df07f62a008e682085364408a5f913ad",
     "size": 18714002
   },
-  "room_resource_input_fingerprint": "d6d619e495e0671ba73b4f336c9a586d9f924c98ce298eb5de868c9313e1a834",
+  "room_resource_input_fingerprint": "198470f6ef8869673bc2b4241900df91a4a27a35ac3e12ec594700bd2ebc6c25",
   "schema_version": 1,
   "source_hashes": {
     "content/catalog/actorpopulation/default_iconofsin-282d6be564ae.decl": "77c53e5b6b92d5f242bc219957fab4860f6d7e57ddba35e0d202350859ad1903",
@@ -222,9 +222,9 @@
     "data/scripted_location_contracts.json": "9c29f77d5267fd9be3718b05acc7078ec8f7f55019cf5f38c6f4b5f01c791ef2",
     "data/snapshots/ice_logic_decl_patch.json": "930096474b7e67c4011575c4e04d47ee8607adb09c8f7dc99113b4df69db5fb8",
     "data/start_inventory_catalog.json": "3feb6d6c4706c34d4309f0fcaf6edcac53d691cebed65ec3338aab64287049bb",
-    "data/strings/en.json": "55c96ac96bd14af0fbc98e5922f1ef8821d3aeca4f703b005d3e8e32ec2d27c0",
+    "data/strings/en.json": "5e97ca9d093443dcf064eb68af0e2994882602038361c308e29f43f5f7f4819a",
     "data/strings/languages.json": "554056781083fe115c1d914862a460a0504e2c38063e6ecbc62d99eee709bbca",
-    "data/strings/pt-BR.json": "fa4fbda01defabb7fab16c153f749364f224c397d1543a9532a91cc18d307ede",
+    "data/strings/pt-BR.json": "9670b062a94bc82222d4f4bffa3c0c7c7c48f4861d4a96e6e3b4af0b8aaadf66",
     "doom_eap/content/__init__.py": "b8dbf0cbfa7f820a23cbfb4f86902a7bacf21ed8ec714ccafd76391caff5c77a",
     "doom_eap/content/arena_checks.py": "b3150faa20f9eb6870488915d25cfcbb8221235994648ccb06ad69836482f20a",
     "doom_eap/content/automap_visual_registry.py": "2aa7167dab3502763f45dbeb3a4ac0fb242fa43561f422535ac45388695865e1",
@@ -265,9 +265,9 @@
     "doom_eap/contracts/receipt_delivery.py": "3be6f59cfeb0ed6d919be4040c3f1d01dab378bf72db96f42d5a83f7f294f1de",
     "doom_eap/contracts/runtime_context.py": "6c54ec1744d0d2017d9c4bf7db2c7cbf64f104e7f77671c9f662b80b805366ea",
     "doom_eap/contracts/save_observation.py": "01353a7421cf44b5fa260610a33fd01b701cb5b52f99e3387bf5fa8c495bd5c4",
-    "doom_eap/launcher/launcher_core.py": "a3c8e801d5b19647d331a5f2db5516280c9563703211da934777b5f2ef85a5d0",
+    "doom_eap/launcher/launcher_core.py": "b1c64bf865809eae610c7ba3dfd2837cfd4bfcd07004e91fe9fc444f43337b39",
     "doom_eap/runtime/bridge_saves.py": "7a0001b3318b3ef50f147fe61644de532eb7ac8ac69bbc40fcea409e51e1c943",
-    "doom_eap/runtime/observers.py": "388838d59c17940da4258ff7552292d29cd99cc800a6d87734867445f840cb80",
+    "doom_eap/runtime/observers.py": "b877f4908ab98988a9ca6e553573dbb74a7e630d76942150c5e3a53128afd1d0",
     "doom_eap/strings.py": "3519ad447927ad1cfde111f222e5cc6be33ad9e996fdba1a0b0b74938239c575",
     "manifests/e1m1_intro.json": "016345ba0c46a82102201755528e5f20b3eab33013bc08958cae1e8b71bbda81",
     "manifests/e1m2_war.json": "5e45fe4cd5b1eb87e316fdd93a240b7028270f6ba1998292b48131d496ad2294",
@@ -443,7 +443,7 @@
     "tools/maps/master_levels.py": "6231506aec937c9e5d88863cf2c0bce113335ddb467b321896b2bc8b9d18aa9f",
     "tools/maps/mission_complete_map_patcher.py": "49074ac9bf66b56d8a67a9d5db08ad4dff2f3ceec6018eea39d5d4712017765e",
     "tools/maps/native_enemy_inventory.py": "65b0fcca03f74c58a37e577b566521c7b030f5425d42e9ec72f71819717e18d0",
-    "tools/maps/native_recipe_materializer.py": "2f7d68f6143f03a3cd1266d9bdc511a6c6723dd243aebc88b1d4c2e9f4d475d3",
+    "tools/maps/native_recipe_materializer.py": "944dfbd2580f14dd3be2061cb714798cdd5dd908cc65a49edff831ac130df2aa",
     "tools/maps/notification_formatting.py": "ca9aad1edd254b3577571428737445e16ff49fab67e77f6449cd46ad817ad447",
     "tools/maps/resource_priority.py": "c55111754b75786fd61aac618c6660bf21e0c9c5324a69cc0462d5440cc2909a",
     "tools/maps/shell_menu_visual.py": "7024a2619d04c2590c58aa70c9c9ec9132c3bdc567012d9d7a6de430c030be13",
@@ -464,10 +464,10 @@
       }
     },
     "mod": {
-      "base_commit_sha": "8e3d6894d10af83ccbf35942e6e718074c811e1f",
+      "base_commit_sha": "6bf0d8004d5e02e4a89b65cafe6d2a2818659836",
       "source_state": {
         "byte_contract": "exact_file_bytes",
-        "fingerprint": "c4175fdca854ecf875d0f7ec622f2aaaf8cc6afbf86a7ddb26216d7ac97a8c9b",
+        "fingerprint": "201d940d91a4fde86d71b6320f153a403331cf08835cc7aec7e9dfdf0379b5aa",
         "kind": "working_tree_snapshot"
       }
     }
