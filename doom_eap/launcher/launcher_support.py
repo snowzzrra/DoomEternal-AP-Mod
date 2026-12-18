@@ -178,6 +178,9 @@ def append_launcher_log(text: str, *, paths=None) -> None:
     try:
         if log_path.is_file() and log_path.stat().st_size >= 4 * 1024 * 1024:
             log_path.replace(log_path.with_name("launcher.previous.log"))
+    except OSError:
+        logging.getLogger(__name__).debug("Launcher log rotation failed", exc_info=True)
+    try:
         with log_path.open("a", encoding="utf-8") as stream:
             stream.write(f"[{stamp}] INFO {line}\n")
     except OSError:

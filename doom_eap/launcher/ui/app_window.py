@@ -1158,6 +1158,7 @@ class LauncherUI(QMainWindow):
         if kind in {"connected", "connecting", "disconnected"}:
             self._clear_pending_confirmations()
             self._capability_request = None
+            self._last_ammo_refill_balance = None
         if kind == "connected":
             data = event["slot_data"]
             room = RoomKey(event["seed_name"], event["team"], event["slot"], data["native_generation_fingerprint"])
@@ -1171,6 +1172,7 @@ class LauncherUI(QMainWindow):
             self.items_view.presenter = self.items_presenter
             self.items_view.render()
         elif self._items_offline_event(kind) and self.items_presenter.model.room:
+            self._items_due = 0.0
             self.items_presenter.activate(self.items_presenter.model.room, online=False)
             self.items_view.render()
 
@@ -1213,28 +1215,39 @@ class LauncherUI(QMainWindow):
             self._present_delivery_progress(event)
             return True
         if isinstance(event, ItemsSnapshot):
-            if event.query != self.items_presenter.pending:
-                return True
-            followup = self.items_presenter.observe(event)
-            if followup:
-                self._request_items(followup)
-            elif self.items_view.isVisible():
-                self._request_items_capabilities()
-            self.items_view.render()
+            self._present_items_snapshot(event)
             return True
         if isinstance(event, AccountingCapabilityChanged):
-            if event.request_id == self._capability_request:
-                self._capability_request = None
-                previous = self.items_presenter.model
-                self.items_presenter.capabilities(event.room, can_resolve=event.can_resolve, can_spend=event.can_spend)
-                if previous != self.items_presenter.model:
-                    self.items_view.render()
+            self._present_items_capabilities(event)
             return True
         if isinstance(event, ItemResolutionResult):
-            if self.items_view.resolution_result(event.room, event.request_id, ok=event.succeeded):
-                self.items_view.request()
+            if not self.items_view.resolution_result(event.room, event.request_id, ok=event.succeeded):
+                return True
+            if self.items_presenter.pending is not None:
+                self._items_due = 0.0
+            self.items_view.request()
             return True
         return False
+
+    def _present_items_snapshot(self, event):
+        if event.query != self.items_presenter.pending:
+            return
+        followup = self.items_presenter.observe(event)
+        if followup:
+            self._request_items(followup)
+        elif self.items_view.isVisible():
+            self._request_items_capabilities()
+        self.items_view.render()
+
+    def _present_items_capabilities(self, event):
+        if event.request_id != self._capability_request:
+            return
+        self._capability_request = None
+        presenter = self.items_presenter
+        previous = presenter.model
+        presenter.capabilities(event.room, can_resolve=event.can_resolve, can_spend=event.can_spend)
+        if previous != presenter.model:
+            self.items_view.render()
 
     def _stale_resync(self, event):
         return (
@@ -2566,15 +2579,20 @@ class LauncherUI(QMainWindow):
         self.join_button.style().unpolish(self.join_button)
         self.join_button.style().polish(self.join_button)
 
+    def _setup_render_state(self, model):
+        return (model, self._room_connected, self._connection_pending, self.server.text(), self.slot.text(),
+                self.room_event.get("endpoint"), self.room_event.get("slot_name"), self.room_event.get("player_name"),
+                self.session_setup.isHidden(), self.session_setup_action.isHidden(), self.join_button.isEnabled())
+
     def _render_setup_progress(self) -> None:
         model = self._play_presenter.present()
-        state = (model, self._room_connected, self._connection_pending, self.server.text(), self.slot.text(),
-                 self.room_event.get("endpoint"), self.room_event.get("slot_name"), self.room_event.get("player_name"),
-                 self.session_setup.isHidden(), self.session_setup_action.isHidden())
-        if state != getattr(self, "_rendered_setup", None):
+        if self._setup_render_state(model) != getattr(self, "_rendered_setup", None):
             self.play_view.render(model)
             self._render_room_controls()
-            self._rendered_setup = state
+            self._rendered_setup = self._setup_render_state(model)
+        self._render_setup_details(model)
+
+    def _render_setup_details(self, model) -> None:
         if self._installation_request is not None or self._manual_installation_generation is not None:
             return
         if self._close_requested:

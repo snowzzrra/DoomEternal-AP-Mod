@@ -1271,15 +1271,7 @@ class SentinelWeaponPoints:
             response = json.loads(evidence.get("stdout", "{}"))
         except ValueError:
             response = evidence.get("stdout")
-        value = diagnostic_value(response)
-        if isinstance(response, dict) and response.get("result") == "ok":
-            if key[:2] == ("v2", "4"):
-                value = {k: v for k, v in response.items()
-                         if k not in {"callback_sequence", "callback_at_ms", "context_sampled_at_ms"}}
-            elif (key[:2] == ("v2", "41") and response.get("kind") in (1, 3)
-                  and response.get("outcome") in (0, 1) and not response.get("native_exception")
-                  and isinstance(value.get("execution"), dict)):
-                value["execution"] = {k: v for k, v in value["execution"].items() if not k.endswith("_at_ms")}
+        value = _diagnostic_response(key[:2], response)
         signature = json.dumps((evidence.get("predicate"), evidence.get("error"), evidence.get("returncode"),
                                 evidence.get("argv"), value), sort_keys=True)
         now = time.monotonic()
@@ -1453,6 +1445,23 @@ def admission_result(result):
                  state='admitted' if value['state'] == 3 else 'unavailable',
                  accepting_requests=bool(value['flags'] & 2), route_retained=bool(value['flags'] & 1))
     value['native_root'] = wire_text(value['native_root'])
+    return value
+
+
+def _routine_deathlink_response(operation, response):
+    return (operation == ("v2", "41") and response.get("kind") in (1, 3)
+            and response.get("outcome") in (0, 1) and not response.get("native_exception"))
+
+
+def _diagnostic_response(operation, response):
+    value = diagnostic_value(response)
+    if not isinstance(response, dict) or response.get("result") != "ok":
+        return value
+    if operation == ("v2", "4"):
+        return {k: v for k, v in response.items()
+                if k not in {"callback_sequence", "callback_at_ms", "context_sampled_at_ms"}}
+    if _routine_deathlink_response(operation, response) and isinstance(value.get("execution"), dict):
+        value["execution"] = {k: v for k, v in value["execution"].items() if not k.endswith("_at_ms")}
     return value
 
 

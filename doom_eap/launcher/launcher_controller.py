@@ -257,16 +257,20 @@ class LauncherController:
                 pass
         return {}
 
+    def _restore_steam_provider(self) -> None:
+        stored = self._load_config()
+        if STEAM_PROVIDER_FIELDS.isdisjoint(stored):
+            return
+        for key in STEAM_PROVIDER_FIELDS:
+            self.config.pop(key, None)
+            if key in stored:
+                self.config[key] = stored[key]
+
     def _persist_config(self, *, updates=None, discovery=None) -> None:
         temporary = self.config_path.with_suffix(".tmp")
         try:
             with launcher_config_lock(self.config_path):
-                stored = self._load_config()
-                if STEAM_PROVIDER_FIELDS & stored.keys():
-                    for key in STEAM_PROVIDER_FIELDS:
-                        self.config.pop(key, None)
-                        if key in stored:
-                            self.config[key] = stored[key]
+                self._restore_steam_provider()
                 if updates:
                     if "steam_remote_dir" in updates and "steam_id3" not in updates:
                         self.config.pop("steam_id3", None)
