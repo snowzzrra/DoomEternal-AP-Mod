@@ -33,6 +33,7 @@ from doom_eap.launcher.launcher_platform import (
     _dependency_mutex_name,
     _release_windows_mutex,
     detect_doom_processes,
+    is_windows_path_error,
     publish_file,
     require_doom_closed,
     validate_game_root,
@@ -387,6 +388,10 @@ def _defender_detection_error(events, candidates, message):
 
 
 def _core_file_error(path: Path, error: Exception) -> RuntimeError:
+    if is_windows_path_error(error, path):
+        failure = RuntimeError(player_text("launcher.failures", "windows_path_too_long"))
+        failure.code = "windows_path_too_long"
+        return failure
     message = 'Core runtime file could not be read or installed: {value_0}. {value_1}'.format(value_0=f'{path}', value_1=f'{error}')
     if sys.platform != "win32":
         return RuntimeError(message)
@@ -616,6 +621,10 @@ class DependencyManager:
     def _cache_key(spec: DependencySpec) -> str:
         platform = "+".join(sorted(spec.platforms)) or "any"
         return f"{spec.name}-{platform}-{spec.version}-{spec.sha256}"
+
+    def _cache_stage(self, spec, suffix):
+        key = hashlib.sha256(self._cache_key(spec).encode()).hexdigest()[:24]
+        return self.root / f".{key}.{suffix}"
 
     def _destination(self, spec: DependencySpec) -> Path:
         return self.root / self._cache_key(spec)
@@ -916,7 +925,7 @@ class DependencyManager:
         return extracted, executable_relative
 
     def _publish_dependency(self, spec, staged, destination):
-        previous = self.root / f".{self._cache_key(spec)}.previous"
+        previous = self._cache_stage(spec, "previous")
         if previous.exists():
             if previous.is_dir() and not previous.is_symlink():
                 shutil.rmtree(previous)
@@ -993,7 +1002,7 @@ class DependencyManager:
 
                 extracted, executable_relative = self._unpack_dependency(temporary, spec, archive)
 
-                staged = self.root / f".{self._cache_key(spec)}.incoming"
+                staged = self._cache_stage(spec, "incoming")
                 shutil.rmtree(staged, ignore_errors=True)
                 shutil.copytree(extracted, staged)
                 receipt = InstalledDependency(
@@ -1147,6 +1156,8 @@ def _installation_failure(result: AdapterResult, error: Exception, step: str, ev
 
 
 def _injector_failure_message(error: Exception, step: str) -> str:
+    if is_windows_path_error(error):
+        return player_text("launcher.failures", "windows_path_too_long")
     if isinstance(error, InjectorRecoveryRequired):
         return str(error)
     return 'Installation failed at {value_0}: {value_1}: {value_2}'.format(value_0=f'{step}', value_1=f'{type(error).__name__}', value_2=f'{error}')
@@ -1846,8 +1857,8 @@ def _replace_room_mod(mod_zip, destination, candidates, ownership_receipt, manif
         if hashlib.sha256(incoming.read_bytes()).hexdigest() != expected_sha or not zipfile.is_zipfile(incoming):
             raise RuntimeError('Room mod copy verification failed')
         require_doom_closed('publishing a room mod')
-        for candidate in candidates:
-            backup = incoming.with_name(f"{incoming.name}.{candidate.name}.bak")
+        for index, candidate in enumerate(candidates):
+            backup = incoming.with_name(f"{incoming.name}.{index}.bak")
             publish_file(candidate, backup, operation="room_mod_backup")
             backups.append((candidate, backup))
         publish_file(incoming, destination, operation="room_mod_stage")

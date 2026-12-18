@@ -330,6 +330,7 @@
   "launcher.failures.save_directory_not_found": "DoomEAP couldn't find your DOOM Eternal save folder yet. Start DOOM Eternal once from Steam, reach the main menu, close it, then connect again. If your saves are somewhere else, choose GAME FOLDERS → SAVE FOLDER.",
   "launcher.failures.saves": "The save operation failed. Close DOOM Eternal, inspect AP Save backups, and save a support report.",
   "launcher.failures.uninstall": "The room mod could not be removed. Close DOOM Eternal and try again, or save a support report.",
+  "launcher.failures.windows_path_too_long": "A file path is too long for Windows. Enable Win32 long paths (LongPathsEnabled), restart Windows, then try again.",
   "launcher.help.advanced": "Advanced ▸",
   "launcher.help.advanced_open": "Advanced ▾",
   "launcher.help.automatic_downloads": "Use automatic downloads",

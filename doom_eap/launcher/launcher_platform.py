@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import difflib
+import errno
 import hashlib
 import json
 import os
@@ -9,6 +10,8 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
+import tempfile
 import time
 import webbrowser
 from collections.abc import Callable, Mapping, Sequence
@@ -70,6 +73,32 @@ class FilePublicationError(OSError):
         # setting errno/filename makes OSError.__str__ discard the detailed message
         if cause is not None:
             self.__cause__ = cause
+
+
+def windows_path_length(path) -> int:
+    return len(os.fsdecode(path).encode("utf-16-le", "surrogatepass")) // 2
+
+
+def _path_limit_exceeded(error, path):
+    number = getattr(error, "cause_errno", getattr(error, "errno", None))
+    winerror = getattr(error, "cause_winerror", getattr(error, "winerror", None))
+    if number != errno.ENOENT and winerror not in (3, 206):
+        return False
+    fields = ("filename", "filename2", "cause_filename", "cause_filename2", "source_path", "destination_path")
+    paths = (path, *(getattr(error, field, None) for field in fields))
+    return any(windows_path_length(name) >= 260 for name in paths if name)
+
+
+def is_windows_path_error(error, path=None):
+    if sys.platform != "win32":
+        return False
+    seen = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        if _path_limit_exceeded(error, path):
+            return True
+        error = getattr(error, "__cause__", None)
+    return False
 
 
 def _is_transient_windows_publish_error(error: OSError) -> bool:
@@ -1488,9 +1517,10 @@ def resolve_doom_config_path(config: Mapping[str, object]) -> Path | None:
 
 def _atomic_write_bytes(path: Path, content: bytes) -> None:
     path = path.resolve()
-    temporary = path.with_name(f".{path.name}.doomeap_{os.getpid()}_{hashlib.sha256(content).hexdigest()[:8]}.tmp")
+    handle = tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False)
+    temporary = Path(handle.name)
     try:
-        with open(temporary, "wb") as handle:
+        with handle:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())

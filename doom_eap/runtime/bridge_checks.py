@@ -47,6 +47,7 @@ from doom_eap.runtime.observers import (
     RuntimeLifecycle,
     ignore,
     quarantine_malformed_event,
+    quarantine_name,
     read_map_event,
 )
 
@@ -169,7 +170,7 @@ def quarantine_event_file(path, old_state_key=None, new_state_key=None, reason="
     dest_dir = quarantine_base / timestamp_folder
     dest_dir.mkdir(parents=True, exist_ok=True)
 
-    dest_path = dest_dir / path.name
+    dest_path = dest_dir / quarantine_name(path)
     try:
         mtime_ns = path.stat().st_mtime_ns
     except OSError:
@@ -188,7 +189,7 @@ def quarantine_event_file(path, old_state_key=None, new_state_key=None, reason="
 
     try:
         shutil.move(str(path), str(dest_path))
-        meta_path = dest_dir / f"{path.name}.meta.json"
+        meta_path = dest_dir / f"{dest_path.name}.meta.json"
         meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
         bridge_config.logger.warning(
             "[Quarantine] Quarantined event file %s -> %s (reason: %s, location_id: %s)",

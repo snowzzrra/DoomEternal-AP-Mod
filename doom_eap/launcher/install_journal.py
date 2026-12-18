@@ -13,7 +13,7 @@ import time
 from enum import Enum
 from pathlib import Path
 
-from doom_eap.launcher.launcher_platform import _atomic_write_bytes, publish_file
+from doom_eap.launcher.launcher_platform import _atomic_write_bytes, publish_file, windows_path_length
 from doom_eap.launcher.ui.strings import text as player_text
 
 
@@ -62,8 +62,19 @@ def checked_path(path: Path) -> Path:
     return path.resolve()
 
 
+def _checked_backup(path: Path) -> Path:
+    # keep the extended prefix out of the journal
+    name = str(path)
+    if os.name == "nt" and windows_path_length(path) >= 240 and not name.startswith(("\\\\?\\", "\\\\.\\")):
+        if name.startswith("\\\\"):
+            name = "UNC\\" + name[2:]
+        path = Path("\\\\?\\" + name)
+    return checked_path(path)
+
+
 class InstallJournal:
     DIRECTORY = ".doomeap-installation"
+    KEY_LENGTH = 24
 
     def __init__(self, root: Path, external_paths: tuple[Path, ...] = ()):
         self.root = checked_path(root)
@@ -104,7 +115,7 @@ class InstallJournal:
             self._check_hashes(entry)
             self._allow_external_recovery(entry, document["transaction_id"])
             target = self._target(entry["path"])
-            if entry["backup"] != str(self._local_directory(target, document["transaction_id"]) / entry["key"]):
+            if entry["backup"] != str(self._backup_path(target, document["transaction_id"], entry["key"])):
                 raise ValueError('installation backup path')
 
     @staticmethod
@@ -145,7 +156,7 @@ class InstallJournal:
         target = checked_path(Path(entry["path"]))
         if target.is_relative_to(self.root):
             return
-        marker = checked_path(self._local_directory(target, token) / (entry["key"] + ".json"))
+        marker = _checked_backup(self._backup_path(target, token, entry["key"]).with_suffix(".json"))
         record = json.loads(marker.read_text(encoding="utf-8"))
         expected = self._external_intent(entry, token)
         accepted = record.pop("accepted")
@@ -165,7 +176,7 @@ class InstallJournal:
     def _save_external_intent(self, entry):
         target = Path(entry["path"])
         if not target.is_relative_to(self.root):
-            marker = checked_path(Path(entry["backup"]).with_suffix(".json"))
+            marker = _checked_backup(Path(entry["backup"]).with_suffix(".json"))
             _atomic_write_bytes(marker, json.dumps(self._external_intent(entry, self.transaction_id)).encode())
 
     def _check_header(self, document: dict) -> None:
@@ -185,7 +196,8 @@ class InstallJournal:
         for digest in (entry["before"], *entry["accepted"]):
             if digest is not None and (len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest)):
                 raise ValueError('installation file hash')
-        if entry["key"] != hashlib.sha256(entry["path"].encode()).hexdigest():
+        digest = hashlib.sha256(entry["path"].encode()).hexdigest()
+        if entry["key"] not in (digest, digest[:InstallJournal.KEY_LENGTH]):
             raise ValueError('installation file key')
 
     def _target(self, value: str) -> Path:
@@ -199,10 +211,11 @@ class InstallJournal:
     def include_paths(self, paths: tuple[Path, ...]) -> None:
         self.external_paths += tuple(checked_path(path) for path in paths if path not in self.external_paths)
 
-    def _local_directory(self, target: Path, token: str) -> Path:
+    def _backup_path(self, target: Path, token: str, key: str) -> Path:
         if target.is_relative_to(self.root):
-            return self.directory / token
-        return target.parent / f".doomeap-installation-{token}"
+            return self.directory / token / key
+        prefix = self.DIRECTORY if len(key) == 64 else ".j"
+        return target.parent / f"{prefix}-{token}" / key
 
     def begin(self, identity: dict) -> None:
         self.document = {
@@ -246,9 +259,9 @@ class InstallJournal:
         return entry
 
     def _capture(self, target: Path) -> dict:
-        key = hashlib.sha256(str(target).encode()).hexdigest()
+        key = hashlib.sha256(str(target).encode()).hexdigest()[:self.KEY_LENGTH]
         before = file_digest(target)
-        backup = checked_path(self._local_directory(target, self.transaction_id) / key)
+        backup = checked_path(self._backup_path(target, self.transaction_id, key))
         backup.parent.mkdir(parents=True, exist_ok=True)
         if before is not None:
             with target.open("rb") as source, backup.open("xb") as stream:
@@ -313,7 +326,7 @@ class InstallJournal:
             with tempfile.NamedTemporaryFile(
                 "wb",
                 dir=target.parent,
-                prefix=f".{target.name}.{self.transaction_id}.",
+                prefix=".ap-",
                 suffix=".incoming",
                 delete=False,
             ) as stream:
@@ -353,7 +366,7 @@ class InstallJournal:
                 if entry["before"] is None:
                     target.unlink(missing_ok=True)
                 else:
-                    self.replace_file(target, Path(entry["backup"]), operation="installation_restore")
+                    self.replace_file(target, _checked_backup(Path(entry["backup"])), operation="installation_restore")
             self.transition(InstallPhase.ROLLED_BACK)
         except (OSError, InstallationRecoveryRequired) as error:
             self.transition(
@@ -368,7 +381,7 @@ class InstallJournal:
             target = self._target(entry["path"])
             if file_digest(target) not in entry["accepted"]:
                 raise InstallationRecoveryRequired('externally changed: {value_0}'.format(value_0=f'{target}'), reason_code='game_files_changed')
-            if file_digest(checked_path(Path(entry["backup"]))) != entry["before"]:
+            if file_digest(_checked_backup(Path(entry["backup"]))) != entry["before"]:
                 raise InstallationRecoveryRequired('damaged backup: {value_0}'.format(value_0=f'{target}'), reason_code='damaged_backup')
 
     def cleanup(self) -> None:
@@ -385,9 +398,11 @@ class InstallJournal:
 
     def _cleanup_backup(self, entry: dict) -> Path:
         self._check_hashes(entry)
-        backup = checked_path(Path(entry["backup"]))
-        if backup != self._local_directory(checked_path(Path(entry["path"])), self.transaction_id) / entry["key"]:
+        target = checked_path(Path(entry["path"]))
+        expected = self._backup_path(target, self.transaction_id, entry["key"])
+        if entry["backup"] != str(expected):
             raise InstallationRecoveryRequired('unexpected cleanup path', reason_code='unexpected_cleanup_path')
+        backup = _checked_backup(expected)
         if entry.get("cleanup_complete"):
             return backup
         self._allow_external_recovery(entry, self.transaction_id)

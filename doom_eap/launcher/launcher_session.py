@@ -720,7 +720,7 @@ class APSessionOwner:
         module = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = module
         spec.loader.exec_module(module)
-        backup = self.data_dir.parent / "backups" / "vanilla" / namespace / secrets.token_hex(16)
+        backup = self.data_dir.parent / "backups" / "vanilla" / namespace[:16] / secrets.token_hex(12)
         backup.parent.mkdir(parents=True, exist_ok=True)
         try:
             protection = module.protect(SimpleNamespace(action="prepare", steam_account=account,
@@ -1060,8 +1060,8 @@ class APSessionOwner:
         applied = False
         try:
             epoch_binding = asyncio.run(audit_new_save(ledger, room_key(snapshot), token, archive))
-            for source in sources:
-                target = source.with_name("." + source.name + "-restart-" + token)
+            for index, source in enumerate(sources):
+                target = source.with_name(f".r-{token}-{index}")
                 os.replace(source, target)
                 moved.append((source, target))
             _restart_receipt_state(state, keys, state_key, ledger is not None, default_session_state)

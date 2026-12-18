@@ -221,6 +221,7 @@
   "launcher.failures.save_directory_not_found": "O DoomEAP ainda não encontrou a pasta de saves do DOOM Eternal. Abra o DOOM Eternal uma vez pela Steam, chegue ao menu principal, feche o jogo e conecte de novo. Se seus saves ficam em outro lugar, escolha PASTAS DO JOGO → PASTA DE SAVES.",
   "launcher.failures.saves": "A operação com o save falhou. Feche o DOOM Eternal, confira os backups em Save AP e salve um relatório de suporte.",
   "launcher.failures.uninstall": "Não foi possível remover o mod da sala. Feche o DOOM Eternal e tente novamente ou salve um relatório de suporte.",
+  "launcher.failures.windows_path_too_long": "O caminho de um arquivo é longo demais para o Windows. Ative os caminhos longos do Win32 (LongPathsEnabled), reinicie o Windows e tente novamente.",
   "launcher.help.advanced": "Avançado ▸",
   "launcher.help.advanced_open": "Avançado ▾",
   "launcher.help.automatic_downloads": "Usar downloads automáticos",

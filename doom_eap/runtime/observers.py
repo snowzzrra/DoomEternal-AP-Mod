@@ -531,6 +531,13 @@ def read_map_event(path: Path, marker: str) -> tuple[bool, str, str]:
     return marker in contents, contents, digest
 
 
+def quarantine_name(path: Path) -> str:
+    name = path.name.encode("utf-16-le", "surrogatepass")
+    if len(name) <= 2 * 96:
+        return path.name
+    return hashlib.sha256(name).hexdigest()[:24]
+
+
 def quarantine_malformed_event(
     path: Path,
     *,
@@ -541,7 +548,7 @@ def quarantine_malformed_event(
 ) -> tuple[Path, Path]:
     failed = quarantine_root / "failed"
     failed.mkdir(parents=True, exist_ok=True)
-    stem = f"{int(time.time_ns())}_{sha256[:12]}_{path.name}"
+    stem = f"{int(time.time_ns())}_{sha256[:12]}_{quarantine_name(path)}"
     quarantined = failed / stem
     metadata = failed / f"{stem}.json"
     try:

@@ -39,6 +39,7 @@ from doom_eap.launcher.launcher_platform import (
     WINDOWS_MANUAL_INSTALL_GUIDE_URL,
     SteamLaunchOptionsManager,
     cleanup_stale_doom_config_bind,
+    is_windows_path_error,
     publish_file,
     require_doom_closed,
 )
@@ -99,11 +100,18 @@ def classify_setup_failure(error: BaseException, *, phase: str = "") -> str:
     return "game_setup"
 
 
+def _setup_failure_code(error):
+    if is_windows_path_error(error):
+        return "windows_path_too_long"
+    return error.get("code") if isinstance(error, dict) else getattr(error, "code", None)
+
+
 def specific_setup_failure_message(error):
-    code = error.get("code") if isinstance(error, dict) else getattr(error, "code", None)
+    code = _setup_failure_code(error)
     if code == "checkpoint_recovery_blocked":
         code = "ap_save_prep_failed"
-    if code in ("process_identity_unknown", "game_running", "ap_save_prep_failed", "steam_save_provider_required"):
+    if code in ("process_identity_unknown", "game_running", "ap_save_prep_failed", "steam_save_provider_required",
+                "windows_path_too_long"):
         return player_text("launcher.failures", code)
     if code == "config_publish_failed":
         path = error.get("destination_path") if isinstance(error, dict) else error.destination_path
@@ -178,9 +186,11 @@ def setup_failure_payload(error: BaseException, *, phase: str = "") -> dict[str,
         return _slot_admission_failure_payload(error, phase)
     raw_message = _error_message(error)
     failure_domain = classify_setup_failure(error, phase=phase)
-    code = getattr(error, "code", None)
+    code = _setup_failure_code(error)
     tool_unavailable = code == "mod_building_tool_unavailable"
     recovery_action, user_title, user_message, user_action = _failure_player_fields(failure_domain, code, tool_unavailable, raw_message, error)
+    if code == "windows_path_too_long":
+        user_message = player_text("launcher.failures", "windows_path_too_long")
     return {
         "error_type": type(error).__name__,
         "message": raw_message,
@@ -700,17 +710,15 @@ class IntegratedLaunchWorkflow:
     ):
         manager = DependencyManager(self.state_dir / "dependencies")
         if self.platform_name == "windows":
-            local_key = "eternal_mod_injector_archive"
-            local_value = (
-                config.get(local_key)
-                or config.get("eternal_mod_injector_zip")
-                or config.get("eternal_mod_manager_archive")
-                or config.get("eternal_mod_manager_zip")
-            )
+            keys = ("eternal_mod_injector_archive", "eternal_mod_injector_zip",
+                    "eternal_mod_manager_archive", "eternal_mod_manager_zip")
+            local_value = next((config[key] for key in keys if config.get(key)), None)
             local_artifact = Path(str(local_value)).expanduser() if local_value else None
             try:
                 dependency = self._acquire(manager, WINDOWS_MOD_INJECTOR, local_artifact)
             except (OSError, RuntimeError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as error:
+                if is_windows_path_error(error):
+                    raise
                 return (
                     AdapterResult(
                         state="manual_install_required",
@@ -1456,7 +1464,7 @@ class IntegratedLaunchWorkflow:
             self.check_cancelled()
             quarantine_dir = self.state_dir / "uninstall-quarantine"
             quarantine_dir.mkdir(parents=True, exist_ok=True)
-            quarantine = quarantine_dir / f"{staged.name}.{time.time_ns()}.zip"
+            quarantine = quarantine_dir / f"{expected_sha256[:24]}.{time.time_ns()}.zip"
 
             temporary = self._record_uninstall_attention(receipt, quarantine, receipt_path)
 
