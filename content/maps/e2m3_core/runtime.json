@@ -71,7 +71,13 @@
       "order": 34,
       "strategy": "unlockable_record",
       "category": "mission_challenges",
-      "mission_key": "e2m3"
+      "mission_key": "e2m3",
+      "enemy_targets": {
+        "species": [
+          "mancubus"
+        ],
+        "minimum": 3
+      }
     },
     {
       "name": "Mars Core - Mission Challenge - Lock and Key",

@@ -5,6 +5,7 @@ import json
 import math
 import re
 import struct
+from collections import Counter
 from fractions import Fraction
 from importlib.resources import files
 
@@ -282,10 +283,14 @@ def _revision_one_bodies_draws(budget, draw_key, eligible, individual, seed, sel
 def _legacy_phase_roster(candidates, key, seed, settings, sources, stage_count, stage_index):
     roster = [source for source in sources for _ in range(source["logical_count"])]
     _random_for(seed, key, "positions").shuffle(roster)
-    fixed = ((len(roster) * settings["count_multiplier"] + 99) // 100
+    reserved = settings.get('_challenge_counts', {}).get(key[1], 0)
+    fixed = (max(0, ((len(roster) + reserved) * settings["count_multiplier"] + 99) // 100 - reserved)
              if settings["count_mode"] == "multiplier" else None)
     selected = settings if fixed is not None else {**settings, "weights": _density_weights(
         settings, candidates, seed=seed, phase=key, stage_index=stage_index, stage_count=stage_count)}
+    if fixed is not None and (drawn := settings.get('_challenge_draws')):
+        from .native_enemy_balance import repetition_weights
+        selected = {**settings, 'weights': repetition_weights(candidates, drawn, settings)}
     shared = sample_species(selected, candidates, seed=seed, instance_key=[key, "group"])
     return fixed, roster, selected, shared
 
@@ -377,9 +382,11 @@ def _phase_roster(key, revision, seed, settings, sources, supply_sources):
         roster = [source for source in sources for _ in range(source['logical_count'])]
         density_draw = _random_for(seed, key, 'density')
         expandable = [source for source in roster if source['id'] not in supply_sources] if revision >= 9 else roster
-        count, remainder = divmod(len(expandable) * max(100, settings['density']), 100)
+        reserved = settings.get('_challenge_counts', {}).get(key[1], 0) if expandable else 0
+        base = len(expandable) + reserved
+        count, remainder = divmod(base * max(100, settings['density']), 100)
         count += density_draw.randrange(100) < remainder
-        roster += density_draw.choices(expandable, k=count - len(expandable))
+        roster += density_draw.choices(expandable, k=count - base)
     else:
         roster = [source for source in sources
                   for _ in range((source['logical_count'] * max(100, settings['density']) + 99) // 100)]
@@ -544,7 +551,7 @@ def _phase_bodies(sources, candidates, settings, intensity, *, seed, key, catalo
     attribute_groups, cost_scales, representatives = _attribute_cost_profiles(candidates, revision, settings)
     fodder_slots = _phase_fodder_slots(candidates, catalog, key, revision, roster, seed, sources, supply_sources)
     remaining = target * len(roster)
-    drawn = {}
+    drawn = Counter(settings.get('_challenge_draws'))
     shared = None
     for ordinal, source in enumerate(roster):
         draw_key = [key, ordinal]
@@ -1091,6 +1098,19 @@ def _native_phases_origins(origins, phases, revision):
             phases.setdefault(phase, []).append(source)
 
 
+def _challenge_supply(origins, seed):
+    draws, counts = Counter(), Counter()
+    for source in origins:
+        if not (pool := source.get('challenge_species')):
+            continue
+        phase = source.get('wave', source.get('phase', source['id']))
+        counts[phase] += source['logical_count']
+        draw = _random_for(seed, source['id'], 'vanilla_pool')
+        for _ in range(source['logical_count']):
+            draws[draw.choice(pool)] += 1
+    return draws, counts
+
+
 def _native_phases(origins, phases, revision):
     _native_phases_origins(origins, phases, revision)
     wave_order = {}
@@ -1334,6 +1354,7 @@ def _build_native_stage(campaign, campaign_stage_count, catalog, combat_costs, c
     settings = {**enemies, "special_limits": limits}
     candidates = _stage_candidates(catalog, enemies, limits)
     origins, phases, supplies = _build_native_stage_inactive(candidates, catalog, map_key, revision, vanilla_balance)
+    settings['_challenge_draws'], settings['_challenge_counts'] = _challenge_supply(origins, seed)
     wave_order = _native_phases(origins, phases, revision)
     phase_bodies = {}
     phase_progression = {}

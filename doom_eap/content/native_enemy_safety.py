@@ -46,7 +46,8 @@ def _preserve_challenge_sources_profile(catalog, load_vanilla_profiles, map_key,
              and encounter['id'] in profile['primary_encounters']
              for slot in encounter['slots'] if not slot['renewable']}
     preserved = _preserve_challenge_sources_preserved(origins, slots, targets)
-    return [{**source, 'protected_reason': 'challenge enemy supply'} if source['id'] in preserved else source
+    return [{**source, 'protected_reason': 'challenge enemy supply', 'vanilla_passthrough': True,
+             'challenge_species': slots[source['id']]['species']} if source['id'] in preserved else source
             for source in origins]
 
 

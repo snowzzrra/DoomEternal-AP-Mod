@@ -808,8 +808,18 @@ def _tracker_options(options):
         _require(type(options[name]) is dict, f"tracker_options.{name} must be an object")
 
 
+def _room_catalog_digest(data, catalog):
+    if (data.compatibility.apworld_version in ("0.8.0", "0.8.1")
+            and data.identity.catalog_digest == "a6abe1cd68e66283624e5a622e4e11e769986bce2fc61c8257d4f353ee612dd9"):
+        additions = {"ARC Complex - Mission Challenge - Solitary Confinement",
+                     "Mars Core - Mission Challenge - Disarmament"}
+        targets = [row for row in catalog["challenge_enemy_targets"] if row["name"] not in additions]
+        catalog = {**catalog, "challenge_enemy_targets": targets}
+    return catalog_digest(catalog)
+
+
 def _digests(data, raw, catalog, placements):
-    pairs = [("catalog", data.identity.catalog_digest, catalog_digest(catalog)),
+    pairs = [("catalog", data.identity.catalog_digest, _room_catalog_digest(data, catalog)),
              ("recipes", data.identity.recipe_digest, recipe_digest(raw["recipes"])),
              ("generation", data.native_generation_fingerprint, generation_fingerprint(raw))]
     if placements is not None:

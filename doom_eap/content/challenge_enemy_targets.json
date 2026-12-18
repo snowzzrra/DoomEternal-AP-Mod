@@ -49,6 +49,22 @@
     "minimum": 3
   },
   {
+    "name": "ARC Complex - Mission Challenge - Solitary Confinement",
+    "map_key": "e2m2_base",
+    "species": [
+      "revenant"
+    ],
+    "minimum": 1
+  },
+  {
+    "name": "Mars Core - Mission Challenge - Disarmament",
+    "map_key": "e2m3_core",
+    "species": [
+      "mancubus"
+    ],
+    "minimum": 3
+  },
+  {
     "name": "Taras Nabad - Mission Challenge - Painkiller",
     "map_key": "e3m1_slayer",
     "species": [

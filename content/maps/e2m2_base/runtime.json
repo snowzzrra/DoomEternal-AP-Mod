@@ -100,7 +100,13 @@
       "order": 32,
       "strategy": "unlockable_record",
       "category": "mission_challenges",
-      "mission_key": "e2m2"
+      "mission_key": "e2m2",
+      "enemy_targets": {
+        "species": [
+          "revenant"
+        ],
+        "minimum": 1
+      }
     },
     {
       "name": "ARC Complex - All Mission Challenges Completed",

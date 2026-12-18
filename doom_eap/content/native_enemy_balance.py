@@ -345,12 +345,12 @@ def _volume(settings):
         settings['count_mode'] == 'multiplier' else 100), 10000)
 
 
-def _passthrough_budget(sources, catalog, *, seed, renewable):
+def _passthrough_budget(sources, catalog, *, seed, renewable, mobile=False):
     slots = [dict(source_id=source['id'], count=source['logical_count'],
                   maximum_emissions=source['maximum_emissions'],
                   renewable=_renewable(source), species=source_species(source, catalog))
              for source in sources if source.get('vanilla_stationary') or source.get('vanilla_passthrough')]
-    return _native_budget({'slots': slots}, seed=seed, renewable=renewable)
+    return _native_budget({'slots': slots}, seed=seed, renewable=renewable, mobile=mobile)
 
 
 def _modified_budget(counts, factor, total):
@@ -544,8 +544,12 @@ def _draw_bodies_fitting(category, cost_budget, eligible, item, mobile, reserved
     return eligible
 
 
+def repetition_weights(eligible, drawn, settings):
+    return {species: max(1, settings['weights'][species] * 100 // (1 + drawn[species])) for species in eligible}
+
+
 def _draw_bodies_weights(budget, category, cost_budget, drawn, eligible, settings, vary_cost):
-    weights = {species: max(1, settings['weights'][species] * 100 // (1 + drawn[species])) for species in eligible}
+    weights = repetition_weights(eligible, drawn, settings)
     if vary_cost and cost_budget and cost_budget.get(category):
         average = cost_budget[category] / max(1, budget[category])
         weights = {species: max(1, round(weight * min(BASE_COMBAT_COST[species], average) /
@@ -685,7 +689,9 @@ def _mobile_special_limits(limits, map_peak, mobile, settings):
         limits['marauder'] = max(limits['marauder'], limits['archvile'], map_peak['specials'].get('armored_baron', 0))
         limits['archvile'] = max(limits['archvile'], limits['marauder'])
         limits['spirit'] = max(map_peak['specials'].get(name, 0) for name in ('spirit', 'buff_pod', 'zombie_t1_screecher'))
-        settings.update(stage_special_caps=map_peak['specials'], _drawn=Counter())
+        settings['stage_special_caps'] = map_peak['specials']
+    if mobile == 2 or settings.get('_challenge_draws'):
+        settings['_drawn'] = Counter(settings.get('_challenge_draws'))
 
 
 def _stage_intensity_factor(settings, stage_count, stage_index):
@@ -914,7 +920,9 @@ def _draw_library_sources(candidates, catalog, hitpoints, map_key, map_peak, mob
         allocated, budget, count, population = _draw_library_sources_population(catalog, map_peak, mobile, reports, settings, source)
         allocated['fodder'] += count - sum(allocated.values())
         made, _ = _draw_bodies([source], {source['id']: count}, allocated,
-            seed=seed, key=[map_key, source['id'], 'library'], settings={**settings, '_drawn': Counter()} if mobile == 2 else settings, catalog=catalog,
+            seed=seed, key=[map_key, source['id'], 'library'],
+            settings={**settings, '_drawn': Counter(settings.get('_challenge_draws'))} if mobile == 2 else settings,
+            catalog=catalog,
             candidates=candidates, supplies=supplies, population=population,
             stage_index=stage_index, stage_count=stage_count, hitpoints=hitpoints, renewable=True,
             cost_budget={category: sum(BASE_COMBAT_COST[name] for name in source_species(source, catalog)) * count
@@ -945,12 +953,20 @@ def _draw_finite_reference_finite(sources):
 
 def _draw_finite_reference(candidates, catalog, chosen, factor, finite_supply, hitpoints, map_key, mobile, opening, population, recipe_revision, result, seed, settings, sources, stage_count, stage_index, supplies, variant):
     finite, renewable = _draw_finite_reference_finite(sources)
-    native_finite = _passthrough_budget(sources, catalog, seed=seed, renewable=False)
+    has_challenge = any('challenge_species' in source for source in sources)
+    native_finite = _passthrough_budget(sources, catalog, seed=seed, renewable=False,
+                                        mobile=mobile if has_challenge else False)
     native_renewable = _passthrough_budget(sources, catalog, seed=seed, renewable=True)
     wanted = _native_budget(chosen, seed=seed, renewable=False, mobile=mobile)
     random_wanted = Counter({key: max(0, value - native_finite[key]) for key, value in wanted.items()
                              if key != 'stationary'})
-    target = round(sum(random_wanted.values()) * _volume(settings))
+    if has_challenge:
+        total = round((wanted.total() - wanted['stationary']) * _volume(settings))
+        target = max(0, total - (native_finite.total() - native_finite['stationary']))
+        credited = native_finite
+    else:
+        target = round(sum(random_wanted.values()) * _volume(settings))
+        credited = {key: min(value, wanted[key]) for key, value in native_finite.items()}
     counts, emitted = _allocate_counts(finite, target)
     desired = _modified_budget(random_wanted, factor, target)
     cost_budget = _cost_budget(chosen, desired, seed=seed, renewable=False, candidates=candidates, mobile=mobile)
@@ -963,7 +979,7 @@ def _draw_finite_reference(candidates, catalog, chosen, factor, finite_supply, h
     actual_cost = _body_costs(finite, made, renewable=False, mobile=mobile)
     result.update(made)
     actual.update(native_finite)
-    desired.update({key: min(value, wanted[key]) for key, value in native_finite.items()})
+    desired.update(credited)
     desired['stationary'] = wanted['stationary']
     return actual, actual_cost, cost_budget, desired, emitted, encounter_settings, finite, native_renewable, renewable, target, wanted
 

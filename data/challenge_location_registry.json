@@ -532,6 +532,12 @@
         "path": "unlockable/mission_challenge/e2m2/challenge_3.decl",
         "sha256": "a347e0f4e9665e5eb0e1400f96df2f9af06f13678948c475114bb2aea4af709d"
       },
+      "enemy_targets": {
+        "minimum": 1,
+        "species": [
+          "revenant"
+        ]
+      },
       "location_id": 7770246,
       "mission_key": "e2m2",
       "name": "ARC Complex - Mission Challenge - Solitary Confinement",
@@ -592,6 +598,12 @@
         "display_name_key": "#str_decl_challenges_e2m3_index2_title_2_GHOST53264",
         "path": "unlockable/mission_challenge/e2m3/challenge_2.decl",
         "sha256": "fdb2a60ce10d86d06f027f71ea6cddc9f7464bb112a13a58ecff79912b6a9215"
+      },
+      "enemy_targets": {
+        "minimum": 3,
+        "species": [
+          "mancubus"
+        ]
       },
       "location_id": 7770286,
       "mission_key": "e2m3",
