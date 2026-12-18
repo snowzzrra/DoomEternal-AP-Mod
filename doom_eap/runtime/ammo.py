@@ -163,7 +163,8 @@ class LedgerAmmoRefill:
         totals = await self.ledger.ammo_totals(self.room)
         updated = replace(totals, credited=max(totals.credited, received),
                           consumed=max(totals.consumed, consumed), discarded=max(totals.discarded, discarded))
-        await self.delivery.ammo(totals=updated)
+        if updated != totals:
+            await self.delivery.ammo(totals=updated)
         return updated
 
     async def _reserve(self, kind, amount, scope):

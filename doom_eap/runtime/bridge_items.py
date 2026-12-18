@@ -520,6 +520,7 @@ class ItemRuntime:
         self._bind_delivery_backend()
 
     def initialize_item_state(self, slot_data):
+        self._last_history = None
         self.ctx.reset_room_session_authority("initialize_item_state")
         if self.ctx._item_state_error:
             self._block_item_state(self.ctx._item_state_error)
@@ -697,8 +698,7 @@ class ItemRuntime:
             self.ctx.items_received,
             self.items_processed,
         )
-        bridge_config.log_item_event(
-            "ITEM_HISTORY_COMPATIBILITY",
+        history = dict(
             status="compatible" if compatible else "incompatible",
             reason=detail,
             boundary=self.items_processed,
@@ -708,6 +708,9 @@ class ItemRuntime:
             bridge_revision=bridge_config.BRIDGE_REVISION,
             mapping_revision=bridge_config.ITEM_MAPPING_REVISION,
         )
+        if history != getattr(self, "_last_history", None):
+            bridge_config.log_item_event("ITEM_HISTORY_COMPATIBILITY", **history)
+            self._last_history = history
         if not compatible:
             blocked = {
                 "reason": "history_incompatible",

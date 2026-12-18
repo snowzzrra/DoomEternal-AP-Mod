@@ -63,6 +63,8 @@ struct CorePreflightResult {
     std::vector<std::string> protonSignals;
 };
 
+void RotateClientLog();
+
 void LogDebug(const std::string& message) {
     SYSTEMTIME now = {};
     GetLocalTime(&now);
@@ -75,6 +77,11 @@ void LogDebug(const std::string& message) {
         now.wHour, now.wMinute, now.wSecond, now.wMilliseconds
     );
     printf("[%s] %s\n", timestamp, message.c_str());
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+    if (GetFileAttributesExA("base\\ap_client.log", GetFileExInfoStandard, &info)
+            && (info.nFileSizeHigh || info.nFileSizeLow >= 4 * 1024 * 1024)) {
+        RotateClientLog();
+    }
     FILE* file = fopen("base\\ap_client.log", "a");
     if (file) {
         fprintf(file, "[%s] %s\n", timestamp, message.c_str());
@@ -87,11 +94,7 @@ void LogDebug(const std::string& message) {
 void RotateClientLog() {
     const char* current = "base\\ap_client.log";
     const char* previous = "base\\ap_client.previous.log";
-    DeleteFileA(previous);
     MoveFileExA(current, previous, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-    if (FILE* file = fopen(current, "wb")) {
-        fclose(file);
-    }
 }
 
 
@@ -936,16 +939,37 @@ private:
         return contents;
     }
 
+    static bool RefreshUnchangedEvidence(const std::string& contents) {
+        std::string previous(contents.size(), '\0');
+        HANDLE file = CreateFileA(kGameplaySaveEvidencePath, GENERIC_READ | FILE_WRITE_ATTRIBUTES,
+            FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return false;
+        LARGE_INTEGER size{};
+        DWORD read = 0;
+        bool same = GetFileSizeEx(file, &size) && size.QuadPart == static_cast<LONGLONG>(contents.size())
+            && ReadFile(file, previous.data(), static_cast<DWORD>(previous.size()), &read, nullptr)
+            && read == previous.size() && previous == contents;
+        if (same) {
+            // the bridge checks the proof timestamp against its own start time
+            FILETIME now{};
+            GetSystemTimeAsFileTime(&now);
+            same = SetFileTime(file, nullptr, nullptr, &now) != FALSE;
+        }
+        CloseHandle(file);
+        return same;
+    }
+
     void WriteGameplayEvidence(
         const std::optional<SaveSnapshot>& snapshot,
         bool provisional = false
     ) {
+        const std::string contents = GameplayEvidence(snapshot, provisional);
+        if (RefreshUnchangedEvidence(contents)) return;
         const std::string temporaryPath = std::string(kGameplaySaveEvidencePath) + ".tmp";
         FILE* output = fopen(temporaryPath.c_str(), "wb");
         if (!output) {
             return;
         }
-        const std::string contents = GameplayEvidence(snapshot, provisional);
         fwrite(contents.data(), 1, contents.size(), output);
         fflush(output);
         const int handle = _fileno(output);
@@ -1231,7 +1255,7 @@ struct RpcWaitDiagnostics {
         const DWORD now = GetTickCount();
         if (transition || now >= nextSummary) {
             Log(transition ? "transition" : "periodic", probe);
-            nextSummary = now + 5000;
+            nextSummary = now + 60000;
             last = current;
         }
     }

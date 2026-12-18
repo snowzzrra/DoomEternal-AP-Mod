@@ -176,6 +176,8 @@ def append_launcher_log(text: str, *, paths=None) -> None:
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     line = _sanitize_support_text(text).replace("\r", " ").replace("\n", " ").strip()
     try:
+        if log_path.is_file() and log_path.stat().st_size >= 4 * 1024 * 1024:
+            log_path.replace(log_path.with_name("launcher.previous.log"))
         with log_path.open("a", encoding="utf-8") as stream:
             stream.write(f"[{stamp}] INFO {line}\n")
     except OSError:

@@ -275,7 +275,10 @@ class LauncherController:
                     self._discover_steam_remote(discovery)
                     self.config.update(discovery)
                 self.config.pop("password", None)
-                temporary.write_text(json.dumps(self.config, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+                payload = json.dumps(self.config, indent=2, sort_keys=True) + '\n'
+                if self.config_path.is_file() and self.config_path.read_text(encoding='utf-8') == payload:
+                    return
+                temporary.write_text(payload, encoding='utf-8')
                 publish_file(temporary, self.config_path, operation="launcher_config_publish")
         except OSError as error:
             error.code = "config_publish_failed"

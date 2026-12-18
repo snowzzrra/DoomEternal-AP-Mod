@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from doom_eap.contracts.receipt_delivery import SUPPORT_RUNE_IDS
@@ -340,14 +341,12 @@ def start_bridge_logger(path=None):
             logger.removeHandler(handler)
             handler.close()
     try:
-        previous.unlink(missing_ok=True)
         if target.exists():
             target.replace(previous)
     except OSError:
-        # Logging must not prevent a client connection when a host filesystem
-        # momentarily refuses a rename.
         pass
-    handler = logging.FileHandler(target, mode="w", encoding="utf-8")
+    handler = RotatingFileHandler(target, maxBytes=8 * 1024 * 1024, backupCount=1, encoding="utf-8")
+    handler.namer = lambda _: str(previous)
     handler.setLevel(logging.DEBUG)
     handler.setFormatter(
         logging.Formatter(

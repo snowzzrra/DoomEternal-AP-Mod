@@ -35,6 +35,15 @@ from .launcher_platform import require_steam_remote
 from .ui.strings import checkpoint_blocked
 
 
+def open_session_log(path):
+    if path.is_file() and path.stat().st_size >= 4 * 1024 * 1024:
+        try:
+            path.replace(path.with_suffix(".previous.log"))
+        except OSError:
+            logging.getLogger(__name__).warning("Session log rotation failed", exc_info=True)
+    return path.open("ab")
+
+
 def _death_policy_line(slot_data):
     policy = slot_data.get("runtime", {}).get("difficulty", {}).get("death_policy", "normal")
     return "death_policy=restart_stage\n" if policy == "restart_stage" else ""
@@ -342,7 +351,7 @@ class _ProtonSessionOwner:
             "wineprefix": environment["WINEPREFIX"], "steam_install": environment["STEAM_COMPAT_CLIENT_INSTALL_PATH"]}
         converted = self._windows_session_config(config, windows_path)
         self.state_dir.mkdir(parents=True, exist_ok=True)
-        with (self.state_dir / "session_supervisor.log").open("ab") as log:
+        with open_session_log(self.state_dir / "session_supervisor.log") as log:
             self._game_observed = False
             self._next_process_query = 0
             self._channel_failure = None

@@ -1261,16 +1261,27 @@ class SentinelWeaponPoints:
             self._runner.close()
             self._runner = self._transport = None
 
-    def _diagnose(self, evidence):
+    def _diagnose(self, evidence, channel=""):
         if not self.diagnostic:
             return
         key = (evidence["stage"], evidence["operation"])
+        if channel:
+            key += (channel,)
         try:
             response = json.loads(evidence.get("stdout", "{}"))
         except ValueError:
             response = evidence.get("stdout")
+        value = diagnostic_value(response)
+        if isinstance(response, dict) and response.get("result") == "ok":
+            if key[:2] == ("v2", "4"):
+                value = {k: v for k, v in response.items()
+                         if k not in {"callback_sequence", "callback_at_ms", "context_sampled_at_ms"}}
+            elif (key[:2] == ("v2", "41") and response.get("kind") in (1, 3)
+                  and response.get("outcome") in (0, 1) and not response.get("native_exception")
+                  and isinstance(value.get("execution"), dict)):
+                value["execution"] = {k: v for k, v in value["execution"].items() if not k.endswith("_at_ms")}
         signature = json.dumps((evidence.get("predicate"), evidence.get("error"), evidence.get("returncode"),
-                                evidence.get("argv"), diagnostic_value(response)), sort_keys=True)
+                                evidence.get("argv"), value), sort_keys=True)
         now = time.monotonic()
         previous = self._diagnostic_signatures.get(key)
         if previous is None or previous["signature"] != signature:
@@ -1280,6 +1291,7 @@ class SentinelWeaponPoints:
         previous.update(last_seen=now, count=previous["count"] + 1)
         if now - previous["emitted_at"] >= 60:
             self.diagnostic({"stage": key[0], "operation": key[1], "summary": "unchanged",
+                "channel": channel or None,
                 **{field: previous[field] for field in ("first_seen", "last_seen", "count")}})
             previous["emitted_at"] = now
 
@@ -1291,13 +1303,16 @@ class SentinelWeaponPoints:
                 from doom_eap.runtime.bridge_config import windows_path
                 executable = windows_path(self.probe)
             self._transport = NativeTransport((*self.command_prefix, executable), self.pid, env=self.environment)
+        channel = str(tag) if command_type == 41 else ""
+        if command_type == 4 and payload and payload.get("after_event"):
+            channel = "cursor"
         try:
             result = self._runner.run_until_complete(self._request(command_type, tag, payload or {}))
         except (TransportError, OSError, TimeoutError, ValueError) as error:
-            self._diagnose(dict(stage='v2', operation=str(command_type), error=str(error), returncode=1))
+            self._diagnose(dict(stage='v2', operation=str(command_type), error=str(error), returncode=1), channel)
             self.close()
             raise WeaponPointsBlocked(f"Sentinel v2 unavailable: {error}") from error
-        self._diagnose(dict(stage='v2', operation=str(command_type), stdout=json.dumps(result), returncode=0))
+        self._diagnose(dict(stage='v2', operation=str(command_type), stdout=json.dumps(result), returncode=0), channel)
         return result
 
     async def _request(self, command_type, tag, payload):
@@ -1468,15 +1483,21 @@ class ClientStateLoadError(RuntimeError):
 
 
 def atomic_write_json(path, state, *, indent=2, sort_keys=True):
+    payload = (json.dumps(state, indent=indent, sort_keys=sort_keys) + "\n").encode("utf-8")
+    try:
+        if path.read_bytes() == payload:
+            return False
+    except FileNotFoundError:
+        pass
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
-        with temporary.open("x", encoding="utf-8", newline="\n") as file:
-            json.dump(state, file, indent=indent, sort_keys=sort_keys)
-            file.write("\n")
+        with temporary.open("xb") as file:
+            file.write(payload)
             file.flush()
             os.fsync(file.fileno())
         os.replace(temporary, path)
+        return True
     finally:
         try:
             temporary.unlink()
@@ -1606,7 +1627,7 @@ class ClientStateStore:
             boundary_before = boundary
         metrics = client_state_metrics(state)
         try:
-            atomic_write_json(self.path, state)
+            written = atomic_write_json(self.path, state)
         except (OSError, TypeError, ValueError) as error:
             self._observe("legacy_commit", state=state, reason=reason, boundary=boundary, success=False)
             self.log_event(
@@ -1616,6 +1637,8 @@ class ClientStateStore:
             )
             raise
         self._observe("legacy_commit", state=state, reason=reason, boundary=boundary, success=True)
+        if not written:
+            return
         self.log_event(
             "ITEM_STATE_SAVE", path=str(self.path.resolve()), reason=reason,
             boundary_before=boundary_before, boundary_after=boundary, success=True,

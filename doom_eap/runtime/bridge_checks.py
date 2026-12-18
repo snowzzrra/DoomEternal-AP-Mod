@@ -340,6 +340,7 @@ class CheckRuntime:
         self._pending_files = None
         self._last_check_status = None
         self._next_check_status = 0.0
+        self._deathlink_pending = None
 
     async def request_support_condump(self):
         link = await self.ctx.items._native_game_link_async()
@@ -387,6 +388,7 @@ class CheckRuntime:
                 result = await self.ctx.items._blocking_native_worker().call(
                     DeathLinkPublication.poll_local, link, session.enabled, session.mode,
                     process=link._process_identity)
+                self._deathlink_pending = None
                 session.set_observation(not bool(result['flags'] & 4096))
                 if result['flags'] & 4096:
                     bridge_config.logger.warning('[DeathLink] Native local queue reports lost observations')
@@ -401,7 +403,10 @@ class CheckRuntime:
                     DeathLinkPublication.ack_local, link, result, process=link._process_identity)
         except (RuntimeError, OSError, ValueError, WebSocketException) as error:
             session.set_observation(False)
-            bridge_config.logger.info('[DeathLink] Native local observation pending: %s', error)
+            pending = (self.ctx.state_key, type(error), str(error))
+            if pending != self._deathlink_pending:
+                self._deathlink_pending = pending
+                bridge_config.logger.info('[DeathLink] Native local observation pending: %s', error)
 
     async def check_game_duration_death(self):
         selected = (await self.ctx.saves.update_save_slot_lifecycle())

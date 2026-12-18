@@ -1771,6 +1771,9 @@ class LaunchWorkflow:
             return path
 
         with client_config_write((previous_base, config.get("doom_base_dir"))):
+            payload = json.dumps(config, indent=2, sort_keys=True) + "\n"
+            if path.is_file() and path.read_text(encoding="utf-8") == payload:
+                return path
             temporary_name: str | None = None
             try:
                 with tempfile.NamedTemporaryFile(
@@ -1782,7 +1785,7 @@ class LaunchWorkflow:
                     delete=False,
                 ) as temporary:
                     temporary_name = temporary.name
-                    temporary.write(json.dumps(config, indent=2, sort_keys=True) + "\n")
+                    temporary.write(payload)
                     temporary.flush()
                     os.fsync(temporary.fileno())
                 publish_file(temporary_name, path, operation="client_config_publish")

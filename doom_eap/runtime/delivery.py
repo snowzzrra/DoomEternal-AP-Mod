@@ -1103,6 +1103,8 @@ class RoomDelivery:
             return
         self.bridge.receipt_session.restore_boundary(boundary)
         self._project_receipt_history(boundary)
+        if boundary != room.receipt_boundary:
+            self.emit("items_ingested", room=asdict(self.key), boundary=boundary)
 
     def _project_receipt_history(self, boundary):
         """Keep the saved receipt history at the boundary the ledger just ingested."""

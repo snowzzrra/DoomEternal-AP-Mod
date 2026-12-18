@@ -9,7 +9,7 @@ from pathlib import Path
 
 from doom_eap.launcher.launcher_core import RoomSnapshot
 from doom_eap.launcher.launcher_injector import restore_standard_streams
-from doom_eap.launcher.launcher_session import SESSION_PIPE_LIMIT, APSessionOwner, stop_native_client
+from doom_eap.launcher.launcher_session import SESSION_PIPE_LIMIT, APSessionOwner, open_session_log, stop_native_client
 from doom_eap.runtime.observers import same_executable_path, windows_game_processes
 
 
@@ -60,7 +60,7 @@ class SessionOwnerServer:
         self.owner = APSessionOwner(Path(request["client_dir"]), Path(request["data_dir"]), Path(request["state_dir"]))
         snapshot = RoomSnapshot.from_event(request["room"])
         status = self.owner.prepare(snapshot, request["config"], recover_prelaunch=bool(request.get("recover_prelaunch")))
-        self.log = (Path(request["state_dir"]) / "native_client.log").open("ab")
+        self.log = open_session_log(Path(request["state_dir"]) / "native_client.log")
         respond({"status": status, "can_close": self.owner.can_close()})
 
     def dispatch(self, request):

@@ -228,6 +228,7 @@ class LauncherUI(QMainWindow):
         self.items_view.query_requested.connect(self._request_items)
         self.items_view.resolution_requested.connect(self._resolve_item)
         self._capability_request = None
+        self._items_due = 0.0
         self._items_generation = self.controller.operation_generation
         self.play_view = PlayView(
             connection, session, self.session_setup, self.items_view, self._activity_card(), self._hints_card(),
@@ -261,6 +262,7 @@ class LauncherUI(QMainWindow):
             self.resync_inventory_button,
             self,
         )
+        self.help_view.log.setMaximumBlockCount(self._session_log_limit)
         self.pages.addWidget(self.help_view)
         self.help_view.repair_confirmed.connect(self._apply_repair_preview)
         self.play_view.set_launch_option(
@@ -704,7 +706,9 @@ class LauncherUI(QMainWindow):
         self.help_view.doctor_proton_button.setVisible(failure.get("failure_domain") == "proton_runtime")
         title, tone = DiagnosticsPresenter.room_status(self._setup_state)
         self.help_view.doctor_room_status.setText(title)
-        self.help_view.doctor_room_status.setStyleSheet(f"color:{self.COLORS[tone]};")
+        style = f"color:{self.COLORS[tone]};"
+        if self.help_view.doctor_room_status.styleSheet() != style:
+            self.help_view.doctor_room_status.setStyleSheet(style)
         button = self.help_view.symptom_buttons[ActionId.REINSTALL]
         button.setEnabled(self._room_connected)
         guidance = "" if self._room_connected else player_text("launcher.play", "connect_guidance")
@@ -1149,6 +1153,8 @@ class LauncherUI(QMainWindow):
 
     def _sync_items_room(self, event):
         kind = event.get("type")
+        if kind in {"connected", "ap_session_status", "items_ingested", "item_history_status", "inventory_resync"}:
+            self._items_due = 0.0
         if kind in {"connected", "connecting", "disconnected"}:
             self._clear_pending_confirmations()
             self._capability_request = None
@@ -1196,23 +1202,33 @@ class LauncherUI(QMainWindow):
         if self._stale_resync(event):
             return True
         if isinstance(event, LocalDeliveryStatus):
-            self.items_presenter.local_status(event.room, event.item_id, event.actions)
-            self.items_view.render()
+            presenter = self.items_presenter
+            previous = presenter.local_item_id, presenter.local_actions
+            presenter.local_status(event.room, event.item_id, event.actions)
+            if previous != (presenter.local_item_id, presenter.local_actions):
+                self._items_due = 0.0
+                self.items_view.render()
             return True
         if isinstance(event, DeliveryProgress):
             self._present_delivery_progress(event)
             return True
         if isinstance(event, ItemsSnapshot):
+            if event.query != self.items_presenter.pending:
+                return True
             followup = self.items_presenter.observe(event)
             if followup:
                 self._request_items(followup)
+            elif self.items_view.isVisible():
+                self._request_items_capabilities()
             self.items_view.render()
             return True
         if isinstance(event, AccountingCapabilityChanged):
             if event.request_id == self._capability_request:
                 self._capability_request = None
+                previous = self.items_presenter.model
                 self.items_presenter.capabilities(event.room, can_resolve=event.can_resolve, can_spend=event.can_spend)
-                self.items_view.render()
+                if previous != self.items_presenter.model:
+                    self.items_view.render()
             return True
         if isinstance(event, ItemResolutionResult):
             if self.items_view.resolution_result(event.room, event.request_id, ok=event.succeeded):
@@ -1229,7 +1245,7 @@ class LauncherUI(QMainWindow):
 
     def _present_delivery_progress(self, event):
         if event.room == self.items_presenter.model.room:
-            self.items_view.request()
+            self._items_due = 0.0
 
     def _create_settings_controls(self):
         self.ammo_refill_keybind = AmmoRefillKeyControl(str(self.controller.config.get("ammo_refill_keybind", "F9")))
@@ -1822,6 +1838,7 @@ class LauncherUI(QMainWindow):
         if self._items_generation != self.controller.operation_generation:
             self._items_generation = self.controller.operation_generation
             self._capability_request = None
+            self._items_due = 0.0
             self.items_presenter.cancel_query()
             self.items_presenter.capabilities(self.items_presenter.model.room, can_resolve=False)
         key = RoomSetupCoordinator.room_key(self.room_event) if self._room_connected else None
@@ -1830,8 +1847,13 @@ class LauncherUI(QMainWindow):
         self.controller.poll_game_lifecycle()
         self._on_process_state_changed(None)
         self._refresh_native_health()
-        self.items_view.request()
-        self._request_items_capabilities()
+        now = time.monotonic()
+        if not self.items_view.isVisible():
+            self._items_due = 0.0
+        elif self.items_presenter.model.room and not self.items_presenter.pending and now >= self._items_due:
+            self._items_due = now + 30
+            self._capability_request = None
+            self.items_view.request()
 
     def _refresh_native_health(self) -> None:
         self.controller.request_integration_status()
@@ -2029,11 +2051,12 @@ class LauncherUI(QMainWindow):
     def _on_ammo_refill(self, event):
         available = event.get("available")
         if event.get("status") == "balance":
-            self._set_ammo_refill_indicator(available)
-            balance = available, event.get("consumed")
+            balance = available, event.get("consumed"), event.get("can_spend"), event.get("authoritative")
             if balance == self._last_ammo_refill_balance:
                 return
             self._last_ammo_refill_balance = balance
+            self._items_due = 0.0
+            self._set_ammo_refill_indicator(available)
         elif isinstance(available, int):
             self._set_ammo_refill_indicator(available)
         self._append_log(
@@ -2544,8 +2567,14 @@ class LauncherUI(QMainWindow):
         self.join_button.style().polish(self.join_button)
 
     def _render_setup_progress(self) -> None:
-        self.play_view.render(self._play_presenter.present())
-        self._render_room_controls()
+        model = self._play_presenter.present()
+        state = (model, self._room_connected, self._connection_pending, self.server.text(), self.slot.text(),
+                 self.room_event.get("endpoint"), self.room_event.get("slot_name"), self.room_event.get("player_name"),
+                 self.session_setup.isHidden(), self.session_setup_action.isHidden())
+        if state != getattr(self, "_rendered_setup", None):
+            self.play_view.render(model)
+            self._render_room_controls()
+            self._rendered_setup = state
         if self._installation_request is not None or self._manual_installation_generation is not None:
             return
         if self._close_requested:
@@ -2553,7 +2582,6 @@ class LauncherUI(QMainWindow):
             self.session_setup_detail.setText(message)
             self.hero_detail.setText(message)
             return
-        model = self._play_presenter.present()
         view = model.progress
         if model.recovery_message:
             self.session_setup_detail.setText(model.recovery_message)
