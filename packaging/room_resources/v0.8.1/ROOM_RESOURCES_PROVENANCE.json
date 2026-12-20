@@ -14,7 +14,7 @@
     "sha256": "d705e0ffcd6445e4c32b150cd3094276df07f62a008e682085364408a5f913ad",
     "size": 18714002
   },
-  "room_resource_input_fingerprint": "434f7c328d58b24e3b179d4d2b650d8837000fdf466f39261c17c8383da5beb3",
+  "room_resource_input_fingerprint": "22810da5deef8992c6f1e173ab6ccc02820d857a8d7489249b5de46f8d4a8c3d",
   "schema_version": 1,
   "source_hashes": {
     "content/catalog/actorpopulation/default_iconofsin-282d6be564ae.decl": "77c53e5b6b92d5f242bc219957fab4860f6d7e57ddba35e0d202350859ad1903",
@@ -443,7 +443,7 @@
     "tools/maps/master_levels.py": "6231506aec937c9e5d88863cf2c0bce113335ddb467b321896b2bc8b9d18aa9f",
     "tools/maps/mission_complete_map_patcher.py": "49074ac9bf66b56d8a67a9d5db08ad4dff2f3ceec6018eea39d5d4712017765e",
     "tools/maps/native_enemy_inventory.py": "65b0fcca03f74c58a37e577b566521c7b030f5425d42e9ec72f71819717e18d0",
-    "tools/maps/native_recipe_materializer.py": "944dfbd2580f14dd3be2061cb714798cdd5dd908cc65a49edff831ac130df2aa",
+    "tools/maps/native_recipe_materializer.py": "3621d5f551ccdc74471e20bff9515b1f9e914765719f051d37e1ebba21efdddb",
     "tools/maps/notification_formatting.py": "ca9aad1edd254b3577571428737445e16ff49fab67e77f6449cd46ad817ad447",
     "tools/maps/resource_priority.py": "c55111754b75786fd61aac618c6660bf21e0c9c5324a69cc0462d5440cc2909a",
     "tools/maps/shell_menu_visual.py": "7024a2619d04c2590c58aa70c9c9ec9132c3bdc567012d9d7a6de430c030be13",
@@ -456,18 +456,18 @@
   },
   "source_state": {
     "apworld": {
-      "base_commit_sha": "9666e2e6ee580dcfd20432ccd8abc0ff30b7ce19",
+      "base_commit_sha": "02403008ddca4aa69f3e563f05a3ae0972c97167",
       "source_state": {
         "byte_contract": "exact_file_bytes",
-        "fingerprint": "efec39d324545032a9032126dbf1b204852749fc4fe37cbe9fe9892b9229a22d",
+        "fingerprint": "3f8549918cc5adf2f0d2c3ed6140e563b73092348dae4c62cc7eea7e8f1d28aa",
         "kind": "working_tree_snapshot"
       }
     },
     "mod": {
-      "base_commit_sha": "250735e27e297fc3e2e2fd38a325d8da38a1e6ab",
+      "base_commit_sha": "b353971e0e6cb9428132c1fe0cf51d7b43cee448",
       "source_state": {
         "byte_contract": "exact_file_bytes",
-        "fingerprint": "ef2cec4a64b37511efafc445012e587eb9918b8039edfbf6e30bf68d0e8147d2",
+        "fingerprint": "53f727a9118aa9c61976f5e9423997cdcec078eea47303ccc663dd052491ab4d",
         "kind": "working_tree_snapshot"
       }
     }
