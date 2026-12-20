@@ -639,17 +639,35 @@ def _entrance_landings(recipes, records, *, map_key=None):
         'e4m1_rig': {'starting_platform_target_spawn_83': 'starting_platform_target_spawn_197',
                      'starting_platform_target_spawn_166': 'starting_platform_target_spawn_162',
                      'destroyed_rig_target_spawn_144': 'destroyed_rig_target_spawn_143'},
+        'e4m2_swamp': {
+            'ai_target_spawn_55': 'ai_target_spawn_133',
+            'ai_target_spawn_57': 'ai_target_spawn_58',
+            'ai_target_spawn_135': 'ai_target_spawn_56',
+            'ai_target_spawn_136': 'ai_target_spawn_56',
+            'ai_target_spawn_287': 'ai_target_spawn_134',
+            'ai_target_spawn_288': 'ai_target_spawn_58',
+            'ai_target_spawn_challange_3': 'ai_target_spawn_challange_5',
+            'ai_target_spawn_challange_4': 'ai_target_spawn_challange_6',
+        },
         'e5m1_spear': dict.fromkeys(('ai_combat_target_spawn_348', 'ai_combat_target_spawn_353',
                                     'ai_combat_target_spawn_371'), 'ai_combat_target_spawn_189'),
     }.get(map_key, {})
+    replacement_floors = floor_overrides
+    if map_key == 'e4m2_swamp':
+        replacement_floors = {
+            **floor_overrides,
+            'ai_target_spawn_137': 'ai_target_spawn_58',
+            'ai_target_spawn_challange_2': 'ai_target_spawn_challange_5',
+        }
     for recipe in recipes:
         needs_floor = recipe['selected_spawn_type'] in {
             'ENCOUNTER_SPAWN_CACODEMON', 'ENCOUNTER_SPAWN_PAIN_ELEMENTAL', 'ENCOUNTER_SPAWN_LOST_SOUL',
             'ENCOUNTER_SPAWN_SPIRIT', 'ENCOUNTER_SPAWN_BLOOD_ANGEL'} and any(
                 body['species'] not in {'cacodemon', 'pain_elemental', 'lost_soul', 'spirit', 'blood_angel'}
                 for body in recipe['bodies'])
+        overrides = replacement_floors if needs_floor else floor_overrides
         for name in points[recipe['binding'].get('reference', '')]:
-            _choose_entrance_landing(anchors, choices, fallback_owners, floor_overrides, ground, name, needs_floor, owners, pickups, portal_floors, positions, recipe, records, scope)
+            _choose_entrance_landing(anchors, choices, fallback_owners, overrides, ground, name, needs_floor, owners, pickups, portal_floors, positions, recipe, records, scope)
     return {name: min(options)[1] for name, options in choices.items()}, points, floor_overrides
 
 
@@ -914,7 +932,7 @@ def _build_landing_definitions(generated, map_key, names, records, stage, reques
     webs = _donor_animation_webs(donors)
     result = {}
     for point, landing in sorted(landings.items()):
-        force_floor = map_key == 'e2m2_base' and point in floors
+        force_floor = map_key in {'e2m2_base', 'e4m2_swamp'} and point in floors
         traversal = not force_floor and _traversal_entrance(records[point]['edit'])
         result[point] = _emit_point_landings(
             generated, names, records, point, landing, bodies.get(point, ()), webs, traversal=traversal)
