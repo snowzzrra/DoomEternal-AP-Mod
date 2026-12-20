@@ -432,10 +432,19 @@ class DoomEternalContext(CommonContext):
         task = getattr(self, "input_task", None)
         return bridge_config.LAUNCHER_EVENTS_ENABLED and task is not None and not task.done()
 
+    def _forward_launcher_hints(self, event_type, *, hints):
+        if self.location_setup.complete:
+            bridge_config.emit_launcher_event(event_type, hints=hints)
+        else:
+            self._pending_launcher_hints = hints
+
     def _emit_launcher_hints(self, update_kind="DATA_RECEIVED"):
         key = self._launcher_hints_key()
         if key is not None:
-            records = emit_hints(key, self.stored_data.get(key, []), self.protocol_names(), bridge_config.emit_launcher_event, bridge_config.logger, update_kind)
+            records = emit_hints(
+                key, self.stored_data.get(key, []), self.protocol_names(), self._forward_launcher_hints,
+                bridge_config.logger, update_kind,
+            )
             self._presentation_hints_confirmed = (
                 (self.room_seed_name, self.team, self.slot,
                  self._connected_slot_data.get("native_generation_fingerprint", "")),
@@ -447,6 +456,7 @@ class DoomEternalContext(CommonContext):
             task.cancel()
         self._slot_validation_task = None
         self._pending_slot_packages = []
+        self._pending_launcher_hints = None
         self._ammo_projection_active = False
         self.runtime_lifecycle.invalidate_work()
         self.session_tasks.invalidate()
@@ -585,6 +595,7 @@ class DoomEternalContext(CommonContext):
             if task is not None:
                 task.cancel()
             self._pending_slot_packages = []
+            self._pending_launcher_hints = None
             self.item_state_ready = False
             self._slot_validation_task = asyncio.create_task(self._validate_connected_package(args))
         elif self._slot_validation_task is not None and cmd not in {"RoomInfo", "ConnectionRefused"}:
@@ -702,6 +713,9 @@ class DoomEternalContext(CommonContext):
             ammo_refills_consumed=balance["consumed"],
             ammo_refills_authoritative=balance["authoritative"],
         )
+        if self._pending_launcher_hints is not None:
+            bridge_config.emit_launcher_event("hints", hints=self._pending_launcher_hints)
+            self._pending_launcher_hints = None
 
     def _on_received_items_packet(self, args, *, authoritative_count=None):
         """Record packet metadata and wake delivery without doing delivery work."""
@@ -859,6 +873,7 @@ class DoomEternalContext(CommonContext):
         self._item_state_error: str | None = None
         self._slot_validation_task = None
         self._pending_slot_packages = []
+        self._pending_launcher_hints: list[dict] | None = None
         self.reconnect_resync_attempted = False
         self.client_state = {"version": CLIENT_STATE_VERSION, "sessions": {}}
         self.state_key = ""
