@@ -412,40 +412,57 @@ def _uses_spawn_origin(edit):
         (animation == 'monster_closet_rand' or re.fullmatch(r'sneaky_spawn_\d+', animation)))
 
 
-def _ground_edit(name, records, verified):
+def _ground_edit(name, records):
     edit = records[name]['edit']
     spawn = edit.get('spawnEditable', {})
-    entrance = (verified and spawn.get('aiStateOverride') in {
-        'AIOVERRIDE_PLAY_ENTRANCE_ANIMATION', 'AIOVERRIDE_PLAY_ENTRANCE_ANIMATION_WITH_CORRECTION'}
-        and re.fullmatch(r'jump_forward_\d+(?:_(?:up|down)_\d+)?', spawn.get('spawnAnim', '').rsplit('/', 1)[-1]))
     templates = [records.get(value.get('name'), {}) for field,value in edit.get('entityDefs', {}).items()
                  if re.fullmatch(r'item\[\d+\]', field) and isinstance(value, dict)]
-    return edit, entrance, spawn, templates
+    return edit, spawn, templates
 
 
-def _ground_spawn_animation(entrance, spawn, templates):
-    return (entrance or (not spawn.get('spawnAnim') and spawn.get('aiStateOverride', 'AIOVERRIDE_DEFAULT') in {'AIOVERRIDE_DEFAULT', 'AIOVERRIDE_TELEPORT', 'AIOVERRIDE_TELEPORT_FORCE_SPAWN_ANGLE'})) and all(template.get('edit', {}).get('aiEditable', {}).get('spawnSettings', {}).get('initialState', 'AIOVERRIDE_DEFAULT') in {'AIOVERRIDE_DEFAULT', 'AIOVERRIDE_TELEPORT', 'AIOVERRIDE_TELEPORT_FORCE_SPAWN_ANGLE', 'AIOVERRIDE_FORCE_AWARENESS_OF_PLAYER'} for template in templates)
+_FLOOR_STATES = {'AIOVERRIDE_DEFAULT', 'AIOVERRIDE_TELEPORT', 'AIOVERRIDE_TELEPORT_FORCE_SPAWN_ANGLE',
+                 'AIOVERRIDE_FORCE_AWARENESS_OF_PLAYER'}
+_FLYING = {'ENCOUNTER_SPAWN_CACODEMON', 'ENCOUNTER_SPAWN_PAIN_ELEMENTAL', 'ENCOUNTER_SPAWN_LOST_SOUL',
+           'ENCOUNTER_SPAWN_SPIRIT', 'ENCOUNTER_SPAWN_BLOOD_ANGEL'}
+_FLYING_BODIES = {'cacodemon', 'pain_elemental', 'lost_soul', 'spirit', 'blood_angel'}
 
 
-def _ground_spawn_templates(entrance, spawn, templates, verified):
-    return _ground_spawn_animation(entrance, spawn, templates) and (verified or templates) and (not templates or (any if verified else all)(template.get('class') == 'idAI2' and (not any(kind in template.get('inherit', '') for kind in ('/ambient/', '/friendly/', 'cacodemon', 'painelemental', 'lostsoul', 'spirit', 'bloodangel'))) for template in templates))
+def _flies(recipe):
+    return not _FLYING.isdisjoint(recipe['selected_spawn_type'].replace('|', ' ').split())
+
+
+def _ground_template(row):
+    excluded = ('/ambient/', '/friendly/', 'cacodemon', 'painelemental', 'lostsoul', 'spirit', 'bloodangel')
+    return row.get('class') == 'idAI2' and not any(kind in row.get('inherit', '') for kind in excluded)
+
+
+def _ground_spawn_templates(spawn, templates, verified):
+    if spawn.get('spawnAnim') or spawn.get('initialTargetOverride') or spawn.get('spawnAt'):
+        return False
+    if spawn.get('aiStateOverride', 'AIOVERRIDE_DEFAULT') not in _FLOOR_STATES:
+        return False
+    settings = [row.get('edit', {}).get('aiEditable', {}).get('spawnSettings', {}) for row in templates]
+    if any(s.get('initialState', 'AIOVERRIDE_DEFAULT') not in _FLOOR_STATES for s in settings):
+        return False
+    return (any if verified else all)(map(_ground_template, templates)) if templates else verified
 
 
 def _entrance_landings_airborne(points, positions, recipes, records, resolve, scope):
 
 
     def ground(name, verified=False):
-        edit, entrance, spawn, templates = _ground_edit(name, records, verified)
-        return (_ground_spawn_templates(entrance, spawn, templates, verified) and (not spawn.get('spawnAt')) and (not edit.get('bindInfo')) and (name in positions) and all(map(math.isfinite, positions[name].values())))
-    airborne = {'ENCOUNTER_SPAWN_CACODEMON', 'ENCOUNTER_SPAWN_PAIN_ELEMENTAL', 'ENCOUNTER_SPAWN_LOST_SOUL',
-                'ENCOUNTER_SPAWN_SPIRIT', 'ENCOUNTER_SPAWN_BLOOD_ANGEL', 'ENCOUNTER_SPAWN_TENTACLE',
-                'ENCOUNTER_SPAWN_SUPER_TENTACLE', 'ENCOUNTER_SPAWN_BUFF_POD', 'ENCOUNTER_SPAWN_TURRET'}
+        edit, spawn, templates = _ground_edit(name, records)
+        return (not edit.get('portal') and not edit.get('bindInfo') and name in positions
+                and all(map(math.isfinite, positions[name].values()))
+                and _ground_spawn_templates(spawn, templates, verified))
+    airborne = _FLYING | {'ENCOUNTER_SPAWN_GARGOYLE', 'ENCOUNTER_SPAWN_TENTACLE',
+                          'ENCOUNTER_SPAWN_SUPER_TENTACLE', 'ENCOUNTER_SPAWN_BUFF_POD', 'ENCOUNTER_SPAWN_TURRET'}
     owners, footprints, flying_points = {}, {}, set()
     for recipe in recipes:
         reference = recipe['binding'].get('reference', '')
         points.setdefault(reference, resolve(reference))
         footprints.setdefault(scope(recipe), set()).update(points[reference])
-        if recipe['selected_spawn_type'] not in airborne:
+        if airborne.isdisjoint(recipe['selected_spawn_type'].replace('|', ' ').split()):
             owners.setdefault(scope(recipe), set()).update(name for name in points[reference] if ground(name, True))
         else:
             flying_points.update(points[reference])
@@ -579,28 +596,243 @@ def _is_traversal_landing(positions, target, traversal):
     return traversal.get('class') == 'idInfoTraversal' and target in positions and ('traversalEndpoint' in traversal['edit'])
 
 
-def _choose_entrance_landing(anchors, choices, fallback_owners, floor_overrides, ground, name, needs_floor, owners, pickups, portal_floors, positions, recipe, records, scope):
-    edit = records[name]['edit']
-    spawn = edit.get('spawnEditable', {})
-    if _fixed_entrance_landing(name, floor_overrides, records, ground, choices, 'Encounter floor differs from the source'):
-        return
+def _entrance_delta(animation):
+    key = animation.rsplit('/', 1)[-1]
+    forward = re.fullmatch(r'(?:jump|ledge)_forward_(\d+)(?:_(up|down)_(\d+))?', key)
+    if forward:
+        distance, direction, height = forward.groups(default='0')
+        return int(distance) / 100, int(height) / (100 if direction == 'up' else -100)
+    vertical = re.fullmatch(r'(?:jump|(?:jump_)?(?:ledge|rail))_(up|down)_(\d+)', key)
+    if vertical:
+        return None, int(vertical[2]) / (100 if vertical[1] == 'up' else -100)
+    drop = re.fullmatch(r'dropdown_(\d+)', key)
+    if drop:
+        return 0, -int(drop[1]) / 100
+    if key == 'monster_closet_rand':
+        return None, 0
+    return None
+
+
+def _forward(edit):
+    row = edit.get('spawnOrientation', {}).get('mat', {}).get('mat[0]', {})
+    x, y = row.get('x', 1), row.get('y', 0)
+    length = math.hypot(x, y)
+    if not math.isfinite(length) or length < .01:
+        return None
+    return x / length, y / length
+
+
+def _xy(a, b):
+    return math.hypot(a['x'] - b['x'], a['y'] - b['y'])
+
+
+def _inside_arena(pos, area):
+    near = [p for p in area if _xy(pos, p) <= 18]
+    return len(near) >= 2 and all(min(p[k] for p in area) <= pos[k] <= max(p[k] for p in area)
+                                  for k in ('x', 'y'))
+
+
+def _paired_pickup(pos, area, pickups):
+    return _inside_arena(pos, area) and any(
+        abs(pos['z'] - other['z']) <= .15 and 1 <= _xy(pos, other) <= 4 for other in pickups)
+
+
+class _FloorSearch(NamedTuple):
+    origin: dict
+    expected: dict
+    forward: tuple
+    distance: float | None
+
+    def accepts(self, pos):
+        if abs(pos['z'] - self.expected['z']) > .5 or _xy(pos, self.expected) > 18:
+            return False
+        if self.distance == 0:
+            return True
+        dx, dy = pos['x'] - self.origin['x'], pos['y'] - self.origin['y']
+        return math.hypot(dx, dy) >= 1 and dx * self.forward[0] + dy * self.forward[1] >= .5
+
+    def rank(self, name, pos, tier):
+        distance = _xy(pos, self.expected)
+        if self.distance is not None and distance <= 5:
+            tier = 0
+        return tier, distance, name
+
+
+def _floor_search(edit, origin, delta):
+    forward = _forward(edit)
+    if forward is None:
+        return None
+    distance, height = delta
+    expected = dict(x=origin['x'] + (distance or 0) * forward[0],
+                    y=origin['y'] + (distance or 0) * forward[1], z=origin['z'] + height)
+    return _FloorSearch(origin, expected, forward, distance)
+
+
+def _floor_candidates(search, area, group, floors, positions, pickups):
+    for name in area & floors:
+        if search.accepts(positions[name]):
+            yield search.rank(name, positions[name], 1 if name in group else 2)
+    footprint = [positions[n] for n in area if n in positions]
+    for name, pos in pickups.items():
+        if search.accepts(pos) and _paired_pickup(pos, footprint, pickups.values()):
+            yield search.rank(name, pos, 3)
+
+
+def _point_areas(recipes, points):
+    areas, uses = {}, {}
+    for recipe in recipes:
+        binding = recipe['binding']
+        group = points[binding.get('reference', '')]
+        owner = binding.get('owner')
+        if owner:
+            areas.setdefault(owner, set()).update(group)
+        for point in group:
+            uses.setdefault(point, []).append(recipe)
+    return areas, uses
+
+
+def _shared_area(uses, areas, points):
+    bindings = [r['binding'] for r in uses]
+    # one point has a single helper even when several managers use it.
+    area = set.intersection(*(areas.get(b.get('owner'), set()) for b in bindings))
+    group = set.union(*(points[b.get('reference', '')] for b in bindings))
+    return area, group
+
+
+def _air_routes(uses):
+    routes = {(enemy_spawn_mask(b['spawn_type']), r['logical_mask'])
+              for r in uses if _flies(r)
+              for b in r['bodies'] if b['species'] in _FLYING_BODIES}
+    return any(a == b for a, b in routes), {a for a, _ in routes}
+
+
+def _air_floor(area, floors, positions, origin, origins):
+    nearby = [n for n in area & floors if _xy(positions[n], origin) <= 18
+              and 0 <= origin['z'] - positions[n]['z'] <= 16 and _clear_position(positions[n], origins)]
+    heights = [positions[n]['z'] for n in nearby]
+    if not heights or max(heights) - min(heights) > .5:
+        return None
+    return min(nearby, key=lambda n: (_xy(positions[n], origin), n))
+
+
+def _associated_traversal(name, positions, records, spawn):
+    target = _traversal_landing_target(name, positions, records, spawn)
+    row = records.get(target, {})
+    if not _is_traversal_landing(positions, target, row) or row['edit'].get('bindInfo'):
+        return None
     if spawn.get('aiStateOverride') in _FORCED_TRAVERSAL:
-        target = _traversal_landing_target(name, positions, records, spawn)
-        traversal = records.get(target, {})
-        if (_is_traversal_landing(positions, target, traversal)):
-            choices.setdefault(name, []).append(((0, target), target))
-            return
-    if _fixed_entrance_landing(name, portal_floors, records, ground, choices, 'Atlantica portal floor differs from the source'):
-        return
+        return target
+    if spawn.get('spawnAnim') and spawn['spawnAnim'] == row['edit'].get('traversalAnim'):
+        return target
+    return None
+
+
+def _animated(edit):
+    animation = edit.get('spawnEditable', {}).get('spawnAnim', '')
+    return _traversal_entrance(edit) or _entrance_delta(animation) is not None
+
+
+def _animated_origins(positions, records):
+    return [positions[n] for n, row in records.items()
+            if row['class'] == 'idTarget_Spawn' and n in positions and _animated(row['edit'])]
+
+
+def _clear_position(pos, origins):
+    return all(abs(pos['z'] - p['z']) >= .5 or _xy(pos, p) >= .5 for p in origins)
+
+
+def _clear_floor(option, search, positions, origins):
+    tier, _, target = option
+    pos = positions[target]
+    if tier == 0:
+        pos = {**search.expected, 'z': pos['z']}
+    return _clear_position(pos, origins)
+
+
+class _ArenaFloors(NamedTuple):
+    records: dict
+    positions: dict
+    areas: dict
+    points: dict
+    floors: set
+    pickups: dict
+    origins: list
+
+    def choose(self, name, uses, delta, projected):
+        edit = self.records[name]['edit']
+        origin = self.positions[name]
+        area, group = _shared_area(uses, self.areas, self.points)
+        if delta is None:
+            return _air_floor(area, self.floors, self.positions, origin, self.origins)
+        search = _floor_search(edit, origin, delta)
+        if not search:
+            return None
+        options = _floor_candidates(search, area, group, self.floors, self.positions, self.pickups)
+        valid = (o for o in options if _clear_floor(o, search, self.positions, self.origins))
+        best = min(valid, default=None)
+        if best is None:
+            return None
+        tier, _, target = best
+        if tier == 0:
+            projected[name] = {**search.expected, 'z': self.positions[target]['z']}
+        return target
+
+    def resolve(self, name, uses, projected):
+        edit = self.records[name]['edit']
+        spawn = edit.get('spawnEditable', {})
+        if edit.get('bindInfo') or edit.get('portal') or spawn.get('spawnAt'):
+            return name
+        if _traversal_entrance(edit) or spawn.get('spawnAnim'):
+            target = _associated_traversal(name, self.positions, self.records, spawn)
+            if target:
+                return target
+        delta = _entrance_delta(spawn.get('spawnAnim', ''))
+        if delta is None and _traversal_entrance(edit):
+            return name
+        return self.choose(name, uses, delta, projected) or name
+
+
+def _other_entrance(anchors, choices, edit, fallback_owners, name, owners, pickups, positions, recipe, scope):
     if name in positions and _uses_spawn_origin(edit):
         choices.setdefault(name, []).append(((0, name), name))
         return
-    if not needs_floor and spawn.get('aiStateOverride') not in {
+    needs_floor = _flies(recipe) and any(b['species'] not in _FLYING_BODIES for b in recipe['bodies'])
+    if not needs_floor and edit.get('spawnEditable', {}).get('aiStateOverride') not in {
             'AIOVERRIDE_PLAY_ENTRANCE_ANIMATION', 'AIOVERRIDE_PLAY_ENTRANCE_ANIMATION_WITH_CORRECTION',
             'AIOVERRIDE_ENTRANCE_ANIM_NO_ENEMIES', 'AIOVERRIDE_SPAWN_ANIM_IDLE',
             'AIOVERRIDE_FORCE_MOVE_TO_TRAVERSAL', 'AIOVERRIDE_FORCE_TELEPORT_TO_TRAVERSAL'}:
         return
     return _nearest_entrance_landing(anchors, choices, edit, fallback_owners, name, owners, pickups, positions, recipe, scope)
+
+
+def _point_overrides(rows, floors, replacements, portals):
+    needs_floor = any(b['species'] not in _FLYING_BODIES for r in rows
+                      if _flies(r) for b in r['bodies'])
+    return {**portals, **(replacements if needs_floor else floors)}
+
+
+def _plain_point_route(uses):
+    if not any(map(_flies, uses)):
+        return False
+    if all(b['species'] in _FLYING_BODIES for r in uses for b in r['bodies']):
+        return True
+    return None
+
+
+def _route_point(index, name, uses, overrides, ground, choices, projected):
+    if _fixed_entrance_landing(name, overrides, index.records, ground, choices, 'Encounter floor differs from the source'):
+        return True
+    edit = index.records[name]['edit']
+    plain = None if _animated(edit) else _plain_point_route(uses)
+    if plain is not None:
+        return plain
+    if name not in index.positions or not all(map(math.isfinite, index.positions[name].values())):
+        return True
+    target = index.resolve(name, uses, projected)
+    if target == name and not _animated(edit):
+        return False
+    choices[name] = [((0, target), target)]
+    return True
 
 
 def _entrance_landings(recipes, records, *, map_key=None):
@@ -610,6 +842,7 @@ def _entrance_landings(recipes, records, *, map_key=None):
         return binding.get('owner', ''), binding.get('path', '').split('.events.item[')[0]
     flying_points, footprints, ground, owners = _entrance_landings_airborne(points, positions, recipes, records, resolve, scope)
     anchors, pickups = _landing_anchors(flying_points, ground, owners, positions, records)
+    floors = set().union(*owners.values()) - flying_points
     fallback_owners = _fallback_landing_owners(anchors, footprints, owners, positions)
     choices = {}
     portal_floors = {'underwater_facility_arena_target_spawn_154': 'underwater_facility_arena_target_spawn_156',
@@ -659,16 +892,20 @@ def _entrance_landings(recipes, records, *, map_key=None):
             'ai_target_spawn_137': 'ai_target_spawn_58',
             'ai_target_spawn_challange_2': 'ai_target_spawn_challange_5',
         }
-    for recipe in recipes:
-        needs_floor = recipe['selected_spawn_type'] in {
-            'ENCOUNTER_SPAWN_CACODEMON', 'ENCOUNTER_SPAWN_PAIN_ELEMENTAL', 'ENCOUNTER_SPAWN_LOST_SOUL',
-            'ENCOUNTER_SPAWN_SPIRIT', 'ENCOUNTER_SPAWN_BLOOD_ANGEL'} and any(
-                body['species'] not in {'cacodemon', 'pain_elemental', 'lost_soul', 'spirit', 'blood_angel'}
-                for body in recipe['bodies'])
-        overrides = replacement_floors if needs_floor else floor_overrides
-        for name in points[recipe['binding'].get('reference', '')]:
-            _choose_entrance_landing(anchors, choices, fallback_owners, overrides, ground, name, needs_floor, owners, pickups, portal_floors, positions, recipe, records, scope)
-    return {name: min(options)[1] for name, options in choices.items()}, points, floor_overrides
+    areas, uses = _point_areas(recipes, points)
+    floors.difference_update(portal_floors, replacement_floors)
+    origins = _animated_origins(positions, records)
+    index = _ArenaFloors(records, positions, areas, points, floors, {p: positions[p] for p in pickups}, origins)
+    projected, air_routes = {}, {}
+    for name, rows in sorted(uses.items()):
+        air_routes[name] = _air_routes(rows)
+        overrides = _point_overrides(rows, floor_overrides, replacement_floors, portal_floors)
+        if _route_point(index, name, rows, overrides, ground, choices, projected):
+            continue
+        for recipe in rows:
+            _other_entrance(anchors, choices, records[name]['edit'], fallback_owners, name, owners,
+                            pickups, positions, recipe, scope)
+    return {name: min(options)[1] for name, options in choices.items()}, points, projected, air_routes
 
 
 def _body_definitions(recipe, settings):
@@ -692,14 +929,11 @@ def _body_definitions(recipe, settings):
 
 
 def _recipe_landing_position(recipe, original, landing):
-    entry, destination, masks = landing
+    entry, destinations = landing
     positions = []
     for body in recipe['bodies']:
         mask = enemy_spawn_mask(body['spawn_type'])
-        if mask == recipe['logical_mask']:
-            positions.append(entry)
-        else:
-            positions.append(destination if mask in masks else original)
+        positions.append(entry if mask == recipe['logical_mask'] else destinations.get(mask, original))
     first = next(iter(positions), entry)
     return first if all(position == first for position in positions) else None
 
@@ -818,8 +1052,7 @@ def _materialize_native_recipe_definitions_library(definitions, generated, map_k
 def _landing_pose(landing, point, records):
     anchor = records[landing]
     edit = {key: anchor['edit'][key] for key in ('spawnPosition', 'spawnOrientation') if key in anchor['edit']}
-    if ('traversalEndpoint' in anchor['edit'] and
-            records[point]['edit'].get('spawnEditable', {}).get('aiStateOverride') in _FORCED_TRAVERSAL):
+    if 'traversalEndpoint' in anchor['edit'] and _animated(records[point]['edit']):
         endpoint = anchor['edit']['traversalEndpoint']
         matrix = anchor['edit'].get('spawnOrientation', {}).get('mat', {})
         edit['spawnPosition'] = {axis: anchor['edit']['spawnPosition'].get(axis, 0) + sum(
@@ -908,34 +1141,44 @@ def _destination_masks(bodies, animation, webs):
     return sorted({enemy_spawn_mask(kind) for kind, donor in bodies if not animation.startswith(webs[donor])})
 
 
-def _emit_point_landings(generated, names, records, point, landing, bodies, webs, *, traversal):
+def _point_masks(edit, relocated, bodies, webs):
+    if relocated:
+        return _destination_masks(bodies, '', webs)
+    animation = edit.get('spawnEditable', {}).get('spawnAnim', '')
+    if _animated(edit):
+        return _destination_masks(bodies, animation, webs)
+    return ()
+
+
+def _emit_point_landings(generated, names, records, point, landing, bodies, webs, projected, air):
     helper = 'ap_v070_landing_' + _functional_token(point)
-    edit = records[point]['edit']
-    anchor = point if traversal else landing
-    pose = _landing_pose(anchor, point, records)
-    _emit_landing(generated, names, helper, pose, anchor if records[anchor]['edit'].get('bindInfo') else helper)
-    destination = pose if landing == anchor else _landing_pose(landing, point, records)
-    animation = records[landing]['edit'].get('traversalAnim') or edit.get('spawnEditable', {}).get('spawnAnim', '')
-    masks = ()
-    if traversal or point != landing:
-        masks = _destination_masks(bodies, animation if traversal else '', webs)
+    source = _landing_pose(point, point, records)
+    destination = _landing_pose(landing, point, records)
+    if projected is not None:
+        destination = {**source, 'spawnPosition': projected}
+    keep_air, air_masks = air
+    entry = source if keep_air else destination
+    bound = records[point]['edit'].get('bindInfo')
+    _emit_landing(generated, names, helper, entry, point if bound else helper)
+    masks = _point_masks(records[point]['edit'], point != landing, bodies, webs)
+    destinations = {}
     for mask in masks:
         marker = f'{helper}_{mask:016x}'
-        _emit_landing(generated, names, marker, destination, landing if records[landing]['edit'].get('bindInfo') else marker)
-    return pose['spawnPosition'], destination['spawnPosition'], masks
+        pose = source if mask in air_masks else destination
+        _emit_landing(generated, names, marker, pose, point if bound else marker)
+        destinations[mask] = pose['spawnPosition']
+    return entry['spawnPosition'], destinations
 
 
 def _build_landing_definitions(generated, map_key, names, records, stage, requests, donors):
     recipes = [*stage['recipes'], *stage.get('compatibility_recipes', ()), *stage.get('counter_recipes', ())]
-    landings, points, floors = _entrance_landings(recipes, records, map_key=map_key)
+    landings, points, projected, air = _entrance_landings(recipes, records, map_key=map_key)
     bodies = _substitute_landings(recipes, points, records, {} if requests is None else requests)
     webs = _donor_animation_webs(donors)
     result = {}
     for point, landing in sorted(landings.items()):
-        force_floor = map_key in {'e2m2_base', 'e4m2_swamp'} and point in floors
-        traversal = not force_floor and _traversal_entrance(records[point]['edit'])
         result[point] = _emit_point_landings(
-            generated, names, records, point, landing, bodies.get(point, ()), webs, traversal=traversal)
+            generated, names, records, point, landing, bodies.get(point, ()), webs, projected.get(point), air[point])
     return result
 
 
