@@ -620,6 +620,12 @@ def _entrance_landings(recipes, records, *, map_key=None):
         'e1m3_cult': dict.fromkeys(('game_target_spawn_950', 'game_target_spawn_340'), 'game_target_spawn_735'),
         'e2m2_base': {'rooftop_target_spawn_hub_arachnotron': 'rooftop_target_spawn_hub_zomb9',
                       'rooftop_target_spawn_hub_pinky3': 'rooftop_target_spawn_hub_zomb8',
+                      'rooftop_target_spawn_hub_imp1': 'rooftop_target_spawn_hub_prowler_4',
+                      'rooftop_target_spawn_hub_imp2': 'rooftop_target_spawn_hub_zomb7',
+                      'rooftop_target_spawn_hub_imp3': 'rooftop_target_spawn_hub_prowler_3',
+                      'rooftop_target_spawn_hub_imp4': 'rooftop_target_spawn_hub_zomb10',
+                      'rooftop_target_spawn_hub_imp5': 'rooftop_target_spawn_hub_prowler_2',
+                      'rooftop_target_spawn_hub_imp6': 'rooftop_target_spawn_hub_prowler_1',
                       'rooftop_target_spawn_hub_hellified7': 'rooftop_target_spawn_hub_hk2',
                       'rooftop_target_spawn_hub_hellified8': 'rooftop_target_spawn_hub_hk4',
                       'rooftop_target_spawn_hub_hellified9': 'rooftop_target_spawn_hub_zomb8',
@@ -644,7 +650,7 @@ def _entrance_landings(recipes, records, *, map_key=None):
                 for body in recipe['bodies'])
         for name in points[recipe['binding'].get('reference', '')]:
             _choose_entrance_landing(anchors, choices, fallback_owners, floor_overrides, ground, name, needs_floor, owners, pickups, portal_floors, positions, recipe, records, scope)
-    return {name:min(options)[1] for name,options in choices.items()}, points
+    return {name: min(options)[1] for name, options in choices.items()}, points, floor_overrides
 
 
 def _body_definitions(recipe, settings):
@@ -884,10 +890,9 @@ def _destination_masks(bodies, animation, webs):
     return sorted({enemy_spawn_mask(kind) for kind, donor in bodies if not animation.startswith(webs[donor])})
 
 
-def _emit_point_landings(generated, names, records, point, landing, bodies, webs):
+def _emit_point_landings(generated, names, records, point, landing, bodies, webs, *, traversal):
     helper = 'ap_v070_landing_' + _functional_token(point)
     edit = records[point]['edit']
-    traversal = _traversal_entrance(edit)
     anchor = point if traversal else landing
     pose = _landing_pose(anchor, point, records)
     _emit_landing(generated, names, helper, pose, anchor if records[anchor]['edit'].get('bindInfo') else helper)
@@ -904,11 +909,16 @@ def _emit_point_landings(generated, names, records, point, landing, bodies, webs
 
 def _build_landing_definitions(generated, map_key, names, records, stage, requests, donors):
     recipes = [*stage['recipes'], *stage.get('compatibility_recipes', ()), *stage.get('counter_recipes', ())]
-    landings, points = _entrance_landings(recipes, records, map_key=map_key)
+    landings, points, floors = _entrance_landings(recipes, records, map_key=map_key)
     bodies = _substitute_landings(recipes, points, records, {} if requests is None else requests)
     webs = _donor_animation_webs(donors)
-    return {point: _emit_point_landings(generated, names, records, point, landing, bodies.get(point, ()), webs)
-            for point, landing in sorted(landings.items())}
+    result = {}
+    for point, landing in sorted(landings.items()):
+        force_floor = map_key == 'e2m2_base' and point in floors
+        traversal = not force_floor and _traversal_entrance(records[point]['edit'])
+        result[point] = _emit_point_landings(
+            generated, names, records, point, landing, bodies.get(point, ()), webs, traversal=traversal)
+    return result
 
 
 def _append_functional_variants(clone, functional, functional_libraries, generated, name, names, source_names):
