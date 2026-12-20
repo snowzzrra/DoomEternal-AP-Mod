@@ -1103,7 +1103,7 @@ def _installation_receipt_message(receipt):
 
 
 class LauncherDoctor:
-    VERSION = "0.8.3"
+    VERSION = "0.8.4"
 
     def __init__(
         self,
