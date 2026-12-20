@@ -14,7 +14,6 @@ from typing import Any, cast
 import yaml
 
 from doom_eap.content.enemy_options import normalize_enemy_options
-from doom_eap.content.enemy_species import speed_capability_notice
 from doom_eap.strings import PlayerError
 
 OPTIONS_SCHEMA_VERSION = 3
@@ -436,8 +435,7 @@ def dump_player_yaml(
             GAME_NAME: {**imported[GAME_NAME], **document[GAME_NAME]},
         }
     document[GAME_NAME].pop("randomize_first_battery", None)
-    notice = "# " + speed_capability_notice() + "\n" if "enemy_speed" in document[GAME_NAME] else ""
-    return notice + yaml.safe_dump(
+    return yaml.safe_dump(
         document,
         allow_unicode=True,
         default_flow_style=False,

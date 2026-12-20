@@ -129,13 +129,3 @@ def validate_enemy_speed_percent(species, speed):
                 "apworld.errors", "enemy_speed_unqualified", species=str(species), capability=str(capabilities[species])
             )
         )
-
-
-def speed_capability_notice(labels=None):
-    capabilities = enemy_speed_capabilities()
-    labels = labels or {}
-    supported = [labels.get(species, species.replace("_", " ").title())
-                 for species, status in capabilities.items() if status == "qualified"]
-    if supported:
-        return player_text("apworld.notices", "speed_supported", species=str(", ".join(supported)))
-    return player_text('common', 'enemy_speed_fixed')

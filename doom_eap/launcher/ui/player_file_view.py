@@ -29,7 +29,6 @@ from PySide6.QtWidgets import (
 )
 
 from doom_eap.content.enemy_options import enemy_options_for_editing
-from doom_eap.content.enemy_species import speed_capability_notice
 from doom_eap.content.options_foundation import (
     GAME_NAME,
     load_player_yaml,
@@ -651,9 +650,7 @@ class PlayerFileView(QWidget):
             path = Path(filename)
             if path.suffix.lower() not in {".yaml", ".yml"}:
                 path = path.with_suffix(".yaml")
-            payload = (
-                "# " + speed_capability_notice() + "\n" + yaml.safe_dump(document, allow_unicode=True, sort_keys=False)
-            ).encode("utf-8")
+            payload = yaml.safe_dump(document, allow_unicode=True, sort_keys=False).encode("utf-8")
             destination = QSaveFile(str(path))
             if not destination.open(QIODevice.OpenModeFlag.WriteOnly):
                 raise OSError(destination.errorString())

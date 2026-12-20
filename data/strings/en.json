@@ -119,7 +119,6 @@
   "apworld.errors.unsupported_logic_difficulty": "Unsupported logic difficulty: {difficulty}. Supported: 0 (Expert), 1 (Standard), 2 (Relaxed)",
   "apworld.errors.upgrade_pool_does_not_fit": "DOOM Eternal upgrades do not fit the enabled checks; include more missions or checks, or reduce explicit Item Pool Overrides",
   "apworld.notices.resource_adjusted": "DOOM Eternal {profile} resource profile: Auto adjusted {original} to {actual} pool copies (budget {budget}).",
-  "apworld.notices.speed_supported": "Speed changes affect: {species}. Other enemies move at normal speed.",
   "apworld.notices.unprepared_start": "DOOM Eternal starting mission {mission} has no guaranteed combat preparation; keeping the configured loadout.",
   "apworld.readiness.armor_source": "Flame Belch or Super Shotgun, Meat Hook and Meat Hook Mastery",
   "apworld.settings.client_directory": "Directory where the DOOM Eternal Archipelago client is installed.",
