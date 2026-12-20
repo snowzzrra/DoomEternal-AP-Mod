@@ -6,11 +6,14 @@ import json
 import logging
 import os
 import re
+import selectors
 import shutil
+import signal
 import subprocess
 import sys
 import threading
 import time
+from contextlib import suppress
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -540,6 +543,132 @@ def runtime(configuration):
     return [str(proton), "runinprefix"], _proton_environment(configuration, prefix)
 
 
+_PROCESS_TIMEOUT = 30
+
+
+def _identity_chunk(process, pipes, deadline, details):
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not (ready := pipes.select(remaining)):
+            raise subprocess.TimeoutExpired(process.args, _PROCESS_TIMEOUT, stderr=details.get("stderr"))
+        for key, _ in ready:
+            chunk = os.read(key.fd, 65536)
+            if key.fileobj is process.stdout:
+                return chunk
+            if chunk:
+                details["stderr"] = ((details.get("stderr") or b"") + chunk)[-4096:]
+            else:
+                pipes.unregister(key.fd)
+
+
+def _identity_line(process, details):
+    from doom_eap.launcher.launcher_session import SESSION_PIPE_LIMIT
+
+    deadline = time.monotonic() + _PROCESS_TIMEOUT
+    line = bytearray()
+    with selectors.DefaultSelector() as pipes:
+        pipes.register(process.stderr, selectors.EVENT_READ)
+        pipes.register(process.stdout, selectors.EVENT_READ)
+        while True:
+            chunk = _identity_chunk(process, pipes, deadline, details)
+            if not chunk:
+                raise BrokenPipeError
+            line.extend(chunk)
+            if len(line) > SESSION_PIPE_LIMIT or b"\n" in chunk[:-1]:
+                raise ValueError("Invalid process identity frame")
+            if chunk.endswith(b"\n"):
+                return line
+
+
+class _ProcessIdentitySession:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.enabled = False
+        self.process = self.key = None
+
+    def __enter__(self):
+        self.enabled = os.name != "nt"
+        return self
+
+    def __exit__(self, *_):
+        with self.lock:
+            self.enabled = False
+            self._stop()
+
+    def _stop(self, *, kill=False):
+        process, self.process = self.process, None
+        self.key = None
+        if process is None:
+            return
+        with process:
+            process.stdin.close()
+            if not kill:
+                try:
+                    process.wait(timeout=1)
+                    return
+                except subprocess.TimeoutExpired:
+                    pass
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+
+    def _exchange(self, details):
+        process = self.process
+        os.write(process.stdin.fileno(), b"{}\n")
+        line = _identity_line(process, details)
+        return subprocess.CompletedProcess(process.args, process.poll() or 0, line, details.get("stderr"))
+
+    def _request(self, args, environment, details):
+        if self.key == (args, environment):
+            return self._exchange(details)
+        self._stop()
+        try:
+            self.process = subprocess.Popen(
+                args, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, bufsize=0, start_new_session=True,
+            )
+            os.set_blocking(self.process.stdin.fileno(), False)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+        self.key = args, environment
+        try:
+            response = self._exchange(details)
+        except BrokenPipeError:
+            return None
+        if response.returncode:
+            return None
+        # a supervisor without server mode answers the first probe with a session error
+        reply = json.loads(response.stdout)
+        if isinstance(reply, dict) and {"error", "can_close"} <= reply.keys():
+            self.enabled = False
+            return None
+        return response
+
+    def query(self, command, environment, expected, details):
+        with self.lock:
+            rows = None
+            try:
+                args = [*command, "--process-identity-server", "--expected-game-exe", expected]
+                response = self._request(args, environment, details) if self.enabled else None
+                if response is None:
+                    self._stop()
+                    response = subprocess.run(
+                        [*command, "--process-identity", "--expected-game-exe", expected],
+                        env=environment, input=b"", capture_output=True, timeout=_PROCESS_TIMEOUT, check=False,
+                    )
+                details.update(returncode=response.returncode, stderr=getattr(response, "stderr", None))
+                rows = _process_rows(response, details)
+                return rows
+            except BrokenPipeError:
+                details.update(reason="helper_exit", returncode=self.process.poll() if self.process else None)
+                return None
+            finally:
+                if rows is None:
+                    self._stop(kill=True)
+
+
+process_identity_session = _ProcessIdentitySession()
+
+
 def windows_processes(configuration, helper, *, diagnostics=None):
     """Return qualified guest identities, an empty tuple, or UNKNOWN (None)."""
     details = {} if diagnostics is None else diagnostics
@@ -547,12 +676,9 @@ def windows_processes(configuration, helper, *, diagnostics=None):
         command, environment = runtime(configuration)
         root = Path(configuration.get("game_root") or configuration["doom_base_dir"]).resolve()
         expected = (root.parent if root.name.casefold() == "base" else root) / "DOOMEternalx64vk.exe"
-        # the windowed supervisor requires stdin even for process queries
-        response = subprocess.run([*command, windows_path(helper), "--process-identity",
-                                   "--expected-game-exe", windows_path(expected)],
-                                  env=environment, input=b"", capture_output=True, timeout=30, check=False)
-        details.update(returncode=response.returncode, stderr=getattr(response, "stderr", None))
-        return _process_rows(response, details)
+        return process_identity_session.query(
+            [*command, windows_path(helper)], environment, windows_path(expected), details,
+        )
     except subprocess.TimeoutExpired as error:
         details.update(reason="timeout", timeout=True, stderr=error.stderr)
         return None

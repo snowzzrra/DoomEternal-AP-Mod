@@ -115,15 +115,26 @@ class SessionOwnerServer:
             self.close()
         return 0
 
+
+def respond_identity():
+    processes = windows_game_processes()
+    if "--expected-game-exe" in sys.argv:
+        expected = sys.argv[sys.argv.index("--expected-game-exe") + 1]
+        processes = tuple({**row, "same_executable": same_executable_path(row["path"], expected)}
+                          for row in processes) if processes is not None else None
+    respond({"processes": processes})
+
+
 def main():
     restore_standard_streams(require_pipes=True)
     if "--process-identity" in sys.argv:
-        processes = windows_game_processes()
-        if "--expected-game-exe" in sys.argv:
-            expected = sys.argv[sys.argv.index("--expected-game-exe") + 1]
-            processes = tuple({**row, "same_executable": same_executable_path(row["path"], expected)}
-                              for row in processes) if processes is not None else None
-        respond({"processes": processes})
+        respond_identity()
+        return 0
+    if "--process-identity-server" in sys.argv:
+        while raw := sys.stdin.buffer.readline(SESSION_PIPE_LIMIT + 1):
+            if len(raw) > SESSION_PIPE_LIMIT or not raw.endswith(b"\n"):
+                return 1
+            respond_identity()
         return 0
     return SessionOwnerServer().run()
 

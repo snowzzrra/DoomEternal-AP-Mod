@@ -1046,7 +1046,8 @@ async def amain(launch_args=None):
 
 def launch(*launch_args):
     colorama.init()
-    asyncio.run(amain(launch_args))
+    with bridge_config.process_identity_session:
+        asyncio.run(amain(launch_args))
     colorama.deinit()
 
 
