@@ -1426,6 +1426,69 @@ def _post_bfg_awareness(block):
     return _edit(block, path, {**events, 'num': 7, 'item[6]': {'eventCall': call}})
 
 
+_CULT_HUBS = {
+    'game_encounter_manager_centralhub_1': (8, 'game_encounter_spawn_group_cylinder_hub_zombies'),
+    'masterlevel_encounter_manager_revenant2': (16, 'masterlevel_encounter_spawn_group_cylinder_hub_zombies'),
+}
+
+
+def _event_items(rows):
+    return {'num': len(rows), **{f'item[{i}]': row for i, row in enumerate(rows)}}
+
+
+def _hub_call(event, *args):
+    return {'eventCall': {'eventDef': event, 'args': _event_items(args)}}
+
+
+def _hub_source(name):
+    size, group = _CULT_HUBS[name]
+    zombie = {'eEncounterSpawnType_t': 'ENCOUNTER_SPAWN_ZOMBIE_TIER_1'}
+    label = {'string': 'hub_zombies'}
+    spawn = _hub_call('spawnAI', zombie, {'int': size}, {'entity': group}, label)
+    events = [spawn, _hub_call('wait', {'float': 1}, {'bool': False}), spawn,
+              _hub_call('waitAIRemaining', zombie, {'int': 0}, label, {'bool': False})]
+    if name == 'game_encounter_manager_centralhub_1':
+        events.extend([
+            _hub_call('wait', {'float': 1.5}, {'bool': False}),
+            _hub_call('activateTarget', {'entity': 'game_target_relay_megareward'}, {'string': 'reward'}),
+        ])
+    else:
+        events.extend([
+            _hub_call('activateTarget', {'entity': 'game_sound_soundentity_stinger_29'}, {'string': ''}),
+            _hub_call('activateTarget', {'entity': 'game_trigger_trigger_158'}, {'string': 'exit'}),
+        ])
+    return _event_items([{'entity': name, 'events': _event_items(events)}])
+
+
+def _hub_spawn(binding, name):
+    return (binding.get('owner') == name and binding['entity'] == name and binding['mode'] == 'event'
+            and binding['event_def'] == 'spawnAI' and binding['arguments'][3:] == [{'string': 'hub_zombies'}])
+
+
+def _hub_wait(block, owner, source, recipes):
+    name = owner['name']
+    waves = [r for r in recipes if _hub_spawn(r['binding'], name)]
+    species = {body['species'] for wave in waves for body in wave['bodies']}
+    if not species - {'zombie_tier_1', 'zombie_tier_3'}:
+        return block
+    path = ('encounterComponent', 'entityEvents')
+    if len(waves) != 2 or _get(source['edit'], path) != _hub_source(name):
+        raise ValueError(f'Cultist Base hub encounter differs from the source: {name}')
+    path += ('item[0]', 'events')
+    events = list_items(_get(owner['edit'], path))
+    # kill counts are logical credits, so half the vanilla zombies is half of any replacement
+    kills = _CULT_HUBS[name][0]
+    mask = {'eEncounterSpawnType_t': 'ENCOUNTER_SPAWN_ANY'}
+    label = {'string': 'hub_zombies'}
+    damage = {'decl': {'damage': 'damage/triggerhurt/triggerhurt1000_instagib'}}
+    events[3:4] = [
+        _hub_call('waitKillCount', mask, {'int': kills}, label, {'bool': False}),
+        _hub_call('damageAI', damage, mask, label),
+        events[1],
+    ]
+    return _edit(block, path, _event_items(events))
+
+
 def _source_fallback_definition(record):
     if record['class'] != 'idTarget_Spawn':
         raise ValueError('Native fallback source is not a spawn point')
@@ -1744,6 +1807,12 @@ def materialize_native_recipe_calls(source, map_key, plan, source_maps, *, enemy
     _append_refill_aliases(aliases, map_key, names, plan, source, source_records)
     for recipe in plan["maps"][map_key]["recipes"]:
         _materialize_recipe_binding(aliases, changes, map_key, names, owners, plan, profiles, recipe, source, source_index, source_records)
+    if map_key == 'e1m3_cult':
+        for name in _CULT_HUBS.keys() & owners.keys():
+            start, end, block = changes[name]
+            block = _hub_wait(block, owners[name], source_records[name], plan["maps"][map_key]["recipes"])
+            changes[name] = start, end, block
+            traversal_requests.pop(name, None)
     for name, requests in traversal_requests.items():
         if any(request.traversal for request in requests.values()):
             start, end, block = changes[name]
