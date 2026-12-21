@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import copy
 import glob
-import hashlib
 import json
 import os
 import re
@@ -35,7 +34,7 @@ from doom_eap.contracts.receipt_delivery import (
     valid_materialization_epoch,
 )
 from doom_eap.contracts.runtime_context import canonical_map_name, catalog_map_key
-from doom_eap.runtime import bridge_config, bridge_saves
+from doom_eap.runtime import bridge_config, bridge_saves, native_tcp
 from doom_eap.runtime import sentinel_protocol_generated as codec
 from doom_eap.runtime.campaign import ACCESS_IDS, BOSS_PUBLISHERS, STAGES
 from doom_eap.runtime.deathlink import DeathLinkPublication
@@ -134,10 +133,6 @@ def cleanup_ammo_refill_request_files(directory=None):
 
 def check_event_files():
     return sorted(glob.glob(os.path.join(bridge_config.INV_DUMP_DIR, f"{bridge_config.CHECK_EVENT_PREFIX}*.txt")))
-
-
-def goal_event_files():
-    return sorted(glob.glob(os.path.join(bridge_config.DOOM_BASE_DIR, f"{bridge_config.GOAL_EVENT_PREFIX}*.evt")))
 
 
 def extract_location_id_from_event(path):
@@ -292,28 +287,6 @@ def discover_telemetry_markers():
     return valid_files
 
 
-def parse_goal_transition_event(path, include_raw=False):
-    data = {}
-    with open(path, encoding="utf-8", errors="ignore") as f:
-        for raw_line in f:
-            line = raw_line.strip()
-            if not line or "=" not in line:
-                continue
-            key, value = line.split("=", 1)
-            data[key] = value
-
-    if not data.get("from_map") or not data.get("to_map"):
-        return None
-    raw_from_map = data["from_map"]
-    raw_to_map = data["to_map"]
-    data["from_map"] = canonical_map_name(data["from_map"])
-    data["to_map"] = canonical_map_name(data["to_map"])
-    if include_raw:
-        data["raw_from_map"] = raw_from_map
-        data["raw_to_map"] = raw_to_map
-    return data
-
-
 def cleanup_telemetry_dumps():
     """Remove completed telemetry files before DOOM chooses a suffixed name."""
     removed_all = True
@@ -335,6 +308,7 @@ class CheckRuntime:
     def __init__(self, context):
         self.ctx = context
         self.wake = asyncio.Event()
+        self._menu_wake = asyncio.Event()
         self._checked_wake = asyncio.Event()
         self._fortress_wake = asyncio.Event()
         self._last_scan_ms = None
@@ -353,13 +327,14 @@ class CheckRuntime:
             if not self.ctx.deathlink.receiving:
                 return
             identity = await self.ctx.items._query_process_identity()
-            link = self.ctx.items._native_game_link_for_identity(identity) if identity else None
+            link = await self.ctx.items._blocking_native_worker().call(
+                self.ctx.items._native_game_link_for_identity, identity, process=identity) if identity else None
             session = copy.copy(self.ctx.deathlink)
             before = copy.deepcopy(self.ctx.deathlink._receiver.__dict__)
             session._receiver = copy.deepcopy(self.ctx.deathlink._receiver)
             def require_link():
                 if link is None:
-                    raise RuntimeError("Sentinel requires a qualified Windows game process")
+                    raise RuntimeError("Authenticated Core unavailable")
                 return link
             publication = DeathLinkPublication(require_link, session.active_event, session.mode)
             def advance():
@@ -396,7 +371,6 @@ class CheckRuntime:
                 if not session.enabled or result['local_state'] != 1:
                     return
                 domain = f"{link.namespace}:{result['instance_id']}"
-                self.ctx.items.reset_transient_effects('death_boundary')
                 await self.report_local_death(native=(domain, result))
                 if not self.ctx.receipt_session.is_current(token, self.ctx.state_key):
                     return
@@ -408,62 +382,6 @@ class CheckRuntime:
             if pending != self._deathlink_pending:
                 self._deathlink_pending = pending
                 bridge_config.logger.info('[DeathLink] Native local observation pending: %s', error)
-
-    async def check_game_duration_death(self):
-        selected = (await self.ctx.saves.update_save_slot_lifecycle())
-        if not selected:
-            # The durable-save path is available but deliberately frozen until
-            # native gameplay evidence promotes a slot. Do not fall back to a
-            # newest-mtime game.details reader while in menus.
-            return True
-        path = selected.path
-        if self.ctx.save_observer.duration_is_current(selected, self.ctx.server_checked_locations_ready):
-            return True
-
-        receipt_token = self.ctx.receipt_session.capture(self.ctx.state_key)
-        observation_token = self.ctx.save_observer.capture_observation()
-
-        def observation_current():
-            return (
-                self.ctx.receipt_session.is_current(receipt_token, self.ctx.state_key)
-                and self.ctx.save_observer.observation_is_current(observation_token)
-            )
-
-        try:
-            snapshot = await asyncio.to_thread(bridge_saves.probe_game_duration, path)
-        except (OSError, RuntimeError, ValueError, WebSocketException) as error:
-            if not observation_current():
-                return True
-            self.ctx.death_observer.probe_failed(error)
-            return False
-
-        current = await self.ctx.saves.admitted_campaign_save()
-        if not observation_current() or current != selected:
-            return True
-        self.ctx.death_observer.probe_succeeded()
-        self.ctx.save_observer.accept_duration(selected, self.ctx.server_checked_locations_ready)
-        self.ctx.saves.observe_weapon_masteries(snapshot["mastery_records"], selected)
-        self.ctx.saves.observe_mission_challenges(
-            snapshot["mission_challenge_records"], selected
-        )
-        marker = (await self.read_active_map_identity())
-        event_identity = self.ctx.death_observer.observe_checkpoint(
-            snapshot, selected, self.ctx.save_observer.readiness.load_epoch,
-            marker["runtime_map"] if marker else "unknown",
-        )
-        if event_identity is None:
-            return True
-        self.ctx.items.reset_transient_effects("death_boundary")
-        bridge_config.logger.info(
-            "[DeathLink] LOCAL_DEATH_OBSERVED event_identity=%s",
-            event_identity,
-        )
-        return True
-
-    async def check_game_details_death(self):
-        details = (await self.ctx.saves.observe_active_game_details())
-        if self.ctx.death_observer.observe_details(details):
-            bridge_config.logger.info("[DeathLink] LOCAL_DEATH_OBSERVED source=game.details path=%s", details.get("_path"))
 
     async def report_local_death(self, *, native):
         await self.ctx.deathlink.report_local_death(self.ctx.auth, self.ctx.send_death,
@@ -513,10 +431,40 @@ class CheckRuntime:
         )
 
     async def check_campaign_goal_event(self):
-        """Consume independent map files and native transition triggers."""
+        """Publish map condumps and transitions observed by the Core."""
         if not (await self.ctx.items.check_and_update_event_session()):
             return False
         return await self._publish_campaign_events()
+
+    def record_core_transition(self, source, target, evidence):
+        event = dict(from_map=source, to_map=target, namespace=evidence.namespace,
+                     root=evidence.native_root, slot=evidence.slot_directory, source_file=evidence.source_file)
+        if not PUBLISHER_ENGINE.observe("native_transition", event):
+            return
+        queue = self.ctx.session_state.setdefault("core_transitions", [])
+        if event not in queue:
+            queue.append(event)
+            self.ctx.persist_session_state()
+
+    async def _publish_core_transition(self, token):
+        queue = self.ctx.session_state.get("core_transitions")
+        evidence = bridge_saves.read_gameplay_save_evidence()
+        if not queue or not evidence or not evidence.native_safe:
+            return False
+        event = queue[0]
+        if (event["namespace"], event["root"], event["slot"]) != (
+                evidence.namespace, evidence.native_root, evidence.slot_directory):
+            return False
+        work = self.ctx.items._native_work_identity()
+        for publisher in PUBLISHER_ENGINE.observe("native_transition", event):
+            description = f"native transition {event['from_map']} -> {event['to_map']}"
+            if not await self.execute_publisher(publisher, "native_transition", description):
+                return True
+            if work != self.ctx.items._native_work_identity() or not self.ctx.receipt_session.is_current(token, self.ctx.state_key):
+                return True
+        queue.pop(0)
+        self.ctx.persist_session_state()
+        return True
 
     async def _publish_campaign_events(self):
         receipt_token = self.ctx.receipt_session.capture(self.ctx.state_key)
@@ -527,12 +475,7 @@ class CheckRuntime:
             if not self.ctx.receipt_session.is_current(receipt_token, self.ctx.state_key):
                 return observed
 
-        for path in goal_event_files():
-            observed = True
-            await self._consume_transition_event(path, receipt_token, quarantine_root)
-            if not self.ctx.receipt_session.is_current(receipt_token, self.ctx.state_key):
-                return observed
-        return observed
+        return await self._publish_core_transition(receipt_token) or observed
 
     async def _publish_saved_boss(self, stage, token, source="save_fallback"):
         publisher = next(item for item in PUBLISHERS if item.key == BOSS_PUBLISHERS[stage])
@@ -550,7 +493,7 @@ class CheckRuntime:
             return await self._publish_saved_boss(pending, token, "boss_proof")
         if not goals.needs_boss_save:
             return False
-        selected = await self.ctx.saves.admitted_campaign_save("game.details")
+        selected = await self.ctx.saves.admitted_campaign_save(require_sample=False)
         if token != goals.candidate_token() or not self.ctx.receipt_session.is_current(receipt_token, self.ctx.state_key):
             return False
         readiness = self.ctx.save_observer.readiness
@@ -672,37 +615,6 @@ class CheckRuntime:
             return
         await self._publish_killsanity(game_running, link, tracker, identity)
 
-    async def prime_death_baseline(self):
-        if not getattr(self.ctx, '_death_baseline_pending', False):
-            return
-        token = self.ctx.receipt_session.capture(self.ctx.state_key)
-        try:
-            root = await self.ctx.saves._admitted_campaign_root()
-            if root is None or not self.ctx.receipt_session.is_current(token, self.ctx.state_key):
-                return
-            path = bridge_config.STEAM_REMOTE_DIR / root / 'GAME-AUTOSAVE0' / 'game_duration.dat'
-            try:
-                path.stat()
-            except FileNotFoundError:
-                self.ctx.death_observer.start_empty_slot('GAME-AUTOSAVE0')
-                self.ctx._death_baseline_pending = False
-                return
-            selected = bridge_saves.admitted_ap_save(bridge_config.STEAM_REMOTE_DIR, root)
-            if selected is None:
-                return
-            snapshot = await asyncio.to_thread(bridge_saves.probe_game_duration, selected.path)
-            current = await self.ctx.saves.admitted_campaign_save()
-            if (current != selected
-                    or not self.ctx.receipt_session.is_current(token, self.ctx.state_key)):
-                return
-            # this read establishes history; live save proof still controls death publication.
-            self.ctx.death_observer.observe_checkpoint(snapshot, selected, 0, 'session_baseline')
-            self.ctx._death_baseline_pending = False
-        except (OSError, RuntimeError, ValueError, WebSocketException) as error:
-            if str(error) != getattr(self.ctx, '_death_baseline_error', None):
-                bridge_config.logger.warning('[DeathLink] Initial save baseline pending: %s', error)
-                self.ctx._death_baseline_error = str(error)
-
     def _map_event_trigger(self, publishers, filename):
         trigger = next(
             item
@@ -754,50 +666,6 @@ class CheckRuntime:
             self._cleanup_map_event(path, publishers, filename)
         return observed
 
-    async def _consume_transition_event(self, path, receipt_token, quarantine_root):
-        try:
-            event = parse_goal_transition_event(path, include_raw=True)
-        except OSError as error:
-            bridge_config.logger.warning("[PUBLISHER] EVENT_READ_RETRY filename=%s error=%s", os.path.basename(path), error)
-            return
-        if event is None:
-            self._quarantine_transition(path, quarantine_root)
-            return
-        matching = PUBLISHER_ENGINE.observe("native_transition", event)
-        if not matching:
-            bridge_config.logger.info(
-                "[PUBLISHER] TRANSITION_IGNORED from=%s to=%s reason=no_contract",
-                event["from_map"],
-                event["to_map"],
-            )
-            try:
-                os.remove(path)
-            except FileNotFoundError:
-                pass
-            return
-        completed = []
-        for publisher in matching:
-            completed.append(
-                await self.execute_publisher(publisher,
-                    "native_transition",
-                    f"native transition {event['from_map']} -> {event['to_map']}",
-                )
-            )
-            if not self.ctx.receipt_session.is_current(receipt_token, self.ctx.state_key):
-                return
-        if all(completed):
-            try:
-                os.remove(path)
-            except FileNotFoundError:
-                pass
-            except OSError as error:
-                bridge_config.logger.warning(
-                    "[PUBLISHER] EVENT_CLEANUP_RETRY key=native_transition "
-                    "filename=%s error=%s",
-                    os.path.basename(path),
-                    error,
-                )
-
     def _cleanup_map_event(self, path, publishers, filename):
         try:
             path.unlink()
@@ -811,27 +679,6 @@ class CheckRuntime:
                 error,
             )
 
-    def _quarantine_transition(self, path, quarantine_root):
-        try:
-            raw = Path(path).read_text(encoding="utf-8", errors="replace")
-        except OSError as error:
-            bridge_config.logger.warning("[PUBLISHER] EVENT_READ_RETRY filename=%s error=%s", os.path.basename(path), error)
-            return
-        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
-        quarantine_malformed_event(
-            Path(path),
-            key="native_transition",
-            contents=raw,
-            sha256=digest,
-            quarantine_root=quarantine_root,
-        )
-        bridge_config.logger.warning(
-            "[PUBLISHER] EVENT_MALFORMED key=native_transition filename=%s sha256=%s",
-            os.path.basename(path),
-            digest,
-        )
-        return
-
     async def death_monitor_loop(self):
         while not self.ctx.exit_event.is_set():
             if not self.ctx.item_state_ready:
@@ -839,7 +686,6 @@ class CheckRuntime:
                 await asyncio.sleep(0.25)
                 continue
             await self.poll_native_deathlink()
-            await self.prime_death_baseline()
             (await self.check_rpc_autopause())
             (await self.queue_received_deathlink())
             game_running = bool(await self.ctx.items._query_process_identity())
@@ -847,7 +693,7 @@ class CheckRuntime:
             if not game_running:
                 await asyncio.sleep(1.0)
                 continue
-            await self._poll_death_and_save_checks()
+            await self._poll_save_checks()
 
     def _physical_event_paths(self):
         event_paths_by_location = {}
@@ -865,12 +711,16 @@ class CheckRuntime:
     async def flush_check_event_files(self):
         get_key = getattr(self.ctx, "get_ap_state_key", None)
         state_key = get_key() if get_key else None
-        if not state_key or not (await self.ctx.items.check_and_update_event_session()):
-            return
-        await self._publish_physical_events(state_key)
+        if not state_key:
+            return "room_unavailable"
+        if not await self.ctx.items.check_and_update_event_session():
+            return "process_unqualified"
+        return await self._publish_physical_events(state_key)
 
     async def _publish_physical_events(self, state_key):
         event_paths_by_location, unknown_event_paths = self._physical_event_paths()
+        self._pending_files = len(unknown_event_paths) + sum(map(len, event_paths_by_location.values()))
+        self._last_scan_ms = time.time_ns() // 1_000_000
 
         for path in unknown_event_paths:
             bridge_config.logger.warning(
@@ -887,9 +737,7 @@ class CheckRuntime:
                 pending_locations.append(location_id)
 
         await self.ctx.physical_checks.publish(pending_locations, self.check_publication())
-        if os.name != "nt":
-            return self._physical_blocked_reason(pending_locations, event_paths_by_location,
-                                                 unknown_event_paths, facts)
+        return self._physical_blocked_reason(pending_locations, event_paths_by_location, unknown_event_paths, facts)
 
     def _physical_blocked_reason(self, pending_locations, event_paths_by_location, unknown_event_paths, facts):
         after = self.check_observation()
@@ -920,60 +768,24 @@ class CheckRuntime:
         except (OSError, ValueError):
             bridge_config.logger.debug("[Trigger] Launcher status unavailable")
 
-    async def _flush_proton_events(self):
-        names = os.listdir(bridge_config.INV_DUMP_DIR)
-        self._pending_files = sum(name.startswith(bridge_config.CHECK_EVENT_PREFIX) and name.endswith(".txt")
-                                  and name not in PUBLISHER_MAP_EVENT_FILENAMES for name in names)
-        self._last_scan_ms = time.time_ns() // 1_000_000
+    async def _flush_visible_checks(self):
         if not self._tracker_connected():
             return "disconnected" if self.ctx.item_state_ready else "item_state_not_ready"
-
-        campaign = not PUBLISHER_MAP_EVENT_FILENAMES.isdisjoint(names) or bool(goal_event_files())
-        pending = bool(self._pending_files or campaign)
-        timer = asyncio.get_running_loop().call_later(0.5, self._report_check_status, "qualifying_process")
-        try:
-            reason = await self.ctx.items.prepare_proton_events(pending)
-        finally:
-            timer.cancel()
-        if reason or not pending:
-            return reason
-        return await self._publish_proton_events(campaign)
-
-    def _proton_events_ready(self):
-        return self._tracker_connected() and self.ctx.items.proton_events_current()
-
-    async def _publish_proton_events(self, campaign):
-        if not self._proton_events_ready():
-            return "session_changed"
-        reason = None
-        if self._pending_files:
-            reason = await self._publish_physical_events(self.ctx.get_ap_state_key())
-        if campaign:
-            if not self._proton_events_ready():
-                return "session_changed"
-            await self._publish_campaign_events()
-        return reason
-
-    async def _flush_visible_checks(self):
-        if os.name != "nt":
-            self._report_check_status(await self._flush_proton_events())
-        elif self._tracker_connected():
-            await self.flush_check_event_files()
+        reason = await self.flush_check_event_files()
+        if self._tracker_connected():
             await self.check_campaign_goal_event()
+        return reason
 
     async def physical_check_loop(self):
         while not self.ctx.exit_event.is_set():
             try:
-                await self._flush_visible_checks()
+                self._report_check_status(await self._flush_visible_checks())
             except StaleNativeResult:
-                if os.name != "nt":
-                    self._report_check_status("session_changed")
-                continue
+                self._report_check_status("session_changed")
             except asyncio.CancelledError:
                 raise
             except (OSError, RuntimeError, ValueError, WebSocketException):
-                if os.name != "nt":
-                    self._report_check_status("scan_or_publication_error")
+                self._report_check_status("scan_or_publication_error")
                 bridge_config.logger.exception("[Trigger] Check publication interrupted; retrying")
                 await asyncio.sleep(1.0)
             await asyncio.sleep(0.1)
@@ -1006,6 +818,7 @@ class CheckRuntime:
         tasks = [asyncio.create_task(loop()) for loop in
                  (self._maintenance_loop, self._level_loop, self._file_wakes, self._native_wakes)]
         tasks.extend(asyncio.create_task(self._publication_loop(wake, publish)) for wake, publish in (
+            (self._menu_wake, partial(self.ctx.saves.synchronize_campaign_menu, first_only=True)),
             (self._checked_wake, self._publish_checked_snapshot),
             (self._fortress_wake, self.ctx.saves.synchronize_fortress_phase),
         ))
@@ -1035,16 +848,15 @@ class CheckRuntime:
             self.invalidate_map_identity("game_not_running")
             return
         self.ctx.heartbeat_iteration_count += 1
-        if self.ctx.heartbeat_iteration_count % 15 == 0:
+        heartbeat = self.ctx.heartbeat_iteration_count % 15 == 0
+        if heartbeat:
             bridge_config.logger.info(
                 "[Tracking] TRACKER_HEARTBEAT active_slot=%s map=%s items_processed=%d/%d",
                 self.ctx.save_observer.selection.slot or "<none>",
                 self.ctx.runtime_lifecycle.map_identity.current_map or "<none>",
                 self.ctx.items.items_processed, len(self.ctx.items_received),
             )
-            await self.ctx.items._publish_owner_ammo_refill(heartbeat=True)
-        if self._tracker_connected():
-            await self._poll_maintenance()
+        await self._poll_maintenance(heartbeat=heartbeat)
 
     async def _level_loop(self):
         while not self.ctx.exit_event.is_set():
@@ -1059,6 +871,7 @@ class CheckRuntime:
                 pass
 
     def wake_publications(self):
+        self._menu_wake.set()
         self._checked_wake.set()
         self._fortress_wake.set()
 
@@ -1077,7 +890,14 @@ class CheckRuntime:
 
     async def _file_wakes(self):
         previous = None
+        next_health = 0.0
         while not self.ctx.exit_event.is_set():
+            if time.monotonic() >= next_health:
+                peer = native_tcp.live_peer()
+                healthy = peer and peer.loop.time() - peer.last < 3
+                bridge_config.emit_launcher_event("sentinel_health", pid=peer.scope["pid"] if healthy else None,
+                                                  timestamp_ms=time.time_ns() // 1_000_000)
+                next_health = time.monotonic() + 1
             current = (await asyncio.to_thread(discover_active_map_markers), bridge_saves.read_gameplay_save_evidence(),
                        self.ctx.runtime_lifecycle.capture_work(), self.ctx.save_observer.readiness)
             if current != previous:
@@ -1093,14 +913,20 @@ class CheckRuntime:
                 await asyncio.sleep(1.0)
                 continue
             try:
-                link = await self.ctx.items._native_game_link_async()
-                page = await self.ctx.items._native_call(link, "request", 4, payload={"after_event": cursor})
+                page = await self._native_wake_page(cursor)
                 instance, cursor = self._advance_native_cursor(instance, cursor, page)
             except (StaleNativeResult, OSError, RuntimeError, ValueError):
-                await asyncio.sleep(2.0)
+                self.ctx.saves.invalidate_core_sample()
+                await asyncio.sleep(0.5)
                 continue
             # level work shares the single native worker; file and fallback wakes cover it meanwhile
             await asyncio.sleep(1.0 if self.ctx.level_ready.pending else 0.25)
+
+    async def _native_wake_page(self, cursor):
+        link = await self.ctx.items._native_game_link_async()
+        page = await self.ctx.items._native_call(link, "gameplay_page", cursor)
+        await self.ctx.saves.refresh_core(link, page)
+        return page
 
     def _advance_native_cursor(self, instance, cursor, page):
         if instance != page["instance_id"]:
@@ -1184,18 +1010,9 @@ class CheckRuntime:
                 await asyncio.sleep(self.ctx.tracker_backoff)
         self.ctx.tracker_alive = False
 
-    async def _poll_death_and_save_checks(self):
+    async def _poll_save_checks(self):
         work_token = self.ctx.runtime_lifecycle.capture_work()
-        used_duration = False
-        if not bridge_config.DEATH_PROBE.is_file() and not getattr(self.ctx, "_save_probe_missing_logged", False):
-            bridge_config.logger.warning("[Challenge] SAVE_PROBE_UNAVAILABLE reason=helper_missing path=%s", bridge_config.DEATH_PROBE)
-            self.ctx._save_probe_missing_logged = True
-        if bridge_saves.death_probe_available():
-            used_duration = await self.check_game_duration_death()
-        if not self._tracking_work_current(work_token):
-            return
-        if not used_duration:
-            await self.check_game_details_death()
+        await self.ctx.saves.observe_core_checks()
         if not self._tracking_work_current(work_token):
             return
         await self.ctx.saves.check_weapon_mastery_locations()
@@ -1249,14 +1066,23 @@ class CheckRuntime:
         if ingested:
             await self.process_level_ready(newest_path)
 
-    async def _poll_maintenance(self):
+    async def _poll_maintenance(self, *, heartbeat=False):
+        work = self.ctx.runtime_lifecycle.capture_work()
+        menu_attempted = False
+        if self._tracker_connected() and self._tracking_work_current(work):
+            menu_attempted = await self.ctx.saves.synchronize_campaign_menu(first_only=True)
+        if not self._tracking_work_current(work):
+            return
+        if heartbeat:
+            await self.ctx.items._publish_owner_ammo_refill(heartbeat=True)
+        if self._tracker_connected() and self._tracking_work_current(work):
+            await self._poll_tracking(work, menu_attempted)
+
+    async def _poll_tracking(self, work, menu_attempted):
         try:
             await self.ctx.saves.checkpoint_recovery_ready()
             evidence = bridge_saves.read_gameplay_save_evidence()
-            if getattr(evidence, "state", None) == "not_running":
-                self.ctx.items.reset_transient_effects("game_exit")
-            else:
-                await self.ctx.transient_effect_manager.tick(self.ctx.items._observe_transient_runtime())
+            await self.ctx.transient_effect_manager.tick(self.ctx.items._observe_transient_runtime())
             self.ctx.items._refresh_runtime_context(
                 getattr(self.ctx, "_connected_slot_data", {}), evidence
             )
@@ -1268,11 +1094,12 @@ class CheckRuntime:
         except (OSError, RuntimeError, ValueError, WebSocketException) as exc:
             bridge_config.logger.warning("[Tracking] Error during reconnection reconciliation: %s", exc)
 
-        work = self.ctx.runtime_lifecycle.capture_work()
+        if not self._tracking_work_current(work):
+            return
         await self.reconcile_fast_travel_unlock("readiness")
         if self._tracking_work_current(work):
             await self.check_campaign_goal()
-        if self._tracking_work_current(work):
+        if not menu_attempted and self._tracking_work_current(work):
             await self.ctx.saves.synchronize_campaign_menu()
 
     def advance_automap_cleanup_epoch(self):
@@ -1617,14 +1444,13 @@ class CheckRuntime:
         return True
 
     def invalidate_map_identity(self, reason, *, clear_pending=True):
-        self.ctx.items.reset_transient_effects(reason)
+        if reason != "game_not_running":
+            self.ctx.items.reset_transient_effects(reason)
         if getattr(self.ctx, "last_marker_reject_reason", None) != reason:
             bridge_config.logger.info("[MAP] MAP_IDENTITY_MARKER_REJECTED reason=%s", reason)
             self.ctx.last_marker_reject_reason = reason
         self.ctx.runtime_lifecycle.clear_map()
         self.ctx.runtime_lifecycle.record_lease_publication(None, False)
-        if reason == "game_not_running":
-            self.ctx.runtime_lifecycle.clear_context(clear_log=True)
         if clear_pending:
             self.ctx.runtime_lifecycle.clear_pending_marker()
         self.ctx.save_observer.clear_mission_select()
@@ -1912,59 +1738,6 @@ def resolve_placement_records(location_ids, network_items, slot_info_by_id, name
             "local": local,
         })
     return records
-
-
-@dataclass(frozen=True)
-class SaveCheckBinding:
-    identity: str
-    team: int
-    slot: int
-    state_key: str | None
-    registry_revision: str
-    checked: frozenset[int]
-    item_ready: bool
-    persist_enabled: bool
-
-
-class SaveCheckObservations:
-    def __init__(self, observer, scope, persist, logger):
-        self._observer, self._scope, self._persist, self._logger = observer, scope, persist, logger
-
-    def observe_record(self, kind, slot, unlockable, record):
-        return self._observer.observe_record(kind, slot, unlockable, record)
-
-    def observe_edges(self, observer_key, records, entries, slot_directory,
-                      first_sample_pending=frozenset()):
-        if not self._scope.item_ready:
-            return set()
-        acknowledged = {
-            key
-            for key, entry in entries.items()
-            if entry["location_id"] in self._scope.checked
-        }
-        pending, created, new_edges = self._observer.observe_edges(
-            session_identity=self._scope.identity,
-            team=self._scope.team,
-            slot=self._scope.slot,
-            doom_save_slot=slot_directory,
-            registry_revision=self._scope.registry_revision,
-            observer_key=observer_key,
-            records=records,
-            acknowledged_records=acknowledged,
-            first_sample_pending=first_sample_pending,
-        )
-        if self._scope.persist_enabled:
-            self._persist()
-        if created:
-            self._logger.info(
-                "[OBSERVER] BASELINE_CREATED session=%s save_slot=%s records=%s",
-                self._scope.state_key,
-                slot_directory,
-                sum(records.values()),
-            )
-        for key in sorted(new_edges):
-            self._logger.info("[OBSERVER] %s key=%s", "BASELINE_CATCHUP" if created else "EDGE_COMPLETE", key)
-        return pending
 
 
 class CheckedVisuals:

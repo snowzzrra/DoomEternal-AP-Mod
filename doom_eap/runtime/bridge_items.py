@@ -34,7 +34,7 @@ from doom_eap.contracts.receipt_delivery import (
     stable_command_key,
 )
 from doom_eap.contracts.save_observation import CheckpointRecoveryState
-from doom_eap.runtime import bridge_checks, bridge_config, bridge_saves
+from doom_eap.runtime import bridge_checks, bridge_config, bridge_saves, native_tcp
 from doom_eap.runtime.ammo import AMMO_REFILL_ITEM_ID, AmmoCommandScope, active_crucible
 from doom_eap.runtime.bridge_saves import SaveObserverBaselineStore
 from doom_eap.runtime.campaign import STAGES
@@ -119,9 +119,7 @@ class ItemRuntime:
         self._ammo_publish_lock = asyncio.Lock()
         self._last_ammo_attempt = None
         self._native_wait = None
-        self._event_flight = None
-        self._event_scope = None
-        self._event_expiry = 0.0
+        self._core_baseline = None
 
     async def _owner_reconcile(self, evidence, *, selected=None):
         if self.ctx.room_delivery is None:
@@ -382,67 +380,11 @@ class ItemRuntime:
         )
         return selected
 
-    def _proton_event_scope(self):
-        directory = Path(bridge_config.INV_DUMP_DIR).resolve()
-        info = directory.stat()
-        scope = self.ctx.get_ap_state_key(), self._native_work_identity(), directory, info.st_dev, info.st_ino
-        return scope, self._event_key(directory / "ap_event_session.json")
-
-    def proton_events_current(self):
-        return time.monotonic() < self._event_expiry and self._event_scope == self._proton_event_scope()
-
-    @staticmethod
-    def _probe_event_process():
-        identity = bridge_config.doom_process_identity(verify=True)
-        return identity, time.monotonic() + 2.0
-
-    async def prepare_proton_events(self, pending=False):
-        key = self.ctx.get_ap_state_key()
-        if not key:
-            return "room_unavailable"
-        scope, bound = self._proton_event_scope()
-        if bound == key and not pending:
-            return None
-        if bound == key and self._event_scope == (scope, bound) and time.monotonic() < self._event_expiry:
-            return None
-
-        self._event_scope = None
-        expiry, reason = await self._qualify_event_scope(scope, bound)
-        if reason:
-            return reason
-        self._bind_event_session(key)
-        self._event_scope = scope, key
-        self._event_expiry = expiry
-        return None
-
-    async def _qualify_event_scope(self, scope, bound):
-        if self._event_flight is None or self._event_flight[1].done():
-            future = asyncio.get_running_loop().run_in_executor(None, self._probe_event_process)
-            self._event_flight = (scope, bound), future
-        owner, future = self._event_flight
-        identity, expiry = await asyncio.shield(future)
-        if owner != (scope, bound) or owner != self._proton_event_scope():
-            return expiry, "session_changed"
-        if not identity:
-            return expiry, "process_unqualified"
-        if time.monotonic() >= expiry:
-            return expiry, "qualification_expired"
-        return expiry, None
-
-    def _bind_events_task(self):
-        return self.check_and_update_event_session if os.name == "nt" else self.prepare_proton_events
-
     async def check_and_update_event_session(self):
-        current_key = self.ctx.get_ap_state_key()
-        if not current_key:
+        key = self.ctx.get_ap_state_key()
+        if not key or native_tcp.live_peer() is None:
             return False
-        try:
-            identity = await self._query_process_identity()
-        except StaleNativeResult:
-            return False
-        if not identity or current_key != self.ctx.get_ap_state_key():
-            return False
-        return self._bind_event_session(current_key)
+        return self._bind_event_session(key)
 
     @staticmethod
     def _event_key(session_file):
@@ -569,8 +511,7 @@ class ItemRuntime:
         self.ctx.receipt_session.restore_boundary(0)
         self.ctx.session_state.pop("deathlinked", None)
         self.ctx.deathlink.bind(self.ctx.state_key, self.ctx.session_state)
-        if self.ctx.death_observer.bind(namespace_id(effective_seed_name, self.ctx.team, self.ctx.slot, generation)):
-            self.ctx._death_baseline_pending = True
+        self.ctx.death_observer.bind(namespace_id(effective_seed_name, self.ctx.team, self.ctx.slot, generation))
         raw_save_observations = self.ctx.session_state.get("save_slot_observations", {})
         self.ctx.session_state["save_slot_observations"] = self.ctx.save_observer.restore_slot_observations(raw_save_observations)
         self.ctx.session_state.pop("sticky_mastery_observed", None)
@@ -618,48 +559,47 @@ class ItemRuntime:
         self.ctx._room_session_authoritative = True
         self.ctx.deathlink.reconfigure_grace(bridge_config.load_config().get('death_link_grace', 0),
                                           self.ctx.persist_session_state)
-        self.ctx.session_tasks.start(self._bind_events_task())
+        self.ctx.session_tasks.start(self.check_and_update_event_session)
 
     def native_game_link(self):
-        identity = bridge_config.doom_process_identity()
-        return self._native_game_link_for_identity(identity)
+        return self._native_game_link_for_identity(native_tcp.game_identity())
 
     def _native_game_link_for_identity(self, identity):
-        from doom_eap.runtime.inventory import SentinelWeaponPoints, namespace_id
-        if not identity or not identity.startswith("windows:"):
-            raise RuntimeError("Sentinel requires a qualified Windows game process")
+        from doom_eap.runtime.inventory import namespace_id
+        peer = native_tcp.live_peer()
+        if peer is None or peer.identity() != identity:
+            raise RuntimeError("Authenticated Core unavailable")
         namespace = (namespace_id(self.ctx.room_seed_name, self.ctx.team, self.ctx.slot, self.ctx._connected_slot_data["native_generation_fingerprint"])
                      if self.ctx.room_seed_name and self.ctx._connected_slot_data else "0" * 64)
-        probe = Path(os.environ.get("SENTINEL_TRANSPORT_RELAY", bridge_config.DEATH_PROBE))
-        key = (identity, namespace, str(probe))
+        return self._link_for_room(identity, peer.scope["pid"], namespace)
+
+    def _link_for_room(self, identity, pid, namespace):
+        from doom_eap.runtime.inventory import SentinelWeaponPoints
+        native_tcp.check_room(namespace)
+        key = identity, namespace
         if getattr(self.ctx, "_native_link_key", None) != key:
             if getattr(self.ctx, "_native_link", None) is not None:
                 self.ctx._native_link.close()
-            command, environment = (), None
-            if os.name != "nt":
-                from doom_eap.runtime.bridge_config import runtime
-                command, environment = runtime(bridge_config.config)
             self.ctx._native_link = SentinelWeaponPoints(
-                probe, int(identity.split(":")[1]), namespace,
-                command_prefix=command, environment=environment,
+                pid, namespace, game=identity,
                 diagnostic=lambda evidence: bridge_config.log_item_event("ITEM_NATIVE_PROBE_RESPONSE", **evidence))
             self.ctx._native_link_key = key
-            self.ctx._native_link._process_identity = identity
         return self.ctx._native_link
 
     def _native_work_identity(self):
-        return (self.ctx.state_key, self.ctx.room_seed_name, self.ctx.team, self.ctx.slot, id(self.ctx.session_state),
+        game = native_tcp.game_identity()
+        return (game, self.ctx.state_key, self.ctx.room_seed_name, self.ctx.team, self.ctx.slot, id(self.ctx.session_state),
                 self.ctx.runtime_lifecycle.capture_work(), self.ctx.receipt_session.capture(self.ctx.state_key),
                 self.ctx._connected_slot_data.get("native_generation_fingerprint"), self.ctx.exit_event.is_set())
 
     def _blocking_native_worker(self):
         from doom_eap.runtime.native_transport import NativeWorker
         if not hasattr(self.ctx, "_native_worker"):
-            self.ctx._native_worker = NativeWorker(self._native_work_identity, bridge_config.doom_process_identity)
+            self.ctx._native_worker = NativeWorker(self._native_work_identity)
         return self.ctx._native_worker
 
     async def _query_process_identity(self):
-        return await self._blocking_native_worker().call(bridge_config.doom_process_identity, verify=True)
+        return native_tcp.game_identity()
 
     async def _native_game_link_async(self):
         identity = await self._query_process_identity()
@@ -667,7 +607,7 @@ class ItemRuntime:
 
     async def _native_call(self, link, method, *args, **kwargs):
         return await self._blocking_native_worker().call(
-            getattr(link, method), *args, process=getattr(link, "_process_identity", None), **kwargs)
+            getattr(link, method), *args, process=link._process_identity, **kwargs)
 
     def _block_item_state(self, error):
         self.ctx._item_state_error = str(error)
@@ -1061,12 +1001,14 @@ class ItemRuntime:
             link = link or (await self._native_game_link_async())
             admitted = admitted or (await self.ctx.saves.admitted_campaign_save())
             admission = getattr(link, "save_admission", {})
+            if not bridge_saves.core_matches(evidence, admission):
+                return None, "core_evidence_changed"
             reason = admitted_evidence_block(evidence, admitted, link.namespace, link.pid, admission)
             if reason:
                 return None, reason
             if not evidence.native_safe:
                 return None, "gameplay_not_safe"
-            scope = (await self._native_call(link, '_run', ["--pid", str(link.pid), "--native", "--json"]))
+            scope = await self._native_call(link, "native_snapshot")
             return self._validated_native_scope(scope, link, admission), None
         except (RuntimeError, OSError, ValueError, KeyError, TypeError) as error:
             return None, f"native_scope: {error}"
@@ -1121,19 +1063,30 @@ class ItemRuntime:
         if admitted is None:
             return False
         link = (await self._native_game_link_async())
+        if not bridge_saves.core_matches(evidence, getattr(link, "save_admission", {})):
+            return False
         if not admitted_evidence_matches(evidence, admitted, link.namespace, link.pid,
                                         getattr(link, "save_admission", {})):
             return False
         return await self._authored_effects_ready(marker=self.ctx.runtime_lifecycle.map_identity.cached_marker, evidence=evidence, admitted=admitted, link=link)
 
+    async def establish_core_baseline(self, link, evidence):
+        binding = (str(evidence.pid), evidence.instance_id)
+        if self._core_baseline == binding:
+            return
+        for variable, value in enumerate(("1.00", "1.00", "0")):
+            result = await self._native_call(link, "request", 46, 8, {"variable": variable, "value": value})
+            if result.get("outcome") != 1:
+                raise RuntimeError("Core rejected transient baseline")
+        self._core_baseline = binding
+        self.ctx.transient_effect_manager.bind_baseline(self.ctx.state_key, binding)
+
     def _observe_transient_runtime(self):
         evidence = bridge_saves.read_gameplay_save_evidence()
-        return read_transient_runtime(
-            self.ctx.base_directory, self.ctx.state_key,
-            _native_safe_gameplay(evidence)
-            and not self.ctx.save_observer.readiness.frozen
-            and getattr(getattr(self.ctx, "_checkpoint_recovery", None), "state", None) == CheckpointRecoveryState.READY,
-        )
+        ready = (_native_safe_gameplay(evidence) and not self.ctx.save_observer.readiness.frozen
+                 and getattr(getattr(self.ctx, "_checkpoint_recovery", None), "state", None) == CheckpointRecoveryState.READY)
+        binding = (str(evidence.pid), evidence.instance_id) if ready else None
+        return TransientRuntime(self.ctx.state_key, binding, ready and binding == self._core_baseline)
 
     def reset_transient_effects(self, reason):
         self.ctx.session_tasks.start(lambda: self.ctx.transient_effect_manager.reset(reason, self._observe_transient_runtime()))
@@ -1211,6 +1164,10 @@ class TransientEffectManager:
         self._scope_generation = 0
         self._bound_baseline: tuple[str, str] | None = None
         self._reset_pending = True
+
+    def bind_baseline(self, state_key, binding):
+        self._scope(TransientRuntime(state_key, binding, True))
+        self._reset_pending = False
 
     def _scope(self, runtime) -> str | None:
         state_key = runtime.state_key
@@ -1310,27 +1267,6 @@ class TransientEffectManager:
                 self._reset_pending = False
 
 
-def transient_baseline_ready(data, health) -> bool:
-    if data.get("state") != "ready" or not data.get("attachment_epoch", "").isdigit():
-        return False
-    if data.get("pid") != health.get("pid") or health.get("state") != "ready":
-        return False
-    try:
-        timestamp = int(data["timestamp_ms"])
-        freshness = int(data["freshness_ms"])
-    except (KeyError, ValueError):
-        return False
-    return timestamp <= int(time.time() * 1000) <= timestamp + freshness
-
-
-def read_transient_runtime(base_directory, state_key, native_ready):
-    base = Path(base_directory)
-    data = _read_key_value_file(base / TRANSIENT_EFFECT_BASELINE_FILE)
-    health = _read_key_value_file(base / "ap_rpc_health.state")
-    return TransientRuntime(state_key, _baseline_binding(data, health),
-                            bool(native_ready and transient_baseline_ready(data, health)))
-
-
 class TransientPublication:
     def __init__(self, send):
         self._send = send
@@ -1358,29 +1294,6 @@ def _receipt_feedback_allowed(request, facts, policies):
     if receipt and facts.notification_slot is None:
         receipt = False
     return receipt
-
-
-def _read_key_value_file(path: Path) -> dict[str, str]:
-    try:
-        lines = path.read_text(encoding="ascii").splitlines()
-    except (OSError, UnicodeError):
-        return {}
-    result = {}
-    for line in lines:
-        key, separator, value = line.partition("=")
-        if separator:
-            result[key] = value
-    return result
-
-
-def _baseline_binding(data, health) -> tuple[str, str] | None:
-    if data.get("state") != "ready" or health.get("state") != "ready":
-        return None
-    pid = data.get("pid")
-    epoch = data.get("attachment_epoch")
-    if not pid or not epoch or pid != health.get("pid"):
-        return None
-    return pid, epoch
 
 
 with open(ITEMS_FILE, encoding="utf-8") as f:
@@ -1430,9 +1343,3 @@ TRANSIENT_EFFECTS = {
     7770159: {"name": "weakness_trap", "cvar": "g_damageScaleAllToAI", "factor": 0.70, "duration": 12.0},
     7770160: {"name": "vulnerability_trap", "cvar": "g_damageScaleAllToSlayer", "factor": 1.35, "duration": 12.0},
 }
-
-
-"""Explicit native baseline/health reads and transient command publication."""
-
-
-TRANSIENT_EFFECT_BASELINE_FILE = "ap_effect_baseline.state"

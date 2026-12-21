@@ -90,9 +90,9 @@ NATIVE_REASON_NAMES = (
 
 
 def _native_snapshot_names(value, scope):
+    value["menu"] = value["lifecycle"] == 3
     value['availability'] = 'enabled' if value['availability'] == 1 else 'unavailable'
     value['lifecycle'] = 'active' if value['lifecycle'] == 2 else 'inactive'
-    # the v2 connection only opens when the pipe server is the target process
     value['server_pid'] = scope['pid']
     reason = value.get('context_reason')
     if type(reason) is int:
@@ -1225,13 +1225,14 @@ def ammo_refill_payload(snapshot, connected):
     return dict(balance=snapshot.get('available', 0) if known else 0, flags=int(bool(connected)) | (6 if known else 0))
 
 
-async def submit_native_feature(transport, scope, namespace, binding, command_type, revision, encoded):
+async def submit_native_feature(transport, scope, namespace, binding, command_type, revision, encoded,
+                                *, deadline_ms=2000, wait=wait_for_command):
     submission = dict(reference=dict(scope=scope, namespace_id=namespace, command_id=str(uuid4()),
                                      command_type=command_type, payload_revision=revision),
-                      save_binding=binding, deadline_ms=2000)
+                      save_binding=binding, deadline_ms=deadline_ms)
     prepared = await transport.prepare(submission, encoded)
     response = await transport.submit(prepared)
-    response = await wait_for_command(transport, prepared.reference, response)
+    response = await wait(transport, prepared.reference, response)
     if response.pending:
         response = await transport.cancel(prepared.reference)
     dimensions = response.response['reply']['dimensions']
@@ -1244,11 +1245,10 @@ async def submit_native_feature(transport, scope, namespace, binding, command_ty
 
 
 class SentinelWeaponPoints:
-    """Keep one v2 connection on the bridge's serialized native worker."""
-    def __init__(self, probe: Path, pid: int, namespace: str, diagnostic=None, *, command_prefix=(), environment=None):
-        self.probe, self.pid, self.namespace = probe.resolve(), pid, namespace
+    def __init__(self, pid: int, namespace: str, diagnostic=None, *, game: str):
+        self.pid, self.namespace = pid, namespace
+        self._process_identity = game
         self.diagnostic = diagnostic
-        self.command_prefix, self.environment = command_prefix, environment
         self._runner = None
         self._transport = None
         self._diagnostic_signatures = {}
@@ -1290,11 +1290,7 @@ class SentinelWeaponPoints:
     def request(self, command_type, tag=0, payload=None):
         if self._runner is None:
             self._runner = asyncio.new_event_loop()
-            executable = str(self.probe)
-            if self.command_prefix:
-                from doom_eap.runtime.bridge_config import windows_path
-                executable = windows_path(self.probe)
-            self._transport = NativeTransport((*self.command_prefix, executable), self.pid, env=self.environment)
+            self._transport = NativeTransport(self.pid, game=self._process_identity)
         channel = str(tag) if command_type == 41 else ""
         if command_type == 4 and payload and payload.get("after_event"):
             channel = "cursor"
@@ -1361,15 +1357,21 @@ class SentinelWeaponPoints:
         return value
 
     def _run(self, args):
-        operations = {'--native': 4, '--inspect': 1, '--save-admission': 12, '--save': 11,
-                      '--engine': 2, '--context': 3, '--save-installation': 17}
-        operation = next(operations[arg] for arg in args if arg in operations)
-        if operation == 4:
+        if args != ["--native"]:
+            raise ValueError("Unsupported native operation")
+        return self.native_snapshot()
+
+    def native_snapshot(self):
+        self.request(1)
+        return self.request(4, payload={"after_event": 0})
+
+    def gameplay_page(self, cursor):
+        if not hasattr(self, "_build_id"):
             self.request(1)
-        return self.request(operation, payload={'after_event': 0} if operation == 4 else {})
+        return self.request(4, payload={"after_event": cursor})
 
     def admitted_save_root(self):
-        facts = self._run(['--save-admission'])
+        facts = self.request(12)
         if (facts['namespace_id'] != self.namespace or not facts['accepting_requests']
                 or not facts['route_retained'] or facts['state'] != 'admitted'
                 or not re.fullmatch(r'ap-[0-9a-f]{40}', facts['native_root'])):
@@ -1378,7 +1380,7 @@ class SentinelWeaponPoints:
         return facts['native_root']
 
     def observe_inventory(self):
-        scope = self._run(['--native'])
+        scope = self.native_snapshot()
         result = self.request(25)
         if (result['abi_version'] != 8 or result['kind'] != 0 or result['outcome'] != 1 or result['flags'] & 3 != 3
                 or result['perks_owned'] & ~result['perks_known']
@@ -1390,14 +1392,14 @@ class SentinelWeaponPoints:
         return result
 
     def observe_special_inventory(self):
-        scope = self._run(['--native'])
+        scope = self.native_snapshot()
         result = self.request(37)
         result['_observation_scope'] = tuple(str(scope[k]) for k in ('process_created', 'instance_id', 'build_id', 'lifecycle_generation'))
         result['_observation_map'] = scope['current_map']
         return result
 
     def observe_combat(self, mission_maps):
-        self._run(['--native'])
+        self.native_snapshot()
         if not 1 <= len(mission_maps) <= 64:
             raise WeaponPointsBlocked('Invalid combat mission maps')
         result = self.request(50, payload={'maps': [{'value': name} for name in sorted(set(mission_maps))]})
@@ -1426,7 +1428,7 @@ class SentinelWeaponPoints:
         return self.request(45, 1, dict(known=1, revision=revision, checked_locations=bits))
 
     def publish_combat_progress(self, total, target, first_milestone=0, milestone=0, milestone_step=0, visible=True):
-        scope = self._run(['--native'])
+        scope = self.native_snapshot()
         native_scope = dict(pid=self.pid, process_created=int(scope['process_created']),
                             instance_id=bytes.fromhex(scope['instance_id']), lifecycle_generation=scope['lifecycle_generation'])
         presentation = dict(execution=dict(expected=native_scope, request_id=1, nonce=uuid4().bytes, deadline_ms=2000),

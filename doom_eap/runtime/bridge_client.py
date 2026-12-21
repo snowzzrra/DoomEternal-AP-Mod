@@ -21,7 +21,7 @@ from doom_eap.contracts.challenge_registry import canonical_map_name
 from doom_eap.contracts.foundation import compile_item_delivery_plan, load_foundation_contracts, load_primitive_registry
 from doom_eap.contracts.goal_policy import CAMPAIGN_GOAL_CONTRACT
 from doom_eap.contracts.inventory_domain import DEFAULT_DEATH_LINK_MODE, InventoryObservationPort
-from doom_eap.runtime import bridge_checks, bridge_config, bridge_items, bridge_saves
+from doom_eap.runtime import bridge_checks, bridge_config, bridge_items, bridge_saves, native_tcp
 from doom_eap.runtime.ammo import AmmoRequestPump
 from doom_eap.runtime.bridge_checks import CheckedVisuals, LocationSetup, PhysicalChecks, resolve_placement_records
 from doom_eap.runtime.bridge_items import TransientEffectManager, TransientPublication
@@ -30,7 +30,7 @@ from doom_eap.runtime.campaign import STAGES, FastTravel, GoalProgress, Killsani
 from doom_eap.runtime.connection_diagnostics import ConnectionDiagnostics
 from doom_eap.runtime.deathlink import DEATHLINK_MESSAGES, DeathLinkReceiver, DeathLinkSession, DeathObservation
 from doom_eap.runtime.delivery import handle_delivery_control
-from doom_eap.runtime.inventory import CLIENT_STATE_VERSION, ReceiptSession, SentinelInventoryObservation
+from doom_eap.runtime.inventory import CLIENT_STATE_VERSION, ReceiptSession, SentinelInventoryObservation, namespace_id
 from doom_eap.runtime.native_transport import (
     ARCHIPELAGO_EVENT_PLAIN_LIMIT,
     ProtocolFeed,
@@ -563,6 +563,7 @@ class DoomEternalContext(CommonContext):
         started = time.perf_counter()
         try:
             admission = await asyncio.to_thread(admit_slot_data, slot_data if isinstance(slot_data, dict) else {})
+            native_tcp.check_room(_tcp_namespace(self, slot_data))
         except ValueError as error:
             self._slot_validation_task = None
             self._pending_slot_packages = []
@@ -612,6 +613,8 @@ class DoomEternalContext(CommonContext):
         self.server_checked_locations_ready = isinstance(args.get("checked_locations"), list | tuple | set | frozenset)
         if self.server_checked_locations_ready:
             self.checked_locations.update(args["checked_locations"])
+            if self.item_state_ready:
+                self.saves.reconcile_core_checks()
             self.checks.wake_publications()
             self.checks.wake.set()
             if any(stage["completion_id"] in args["checked_locations"] for stage in STAGES.values()):
@@ -687,6 +690,7 @@ class DoomEternalContext(CommonContext):
 
     def _complete_connected(self, placements):
         self.server_checked_locations_ready = True
+        self.saves.reconcile_core_checks()
         self.checks.wake_publications()
         self.checks.wake.set()
         self.session_tasks.start(lambda: self.items.onboard_bootstrap("on_connect"))
@@ -893,7 +897,7 @@ class DoomEternalContext(CommonContext):
         self.killsanity_counter_visible = bridge_config.config.get("killsanity_counter_visible", True) is True
         self.save_observer = SaveObserver()
         self.inventory_observation_port: InventoryObservationPort = SentinelInventoryObservation(self, bridge_config.logger, bridge_config.log_item_event)
-        self.runtime_observation_lease = RuntimeObservationLease()
+        self.runtime_observation_lease = RuntimeObservationLease(process_probe=lambda: native_tcp.live_peer() is not None)
         self.save_observer.clear_mission_select()
         self.last_observer_lease_block = None
         # Pending lethal commands stay process-local. Seen event identities persist per
@@ -968,6 +972,13 @@ def log_mission_bridge_identity():
 
 
 async def amain(launch_args=None):
+    try:
+        await _run_bridge(launch_args)
+    finally:
+        await native_tcp.stop()
+
+
+async def _run_bridge(launch_args):
     bridge_config.start_bridge_logger()
     bridge_config.log_effective_runtime_paths()
     Utils.init_logging("DoomEternalClient")
@@ -981,10 +992,6 @@ async def amain(launch_args=None):
     ctx.connection_diagnostics = ConnectionDiagnostics(APCommonClient.websockets, ctx)
     APCommonClient.websockets = ctx.connection_diagnostics
     loop_monitor = asyncio.create_task(ctx.connection_diagnostics.monitor_loop(), name="bridge loop diagnostics")
-    if await ctx.items._query_process_identity():
-        bridge_checks.cleanup_active_map_markers()
-        bridge_checks.cleanup_ammo_refill_request_files()
-        bridge_checks.cleanup_telemetry_dumps()
     ctx.tracking_task = asyncio.create_task(ctx.checks.tracker_supervisor())
     ctx.death_task = asyncio.create_task(ctx.checks.death_monitor_supervisor())
     ctx.physical_check_task = asyncio.create_task(ctx.checks.physical_check_loop())
@@ -1170,7 +1177,56 @@ def _resync_correlation(ctx):
     return {}
 
 
+def _tcp_namespace(ctx, slot_data):
+    try:
+        return namespace_id(ctx.room_seed_name, ctx.team, ctx.slot, slot_data["native_generation_fingerprint"])
+    except (KeyError, RuntimeError, TypeError) as error:
+        raise ValueError("Missing TCP room identity") from error
+
+
+async def _listen_for_core(ctx, control):
+    ready = False
+    try:
+        if not ctx._room_session_authoritative or not ctx.server_checked_locations_ready:
+            raise ValueError("Room not ready")
+        namespace = _tcp_namespace(ctx, ctx._connected_slot_data)
+        await native_tcp.start(bridge_config.load_config(), control, namespace)
+        ready = True
+    except (KeyError, OSError, RuntimeError, TypeError, ValueError) as error:
+        bridge_config.logger.warning("Sentinel TCP publication failed (%s)", type(error).__name__)
+    bridge_config.emit_launcher_event("sentinel_listening", request=control.get("request"), ready=ready)
+
+
+async def _launcher_backup(ctx, control):
+    result = {"state": "unconfirmed"}
+    try:
+        if not ctx._room_session_authoritative or not ctx.server_checked_locations_ready:
+            raise ValueError("Room not ready")
+        namespace = _tcp_namespace(ctx, ctx._connected_slot_data)
+        result = await bridge_saves.create_native_backup(namespace, control["identity"])
+    except (KeyError, OSError, RuntimeError, TypeError, ValueError) as error:
+        bridge_config.logger.warning("Native backup not confirmed (%s)", type(error).__name__)
+    finally:
+        bridge_config.emit_launcher_event("sentinel_backup_result", request=control.get("request"), **result)
+
+
+def _start_backup(ctx, control):
+    if not isinstance(control.get("request"), str) or not control["request"]:
+        return
+    task = getattr(ctx, "_backup_task", None)
+    if task is not None and not task.done():
+        bridge_config.emit_launcher_event("sentinel_backup_result", request=control.get("request"), state="busy")
+        return
+    ctx._backup_task = ctx.session_tasks.start(lambda: _launcher_backup(ctx, control))
+
+
 async def _handle_session_control(ctx, control):
+    if control.get("type") == "sentinel_listen":
+        await _listen_for_core(ctx, control)
+        return
+    if control.get("type") == "sentinel_backup":
+        _start_backup(ctx, control)
+        return
     handled = await handle_delivery_control(getattr(ctx, "delivery_coordinator", None), control, bridge_config.emit_launcher_event)
     if handled and control.get("type") == "item_resolution":
         ctx.items._schedule_item_delivery("resolution")

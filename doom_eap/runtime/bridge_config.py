@@ -7,21 +7,20 @@ import logging
 import os
 import re
 import shutil
-import subprocess
 import sys
-import threading
 import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from doom_eap.contracts.receipt_delivery import SUPPORT_RUNE_IDS
 from doom_eap.launcher.launcher_platform import (
+    ProcessInspectionError,
+    detect_doom_processes,
     discover_steam_remote_candidates,
     launcher_config_lock,
     normalize_steam_remote_dir,
     require_steam_remote,
 )
-from doom_eap.runtime.connection_diagnostics import timed_sync_call
 from doom_eap.runtime.inventory import CLIENT_STATE_VERSION, ClientStateStore, atomic_write_json, migrate_client_state
 from doom_eap.strings import PlayerError
 from doom_eap.strings import text as player_text
@@ -69,95 +68,10 @@ def resolve_bridge_identity(
     return _fallback_bridge_identity(root, frozen, mod_file)
 
 
-_process_log_lock = threading.Lock()
-_process_logs = {}
-
-
-def _process_stderr_tail(stderr):
-    from doom_eap.launcher.launcher_support import sanitize_support_value
-
-    text = stderr.decode("utf-8", "replace") if isinstance(stderr, bytes) else str(stderr)
-    text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text)
-    password = os.environ.get("DOOM_AP_PASSWORD")
-    if password:
-        text = text.replace(password, "[REDACTED]")
-    text = re.sub(r"(?i)\b(?:wss?|https?)://\S+", "[URL]", text)
-    text = re.sub(r"(?im)--(?:password|token|secret|authorization)\b.*", "[REDACTED]", text)
-    try:
-        return " ".join(str(sanitize_support_value(text)).split())[-160:]
-    except (ValueError, TypeError, RecursionError):
-        return "[REDACTED]"
-
-
-def _log_process_result(started, result, verify):
-    stderr = result.pop("stderr", None)
-    if stderr:
-        result["stderr_tail"] = _process_stderr_tail(stderr)
-    with _process_log_lock:
-        now = time.monotonic()
-        previous, logged = _process_logs.get(verify, (None, 0.0))
-        if previous == result and now - logged < 60:
-            return
-        ok = result["reason"] == "ok"
-        recovered = ok and previous is not None and previous["reason"] != "ok"
-        _process_logs[verify] = result, now
-        log = logger.info if ok else logger.warning
-        log("[Proton] PROCESS_IDENTITY %s", json.dumps({
-            **result, "verify": verify, "elapsed_ms": round((now - started) * 1000), "recovered": recovered,
-        }, sort_keys=True))
-
-
-def doom_process_identity(*, verify=False):
-    """Return current game PID plus process-start identity when available."""
-    if os.name == "nt":
-        identity = _windows_doom_identity()
-        if verify and identity and _windows_doom_identity() != identity:
-            return None
-        return identity
-
-    started = time.monotonic()
-    result = {}
-    identity = _proton_process_identity(result)
-    if verify and identity:
-        result.clear()
-        confirmed = _proton_process_identity(result)
-        if confirmed != identity:
-            if confirmed:
-                result["reason"] = "process_changed"
-            identity = None
-    _log_process_result(started, result, verify)
-    return identity
-
-
-def _proton_process_identity(result):
-    result.update(reason="unknown", returncode=None, rows=None, timeout=False,
-                  path_match=None, same_executable=None)
-    try:
-        rows = windows_processes(config, APPLICATION_DIR / "APSessionOwner.exe", diagnostics=result)
-        if rows is None:
-            return None
-        if len(rows) != 1:
-            result["reason"] = "multiple_processes" if rows else "no_process"
-            return None
-        row = rows[0]
-        expected = windows_path(Path(DOOM_BASE_DIR).parent / "DOOMEternalx64vk.exe")
-        result["path_match"] = row["path"].casefold() == expected.casefold()
-        result["same_executable"] = row.get("same_executable") is True
-        if not (result["path_match"] or result["same_executable"]):
-            result["reason"] = "path_mismatch"
-            return None
-        result["reason"] = "ok"
-        return f"windows:{row['pid']}:{row['created']}"
-    except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
-        result["reason"] = type(error).__name__
-        return None
-
-
 def gameplay_evidence_mtime_ns():
-    try:
-        return Path(GAMEPLAY_SAVE_EVIDENCE_PATH).stat().st_mtime_ns
-    except OSError:
-        return None
+    from doom_eap.runtime.bridge_saves import current_core_sample
+    sample = current_core_sample()
+    return sample.timestamp if sample else None
 
 
 def emit_launcher_event(event_type: str, **payload):
@@ -331,9 +245,7 @@ def configure_bridge_logger():
 
 def start_bridge_logger(path=None):
     """Start a fresh production log for an active client session."""
-    _process_logs.clear()
     target = Path(path or BRIDGE_LOG_PATH)
-    _native_probe_log_signatures.clear()
     target.parent.mkdir(parents=True, exist_ok=True)
     previous = target.with_name("bridge.previous.log")
     for handler in list(logger.handlers):
@@ -470,10 +382,10 @@ def refresh_death_probe_proton():
         return
 
     try:
-        command, environment = runtime(config)
-        PROTON_PATH = Path(command[0])
-        STEAM_COMPAT_DATA = Path(environment["STEAM_COMPAT_DATA_PATH"])
-        STEAM_INSTALL = Path(environment["STEAM_COMPAT_CLIENT_INSTALL_PATH"])
+        proton, prefix, install = _proton_paths(config)
+        if DEATH_PROBE_COMPAT_DATA.resolve() == prefix:
+            raise ValueError("The save reader requires separate compatibility data")
+        PROTON_PATH, STEAM_COMPAT_DATA, STEAM_INSTALL = proton, prefix, install
     except (OSError, ValueError, RuntimeError, KeyError):
         PROTON_PATH = STEAM_COMPAT_DATA = STEAM_INSTALL = Path()
 
@@ -499,8 +411,6 @@ def log_item_event(event: str, **fields) -> None:
     """Emit structured item diagnostics with a stable ITEM_* event name."""
     if not event.startswith("ITEM_"):
         event = f"ITEM_{event}"
-    if _duplicate_probe_event(event, fields):
-        return
     fields.setdefault("bridge_revision", globals().get("BRIDGE_REVISION"))
     fields.setdefault("protocol_version", globals().get("BRIDGE_PROTOCOL"))
     fields.setdefault("mapping_revision", globals().get("ITEM_MAPPING_REVISION"))
@@ -523,7 +433,7 @@ def windows_path(path) -> str:
     return "Z:" + value.replace("/", "\\") if value.startswith("/") else value
 
 
-def runtime(configuration):
+def _proton_paths(configuration):
     root = Path(configuration.get("game_root") or configuration["doom_base_dir"]).resolve()
     if root.name.casefold() == "base":
         root = root.parent
@@ -537,42 +447,24 @@ def runtime(configuration):
         proton = _prefix_proton(prefix)
     if proton.name != "proton" or not proton.is_file():
         raise ProtonSelectionError("invalid_selected_path", selected=proton)
-    return [str(proton), "runinprefix"], _proton_environment(configuration, prefix)
+    remote, _ = require_steam_remote(configuration.get("steam_remote_dir"))
+    return proton, prefix, remote.parents[3]
+
+
+def runtime(configuration):
+    # the offline save supervisor runs in the game's prefix
+    proton, prefix, install = _proton_paths(configuration)
+    environment = dict(os.environ, STEAM_COMPAT_DATA_PATH=str(prefix),
+                       STEAM_COMPAT_CLIENT_INSTALL_PATH=str(install), WINEPREFIX=str(prefix / "pfx"))
+    return [str(proton), "runinprefix"], environment
 
 
 def windows_processes(configuration, helper, *, diagnostics=None):
-    """Return qualified guest identities, an empty tuple, or UNKNOWN (None)."""
-    details = {} if diagnostics is None else diagnostics
+    # a missing socket cannot establish that the game is closed
     try:
-        command, environment = runtime(configuration)
-        root = Path(configuration.get("game_root") or configuration["doom_base_dir"]).resolve()
-        expected = (root.parent if root.name.casefold() == "base" else root) / "DOOMEternalx64vk.exe"
-        # the windowed supervisor requires stdin even for process queries
-        response = subprocess.run([*command, windows_path(helper), "--process-identity",
-                                   "--expected-game-exe", windows_path(expected)],
-                                  env=environment, input=b"", capture_output=True, timeout=30, check=False)
-        details.update(returncode=response.returncode, stderr=getattr(response, "stderr", None))
-        return _process_rows(response, details)
-    except subprocess.TimeoutExpired as error:
-        details.update(reason="timeout", timeout=True, stderr=error.stderr)
+        return detect_doom_processes()
+    except ProcessInspectionError:
         return None
-    except (OSError, ValueError, RuntimeError, AttributeError, subprocess.SubprocessError) as error:
-        details["reason"] = ("helper_exit" if details.get("returncode") else
-                             getattr(error, "proton_reason", type(error).__name__))
-        return None
-
-
-def _process_rows(response, details):
-    rows = json.loads(response.stdout).get("processes")
-    if isinstance(rows, list):
-        details["rows"] = len(rows)
-    if response.returncode or not isinstance(rows, list):
-        details["reason"] = "helper_exit" if response.returncode else "invalid_response"
-        return None
-    if not _valid_process_rows(rows):
-        details["reason"] = "invalid_rows"
-        return None
-    return tuple(rows)
 
 
 def _packaged_bridge_identity(app_dir, root, frozen, mod_file):
@@ -750,40 +642,6 @@ def _steam_path_input(selected, has_tty):
     return selected
 
 
-def _duplicate_probe_event(event, fields):
-    if (event == "ITEM_NATIVE_PROBE_RESPONSE" and fields.get("returncode") == 0
-            and fields.get("stage") in {"--native", "--inspect", "--save-admission"}):
-        try:
-            response = json.loads(fields.get("stdout", ""))
-        except (TypeError, ValueError):
-            response = None
-        if isinstance(response, dict) and response.get("result") == "ok":
-            signature = json.dumps({key: value for key, value in response.items()
-                                    if key not in {"callback_sequence", "callback_at_ms", "context_sampled_at_ms"}},
-                                   sort_keys=True, separators=(",", ":"))
-            key = (fields["stage"], response.get("target_pid"), fields.get("sha256"))
-            if _native_probe_log_signatures.get(key) == signature:
-                return True
-            _native_probe_log_signatures[key] = signature
-    return False
-
-
-def _windows_doom_identity():
-    try:
-        from doom_eap.runtime.observers import same_executable_path, windows_game_processes
-        rows = windows_game_processes()
-        if rows is None or len(rows) != 1:
-            return None
-        row = rows[0]
-        base = globals().get("DOOM_BASE_DIR")
-        expected = Path(str(base)).parent / "DOOMEternalx64vk.exe" if base else None
-        if expected is None or not same_executable_path(row["path"], expected.resolve()):
-            return None
-        return f"windows:{row['pid']}:{row['created']}"
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
-
-
 def _prefix_proton(prefix):
     info = prefix / "config_info"
     if not info.is_file():
@@ -800,22 +658,6 @@ def _prefix_proton(prefix):
         raise ProtonSelectionError("ambiguous" if candidates else "no_candidate", candidates=candidates)
     proton = candidates.pop().resolve()
     return proton
-
-
-def _proton_environment(configuration, prefix):
-    remote, _ = require_steam_remote(configuration.get("steam_remote_dir"))
-    environment = dict(os.environ, STEAM_COMPAT_DATA_PATH=str(prefix),
-                       STEAM_COMPAT_CLIENT_INSTALL_PATH=str(remote.parents[3]), WINEPREFIX=str(prefix / "pfx"))
-    return environment
-
-
-@timed_sync_call
-def _valid_process_rows(rows):
-    if any(not isinstance(row, dict) or type(row.get("pid")) is not int or row["pid"] <= 0
-           or type(row.get("created")) is not int or row["created"] <= 0
-           or not isinstance(row.get("path"), str) for row in rows):
-        return False
-    return True
 
 
 BRIDGE_FILE, BRIDGE_SHA256, BRIDGE_REVISION = resolve_bridge_identity(
@@ -991,14 +833,10 @@ else:
 
 
 TAG_INVENTORY_SETTLE_SECONDS = 1.0
-GAMEPLAY_SAVE_EVIDENCE_PATH = Path(DOOM_BASE_DIR) / "ap_gameplay_save.state"
 INV_DUMP_DIR = SAVE_GAMES_DIR
 CULTIST_BASE_MAP = "game/sp/e1m3_cult/e1m3_cult"
-DOOM_HUNTER_BASE_MAP = "game/sp/e1m4_boss/e1m4_boss"
 DEATHLINK_KILL_INTERVAL = 2.0
 CHECK_EVENT_PREFIX = "ap_event_"
-GOAL_EVENT_PREFIX = "ap_transition_"
-GOAL_EVENT_FILENAME = "ap_transition_e1m3_cult_to_e1m4_boss.evt"
 TELEMETRY_DUMP_PREFIX = "ap_telemetry"
 LEGACY_TELEMETRY_DUMP_PREFIX = "ap_condump"
 ITEM_MAPPING_REVISION = 9
@@ -1026,7 +864,6 @@ CLIENT_STATE_FILE = discover_client_state_file()
 BRIDGE_LOG_DIR = discover_bridge_log_dir()
 BRIDGE_LOG_PATH = BRIDGE_LOG_DIR / "bridge.log"
 logger = configure_bridge_logger()
-_native_probe_log_signatures = {}
 STEAM_REMOTE_DIR, STEAM_ID3 = _save_steam_remote(*discover_steam_remote())
 
 
@@ -1042,17 +879,13 @@ DEATH_PROBE = APPLICATION_DIR / "save_death_probe.exe"
 DEATH_PROBE_RUNTIME = APPLICATION_DIR / f".death-probe-{os.getpid()}"
 OODLE_DLL = discover_oodle_dll()
 PROTON_PATH = STEAM_COMPAT_DATA = STEAM_INSTALL = Path()
-
-
-refresh_death_probe_proton()
-
-
 DEATH_PROBE_COMPAT_DATA = Path(
     config.get(
         "death_probe_compat_data",
         Path.home() / ".cache" / "doom-eap" / "death-probe-compat",
     )
 )
+refresh_death_probe_proton()
 DISTROBOX_HOST_EXEC = (
     shutil.which("distrobox-host-exec")
     if Path("/run/.containerenv").exists()

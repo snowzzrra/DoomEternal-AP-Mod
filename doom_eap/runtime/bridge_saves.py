@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
 import json
 import os
@@ -8,10 +9,9 @@ import re
 import shutil
 import struct
 import subprocess
-from collections.abc import Mapping
+import time
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Protocol
 
 from websockets.exceptions import WebSocketException
 
@@ -30,9 +30,12 @@ from doom_eap.contracts.save_observation import (
     SaveSelectionSnapshot,
     unlockable_record_complete,
 )
-from doom_eap.runtime import bridge_config
+from doom_eap.runtime import bridge_config, native_tcp
+from doom_eap.runtime import sentinel_protocol_generated as codec
 from doom_eap.runtime.campaign import STAGES
 from doom_eap.runtime.connection_diagnostics import timed_sync_call
+from doom_eap.runtime.inventory import submit_native_feature
+from doom_eap.runtime.native_transport import NativeTransport, StaleNativeResult, wait_for_command
 from doom_eap.runtime.observers import classify_runtime_context, observer_registry_revision
 from doom_eap.strings import text as player_text
 
@@ -144,30 +147,7 @@ def read_stage_restart(config, process_identity, namespace):
         return None
 
 
-def primary_save_candidates(remote_directory, steam_id, filename="game_duration.dat", slot_prefix=None):
-    """Enumerate candidates, without asserting which slot is active."""
-    if remote_directory is None or steam_id <= 0 or not remote_directory.is_dir():
-        return []
-    candidates = []
-    glob_pattern = f"{slot_prefix}*/{filename}" if slot_prefix else f"*-AUTOSAVE*/{filename}"
-    for path in remote_directory.glob(glob_pattern):
-        if not re.fullmatch(r"(?:GAME|DLC[12]|HORDE)-AUTOSAVE\d+", path.parent.name):
-            continue
-        if slot_prefix and not path.parent.name.startswith(slot_prefix):
-            continue
-        selected = _primary_save_candidate(path)
-        if selected is not None:
-            candidates.append(selected)
-
-    def _slot_sort_key(selected):
-        digits = re.search(r"\d+$", selected.slot_directory)
-        slot_num = int(digits.group(0)) if digits else 0
-        return (selected.mtime_ns, slot_num)
-
-    return sorted(candidates, key=_slot_sort_key, reverse=True)
-
-
-def admitted_ap_save(remote_directory, native_root, filename="game_duration.dat"):
+def admitted_ap_save(remote_directory, native_root, filename):
     """Read only the single physical campaign under an already admitted provider."""
     if remote_directory is None:
         return None
@@ -185,45 +165,170 @@ def admitted_ap_save(remote_directory, native_root, filename="game_duration.dat"
         return None
 
 
-def read_gameplay_save_evidence(path=None):
-    """Read native evidence; active-slot proof belongs to the observer."""
+@dataclass(frozen=True)
+class CoreSample:
+    identity: str
+    evidence: GameplaySaveEvidence
+    timestamp: int
+    selected: PrimarySaveSelection | None = None
+    binding: str = ""
+    revision: int = 0
+    records: tuple = ()
 
-    path = Path(path or bridge_config.GAMEPLAY_SAVE_EVIDENCE_PATH)
+    @property
+    def key(self):
+        return self.identity, self.evidence, self.selected, self.binding, self.revision
+
+
+_core_sample = None
+READ_UNLOCKABLES = next((number for number, command in codec.COMMANDS.items()
+                         if command["name"].upper() == "READ_UNLOCKABLES"), None)
+SAVE_BACKUP = 14
+SC_BACKUP_COMPLETE = 6
+BACKUP_WORK_MS = 10_000
+
+
+def current_core_sample():
+    sample = _core_sample
+    if sample is None or sample.identity != native_tcp.game_identity():
+        return None
+    return sample if 0 <= time.time_ns() - sample.timestamp < 3_000_000_000 else None
+
+
+def core_matches(evidence, admission):
+    sample = current_core_sample()
+    return bool(sample and evidence and sample.evidence == evidence and evidence.native_safe
+                and sample.binding == admission.get("save_binding")
+                and evidence.epoch == admission.get("lifecycle_generation"))
+
+
+def _wire_name(value):
+    if isinstance(value, str):
+        return value
+    return bytes(value).split(b"\0", 1)[0].decode("ascii")
+
+
+def _backup_peer(namespace, expected):
+    peer = native_tcp.live_peer()
+    if peer is None or peer.namespace != namespace.encode("ascii"):
+        raise RuntimeError("Core unavailable for this room")
+    scope = peer.scope
+    identity = dict(pid=scope["pid"], process_created=scope["process_created"],
+                    instance_id=bytes(scope["instance_id"]).hex(), namespace_id=namespace)
+    if identity != expected:
+        raise RuntimeError("Core session changed before backup")
+    return peer, identity
+
+
+async def _backup_binding(transport, namespace):
+    await transport.connect()
+    if not transport.supports(SAVE_BACKUP, 1) or not transport.scope["generation"]:
+        raise RuntimeError("Native backup unavailable")
+    admission = await transport.observe(12, b"0" * 64, bytes(16))
+    if admission is None or not any(admission["save_binding"]):
+        raise RuntimeError("Missing save binding")
+    save = admission["observation"]
+    if save["state"] != 3 or save["flags"] & 3 != 3 or _wire_name(save["namespace_id"]) != namespace:
+        raise RuntimeError("AP save not admitted for this room")
+    return bytes(admission["save_binding"])
+
+
+async def _wait_for_backup(transport, reference, response):
     try:
-        values = {}
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if "=" in line:
-                key, value = line.split("=", 1)
-                values[key] = value
-        state = values.get("state", "")
-        epoch = int(values.get("epoch", "-1"))
-        slot_directory = values.get("slot", "")
-        map_name = canonical_map_name(values.get("map_name", "")) or ""
-        pid = int(values.get("pid", "0"))
-    except (OSError, UnicodeError, ValueError):
-        return None
-    if state == "menu":
-        return GameplaySaveEvidence(state, epoch, "", "")
-    if (
-        state != "gameplay"
-        or epoch < 0
-        or not re.fullmatch(r"(?:GAME|DLC[12]|HORDE)-AUTOSAVE\d+", slot_directory)
-    ):
-        return None
-    return GameplaySaveEvidence(
-        state, epoch, slot_directory, map_name,
-        values.get("provisional", "false").lower() == "true",
-        values.get("native_safe", "false").lower() == "true",
-        values.get("namespace", ""), values.get("native_root", ""), pid,
-        values.get("process_created", ""), values.get("instance_id", ""),
-        values.get("source_file", ""),
-    )
+        return await wait_for_command(transport, reference, response, timeout=BACKUP_WORK_MS / 1000 + 2, interval=.1)
+    except asyncio.CancelledError:
+        try:
+            await transport.cancel(reference)
+        except (OSError, RuntimeError, ValueError):
+            pass
+        raise
+
+
+async def create_native_backup(namespace, expected):
+    peer, identity = _backup_peer(namespace, expected)
+    transport = NativeTransport(peer.scope, game=peer.identity(), timeout=2)
+    try:
+        binding = await _backup_binding(transport, namespace)
+        payload = codec.encode_variant(SAVE_BACKUP, 1, 0, dict(campaign=0, slot=0, work_deadline_ms=BACKUP_WORK_MS))
+        result = await submit_native_feature(transport, transport.scope, peer.namespace, binding,
+                                             SAVE_BACKUP, 1, payload, deadline_ms=1000, wait=_wait_for_backup)
+        if (result["state"] != SC_BACKUP_COMPLETE or result["failure"] or result["native_exception"]
+                or result["campaign"] != 0 or result["slot"] != 0 or not transport.current()):
+            raise RuntimeError("Native backup incomplete")
+        return dict(identity=identity, state="complete", basename=_wire_name(result["basename"]))
+    finally:
+        await transport.close()
+
+
+def _validate_frame(frame, scope, binding, native):
+    before = frame["before_scope"]
+    if before != frame["after_scope"] or before["readiness"] != 1 or before["process"] != native:
+        raise ValueError("Unstable unlockable observation")
+    process = before["process"]
+    actual = (_wire_name(before["namespace_id"]), process["pid"], str(process["process_created"]),
+              bytes(process["instance_id"]).hex(), process["lifecycle_generation"],
+              canonical_map_name(_wire_name(before["map_name"])), bytes(before["save_binding"]).hex())
+    if actual != (scope[0], scope[2], scope[3], scope[4], scope[6], scope[7], binding):
+        raise ValueError("Unlockable evidence does not match gameplay")
+
+
+def _core_records(rows):
+    records, invalid = {}, set()
+    for row in rows:
+        name = _wire_name(row["unlockable"])
+        if name not in WEAPON_MASTERY_BY_UNLOCKABLE and name not in MISSION_CHALLENGE_BY_UNLOCKABLE:
+            continue
+        if name in records or name in invalid:
+            raise ValueError("Ambiguous Core unlockable")
+        if row["validity"] != 1:
+            invalid.add(name)
+            continue
+        records[name] = dict(row, rule_0_statname=_wire_name(row["rule_0_statname"]))
+    return records, invalid
+
+
+def _core_details(root):
+    selected = admitted_ap_save(bridge_config.STEAM_REMOTE_DIR, root, "game.details")
+    details = read_game_details_for_selection(selected, bridge_config.STEAM_ID3, bridge_config.logger)
+    if not details or not details.get("mapName") or selected.mtime_ns != details["_mtime_ns"]:
+        raise ValueError("Unstable campaign details")
+    return selected, details["mapName"]
+
+
+def _fallback_records(root, invalid):
+    if not invalid or not death_probe_available():
+        return {}
+    selected = admitted_ap_save(bridge_config.STEAM_REMOTE_DIR, root, "game_duration.dat")
+    if selected is None:
+        return {}
+    try:
+        records = probe_game_duration(selected.path, invalid)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return {}
+    if selected != admitted_ap_save(bridge_config.STEAM_REMOTE_DIR, root, "game_duration.dat"):
+        return {}
+    return records
+
+
+def read_gameplay_save_evidence():
+    sample = current_core_sample()
+    return sample.evidence if sample else None
+
+
+def _probe_compat_data(directory):
+    game = bridge_config.STEAM_COMPAT_DATA.resolve()
+    compat = directory.resolve()
+    prefix = (compat / "pfx").resolve()
+    for protected in (game, (game / "pfx").resolve()):
+        if compat.is_relative_to(protected) or prefix.is_relative_to(protected):
+            raise ValueError("The save reader requires separate compatibility data")
+    return compat
 
 
 @timed_sync_call
 def unpack_game_duration(path, *, steam_id, runtime_directory, probe_path, oodle_path,
                          compat_data, proton_path, steam_install, host_exec):
-    """Return checkpoint-death and native unlockable records from one save."""
+    """Decompress an admitted campaign save for unlockable recovery."""
     runtime_directory.mkdir(parents=True, exist_ok=True)
     runtime_probe = runtime_directory / probe_path.name
     runtime_oodle = runtime_directory / oodle_path.name
@@ -245,6 +350,7 @@ def unpack_game_duration(path, *, steam_id, runtime_directory, probe_path, oodle
         ]
         environment = None
     else:
+        compat_data = _probe_compat_data(compat_data)
         compat_data.mkdir(parents=True, exist_ok=True)
         proton_command = [
             str(proton_path),
@@ -260,6 +366,7 @@ def unpack_game_duration(path, *, steam_id, runtime_directory, probe_path, oodle
                 "env",
                 f"STEAM_COMPAT_DATA_PATH={compat_data}",
                 f"STEAM_COMPAT_CLIENT_INSTALL_PATH={steam_install}",
+                f"WINEPREFIX={compat_data / 'pfx'}",
                 *proton_command,
             ]
             environment = None
@@ -268,6 +375,7 @@ def unpack_game_duration(path, *, steam_id, runtime_directory, probe_path, oodle
             environment = os.environ.copy()
             environment["STEAM_COMPAT_DATA_PATH"] = str(compat_data)
             environment["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = str(steam_install)
+            environment["WINEPREFIX"] = str(compat_data / "pfx")
 
     result = subprocess.run(
         command,
@@ -280,7 +388,7 @@ def unpack_game_duration(path, *, steam_id, runtime_directory, probe_path, oodle
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     if result.returncode in {0, 20}:
-        return runtime_unpacked.read_bytes(), result.returncode, result.stdout
+        return runtime_unpacked.read_bytes()
 
     stdout = (result.stdout or "").strip()
     stderr = (result.stderr or "").strip()
@@ -315,17 +423,10 @@ def read_game_details_for_selection(selected, steam_id, logger):
         return None
 
 
-class SaveCheckObservationPort(Protocol):
-    def observe_edges(self, observer_key, records, entries, slot_directory,
-                      first_sample_pending=frozenset()): ...
-    def observe_record(self, kind, slot, unlockable, record): ...
-
-
 @dataclass(frozen=True)
 class SaveCheckReadiness:
     item_ready: bool
     authoritative: bool
-    slot: str | None
 
 
 class SaveChecks:
@@ -336,9 +437,11 @@ class SaveChecks:
         self._masteries, self._challenges = {}, {}
         self._mastery_warnings, self._challenge_warnings = set(), set()
         self._generation = 0
+        self._sent = set()
 
     def invalidate(self):
         self._generation += 1
+        self._sent = set()
 
     def bind(self, masteries=None):
         if masteries is not None:
@@ -349,81 +452,6 @@ class SaveChecks:
     def reset_observations(self, *, populate=True):
         self._masteries = {key: False for key in self._mastery_entries} if populate else {}
         self._challenges = {key: False for key in self._challenge_entries} if populate else {}
-
-    @staticmethod
-    def _first_sample_pending(entries, location_ids):
-        return frozenset(key for key, entry in entries.items() if entry["location_id"] in location_ids)
-
-    def observe_masteries(self, records, path, slot_directory, observations: SaveCheckObservationPort, *,
-                          authoritative, first_sample_locations):
-        if not authoritative:
-            return
-        completion_states = {
-            unlockable: (
-                unlockable in records
-                and unlockable_record_complete(records[unlockable], entry["signal"])
-            )
-            for unlockable, entry in self._mastery_entries.items()
-        }
-        pending_edges = observations.observe_edges(
-            "weapon_masteries",
-            completion_states,
-            self._mastery_entries,
-            slot_directory,
-            first_sample_pending=self._first_sample_pending(self._mastery_entries, first_sample_locations),
-        )
-        for unlockable in self._mastery_entries:
-            self._masteries.setdefault(unlockable, False)
-        for unlockable, record in records.items():
-            entry = self._mastery_entries.get(unlockable)
-            if entry is None:
-                continue
-            observed_record = (
-                int(record["numUnlockableRules"]),
-                record["rule_0_statname"],
-                int(record["rule_0_statCount"]),
-                int(record["rule_0_statDuration"]),
-                bool(record["rule_0_satisfied"]),
-                bool(record["unlockableIsUnlocked"]),
-            )
-            if observations.observe_record("mastery", slot_directory, unlockable, observed_record):
-                self._logger.info(
-                    "[Mastery] RECORD unlockable=%s rules=%s stat=%s count=%s "
-                    "duration=%s satisfied=%s unlocked=%s save_slot=%s source=%s",
-                    unlockable,
-                    *observed_record,
-                    slot_directory,
-                    path,
-                )
-
-            if unlockable not in pending_edges:
-                continue
-            self._masteries[unlockable] = True
-
-
-    def _observe_challenge_record(self, unlockable, record, signal, observations, slot_directory, path, pending_edges):
-        observed_record = (
-            int(record["numUnlockableRules"]),
-            record["rule_0_statname"],
-            int(record["rule_0_statCount"]),
-            int(record["rule_0_statDuration"]),
-            bool(record["rule_0_satisfied"]),
-            bool(record["unlockableIsUnlocked"]),
-        )
-        if observations.observe_record("challenge", slot_directory, unlockable, observed_record):
-            self._logger.info(
-                "[Challenge] RECORD unlockable=%s rules=%s stat=%s count=%s "
-                "duration=%s satisfied=%s unlocked=%s save_slot=%s source=%s",
-                unlockable,
-                *observed_record,
-                slot_directory,
-                path,
-            )
-
-        self._log_challenge_shape(unlockable, observed_record, signal)
-        if unlockable not in pending_edges:
-            return
-        self._challenges[unlockable] = True
 
     def _save_challenge_entries(self, mission_select_map):
         save_entries = {
@@ -438,66 +466,32 @@ class SaveChecks:
         }
         return save_entries
 
-    def observe_challenges(self, records, path, slot_directory, mission_select_map, mission_select_epoch, observations: SaveCheckObservationPort, *, authoritative, first_sample_locations=frozenset()):
-        if not authoritative:
+    def observe_core(self, records, mission_map, pending, facts):
+        challenges = self._save_challenge_entries(mission_map)
+        ids = set(pending)
+        for key, entry in (self._mastery_entries | challenges).items():
+            if key in records and unlockable_record_complete(records[key], entry["signal"]):
+                ids.add(entry["location_id"])
+        ids.intersection_update(facts.server_locations)
+        ids.difference_update(facts.checked)
+        self._masteries = {key: entry["location_id"] in ids for key, entry in self._mastery_entries.items()}
+        self._challenges = {key: entry["location_id"] in ids for key, entry in challenges.items()}
+        return sorted(ids)
+
+    async def _send_core_check(self, location_id, facts, publication):
+        sent = self._sent
+        if not facts.checked_ready or location_id in facts.submitted or location_id in sent:
             return
-        save_entries = self._save_challenge_entries(mission_select_map)
-        completion_states = {
-            unlockable: (
-                unlockable in records
-                and unlockable_record_complete(records[unlockable], entry["signal"])
-            )
-            for unlockable, entry in save_entries.items()
-        }
-        observer_key = "mission_challenges"
-        if mission_select_map:
-            observer_key = (
-                f"mission_challenges:mission_select:"
-                f"{mission_select_epoch}:"
-                f"{mission_select_map}"
-            )
-        pending_edges = observations.observe_edges(
-            observer_key,
-            completion_states,
-            save_entries,
-            slot_directory,
-            first_sample_pending=self._first_sample_pending(save_entries, first_sample_locations),
-        )
-        for unlockable, record in records.items():
-            entry = self._challenge_entries.get(unlockable)
-            if entry is None:
-                continue
-            signal = entry["signal"]
-            if signal["kind"] not in {"unlockable_record", "stat_threshold"}:
-                continue
-            self._observe_challenge_record(unlockable, record, signal, observations, slot_directory, path, pending_edges)
-
-
-    async def _publish_mastery(self, location_id, unlockable, publication):
-
-        generation = self._generation
+        # wait for the room snapshot before replaying pending IDs
+        sent.add(location_id)
         try:
-            self._logger.info(
-                "[Mastery] LOCATION_CHECK_SEND id=%s unlockable=%s "
-                "source=vanilla_save_predicate",
-                location_id,
-                unlockable,
-            )
             await publication.location(location_id)
         except (OSError, RuntimeError, WebSocketException) as error:
-            if generation != self._generation:
-                return
-            self._logger.error(
-                "[Mastery] LOCATION_CHECK_RETRY id=%s unlockable=%s error=%s",
-                location_id,
-                unlockable,
-                error,
-            )
-            return
-        if generation != self._generation:
-            return
-        publication.mark_submitted(location_id)
-        self._logger.info("[Mastery] LOCATION_CHECK_ACK id=%s", location_id)
+            sent.discard(location_id)
+            self._logger.warning("[Check] LOCATION_CHECK_RETRY id=%s error=%s", location_id, error)
+        except BaseException:
+            sent.discard(location_id)
+            raise
 
     async def check_mastery(self, entry, readiness, facts, publication):
         if not readiness.item_ready or not readiness.authoritative:
@@ -513,36 +507,7 @@ class SaveChecks:
             return
         if not facts.connected:
             return
-        await self._publish_mastery(location_id, unlockable, publication)
-
-
-    async def _publish_challenge(self, location_id, unlockable, readiness, is_physical, publication):
-
-        source_name = "physical_event_equivalent" if is_physical else "vanilla_save_predicate"
-        generation = self._generation
-        try:
-            self._logger.info(
-                "[Challenge] LOCATION_CHECK_SEND id=%s unlockable=%s "
-                "source=%s save_slot=%s",
-                location_id,
-                unlockable,
-                source_name,
-                readiness.slot or "<synthetic>",
-            )
-            await publication.location(location_id)
-        except (OSError, RuntimeError, WebSocketException) as error:
-            if generation != self._generation:
-                return
-            self._logger.error(
-                "[Challenge] LOCATION_CHECK_RETRY id=%s unlockable=%s error=%s",
-                location_id,
-                unlockable,
-                error,
-            )
-            return
-        if generation != self._generation:
-            return
-        self._logger.info("[Challenge] LOCATION_CHECK_QUEUED id=%s awaiting=server_ack", location_id)
+        await self._send_core_check(location_id, facts, publication)
 
     async def check_challenge(self, entry, readiness, facts, publication):
         if not readiness.item_ready:
@@ -561,8 +526,7 @@ class SaveChecks:
             return
         if not facts.connected:
             return
-        await self._publish_challenge(location_id, unlockable, readiness, is_physical, publication)
-
+        await self._send_core_check(location_id, facts, publication)
 
     async def check_aggregates(self, readiness, facts, publication):
         """Publish aggregates only from server-authoritative checked children."""
@@ -571,34 +535,9 @@ class SaveChecks:
         generation = self._generation
         checked = set(facts.checked)
         for aggregate in self._aggregates:
-            await self._check_aggregate(aggregate, facts, publication, generation, checked)
+            await self._check_aggregate(aggregate, facts, publication, checked)
             if generation != self._generation:
                 return
-
-    def _log_challenge_shape(self, unlockable, observed_record, signal):
-        if observed_record[0] != signal["numUnlockableRules"]:
-            self._logger.warning(
-                "[Challenge] REGISTRY_MISMATCH unlockable=%s field=numUnlockableRules expected=%s observed=%s",
-                unlockable, signal["numUnlockableRules"], observed_record[0],
-            )
-        if observed_record[1] != signal["rule_0_statname"]:
-            self._logger.warning(
-                "[Challenge] REGISTRY_MISMATCH unlockable=%s field=rule_0_statname expected=%s observed=%s",
-                unlockable, signal["rule_0_statname"], observed_record[1],
-            )
-        if observed_record[3] != signal["rule_0_statDuration"]:
-            self._logger.warning(
-                "[Challenge] REGISTRY_MISMATCH unlockable=%s field=rule_0_statDuration expected=%s observed=%s",
-                unlockable, signal["rule_0_statDuration"], observed_record[3],
-            )
-        expected_count = signal.get("rule_0_statCount")
-        if expected_count is not None and observed_record[2] < expected_count:
-            self._logger.warning(
-                "[Challenge] REGISTRY_MISMATCH unlockable=%s "
-                "field=rule_0_statCount expected_at_least=%s observed=%s",
-                unlockable, expected_count, observed_record[2],
-            )
-
 
     def _warn_absent_location(self, location_id, unlockable, label, warnings):
         if location_id not in warnings:
@@ -615,10 +554,8 @@ class SaveChecks:
             return False
         return True
 
-    async def _check_aggregate(self, aggregate, facts, publication, generation, checked):
-
+    async def _check_aggregate(self, aggregate, facts, publication, checked):
         signal = aggregate["signal"]
-        children = set(signal["children"])
         if not aggregate_ready(signal, checked, set(facts.server_locations)):
             return
         location_id = aggregate["location_id"]
@@ -633,29 +570,7 @@ class SaveChecks:
             return
         if not facts.connected:
             return
-        self._logger.info(
-            "[Challenge] ALL_LOCATION_CHECK_SEND id=%s authority=server_checked_locations "
-            "children=%s",
-            location_id,
-            sorted(children),
-        )
-        try:
-            await publication.location(location_id)
-        except (OSError, RuntimeError, WebSocketException) as error:
-            if generation != self._generation:
-                return
-            self._logger.error(
-                "[Challenge] ALL_LOCATION_CHECK_RETRY id=%s error=%s",
-                location_id,
-                error,
-            )
-            return
-        if generation != self._generation:
-            return
-        self._logger.info(
-            "[Challenge] ALL_LOCATION_CHECK_QUEUED id=%s awaiting=server_ack",
-            location_id,
-        )
+        await self._send_core_check(location_id, facts, publication)
 
 
 def read_unlockable_record(payload, entry):
@@ -710,32 +625,6 @@ def read_unlockable_record(payload, entry):
     }
 
 
-def active_primary_save(filename="game_duration.dat"):
-    """Compatibility view of the newest candidate, not an active-slot proof."""
-
-    candidates = primary_save_candidates(bridge_config.STEAM_REMOTE_DIR, bridge_config.STEAM_ID3, filename)
-    return candidates[0] if candidates else None
-
-
-def mastery_save_selection():
-    return active_primary_save("game_duration.dat")
-
-
-def mastery_save_file():
-    """Compatibility path view of the dynamically selected primary save."""
-    selected = mastery_save_selection()
-    return selected.path if selected else None
-
-
-def active_slot_file(filename):
-    """Return a companion file from the newest game_duration primary slot."""
-    selected = mastery_save_selection()
-    if selected is None:
-        return None
-    path = selected.path.parent / filename
-    return path if path.is_file() else None
-
-
 def death_probe_available():
 
     if (
@@ -757,116 +646,171 @@ def death_probe_available():
     )
 
 
-def read_weapon_mastery_records(payload):
-    """Return only structured records that exist in the fixed vanilla manager."""
-
-    records = {}
-    for entry in WEAPON_MASTERY_ENTRIES:
-        try:
-            record = read_unlockable_record(payload, entry)
-            if record is not None:
-                records[entry["signal"]["unlockable"]] = record
-        except (ValueError, struct.error) as error:
-            bridge_config.logger.warning(
-                "[Mastery] RECORD_PARSE_ERROR unlockable=%s error=%s",
-                entry["signal"]["unlockable"], error,
-            )
-    return records
-
-
-def read_mission_challenge_records(payload):
-    """Return exact challenge records from the native manager."""
-
-    records = {}
-    for entry in MISSION_CHALLENGE_ENTRIES:
-        try:
-            record = read_unlockable_record(payload, entry)
-            if record is not None:
-                records[entry["signal"]["unlockable"]] = record
-        except (ValueError, struct.error) as error:
-            bridge_config.logger.warning(
-                "[Challenge] RECORD_PARSE_ERROR unlockable=%s error=%s",
-                entry["signal"]["unlockable"], error,
-            )
-    return records
-
-
-def read_checkpoint_deaths(unpacked: bytes) -> int | None:
-    marker = b"numCheckpointDeaths\x01"
-    idx = unpacked.find(marker)
-    if idx == -1 or idx + len(marker) >= len(unpacked):
-        return None
-    return int(unpacked[idx + len(marker)])
-
-
-def probe_game_duration(path):
-
-    unpacked, result_code, stdout = unpack_game_duration(
+def probe_game_duration(path, invalid):
+    unpacked = unpack_game_duration(
         path, steam_id=bridge_config.STEAM_ID3, runtime_directory=bridge_config.DEATH_PROBE_RUNTIME,
         probe_path=bridge_config.DEATH_PROBE, oodle_path=bridge_config.OODLE_DLL, compat_data=bridge_config.DEATH_PROBE_COMPAT_DATA,
         proton_path=bridge_config.PROTON_PATH, steam_install=bridge_config.STEAM_INSTALL, host_exec=bridge_config.DISTROBOX_HOST_EXEC,
     )
-    mastery_records = read_weapon_mastery_records(unpacked)
-    raw_deaths = read_checkpoint_deaths(unpacked)
-    if raw_deaths is None and stdout:
-        m = re.search(r"numCheckpointDeaths=(\d+)", stdout)
-        if m:
-            raw_deaths = int(m.group(1))
-    snapshot = {
-        "mastery_records": mastery_records,
-        "mission_challenge_records": read_mission_challenge_records(unpacked),
-        "raw_num_checkpoint_deaths": raw_deaths if raw_deaths is not None else (1 if result_code == 20 else 0),
-    }
-    sticky_record = mastery_records.get(STICKY_UNLOCKABLE.decode("ascii"))
-    if sticky_record is not None:
-        snapshot.update({
-            key: sticky_record[key]
-            for key in (
-                "rule_0_statname", "rule_0_statCount", "rule_0_satisfied",
-                "unlockableIsUnlocked",
-            )
-        })
-    snapshot["checkpoint_death"] = snapshot["raw_num_checkpoint_deaths"] > 0
-    return snapshot
+    records = {}
+    for name in invalid:
+        entry = WEAPON_MASTERY_BY_UNLOCKABLE.get(name) or MISSION_CHALLENGE_BY_UNLOCKABLE[name]
+        try:
+            record = read_unlockable_record(unpacked, entry)
+        except (ValueError, struct.error) as error:
+            bridge_config.logger.warning("[Check] RECORD_PARSE_ERROR unlockable=%s error=%s", name, error)
+            continue
+        if record is not None:
+            records[name] = record
+    return records
 
 
 class SaveRuntime:
     def __init__(self, context):
         self.ctx = context
         self._fortress_publication = None
+        self._menu_lock = asyncio.Lock()
+        self._committed_menu = None
+        self._menu_interruptions = set()
+        self._core_proof = None
+        self._core_load = None
+        self._transition_source = None
+        self._menu_details = None
 
-    def save_check_observations(self):
-        from doom_eap.runtime import bridge_checks
+    def invalidate_core_sample(self):
+        global _core_sample
+        _core_sample = None
+        self._core_proof = None
+        self.invalidate_active_save_proof()
 
-        scope = bridge_checks.SaveCheckBinding(
-            str(self.ctx.room_seed_name or getattr(self.ctx, "seed_name", None) or self.ctx.state_key or "unknown"),
-            int(getattr(self.ctx, "team", 0) or 0), int(getattr(self.ctx, "slot", 0) or 0), self.ctx.state_key,
-            OBSERVER_REGISTRY_REVISION, frozenset(getattr(self.ctx, "checked_locations", set())),
-            self.ctx.item_state_ready, self.ctx.client_state.get("sessions", {}).get(self.ctx.state_key) is self.ctx.session_state,
-        )
-        return bridge_checks.SaveCheckObservations(self.ctx.save_observer, scope, self.ctx.persist_session_state, bridge_config.logger)
-
-    def observe_weapon_masteries(self, records, path):
-        slot_directory = self.observation_slot_for_source(path)
-        self.select_save_observation_slot(slot_directory)
-        if not self.ctx.server_checked_locations_ready:
+    async def refresh_core(self, link, page):
+        global _core_sample
+        work = self.ctx.items._native_work_identity()
+        if not await self.checkpoint_recovery_ready(link):
+            _core_sample = None
             return
-        self.ctx.save_checks.observe_masteries(records, path, slot_directory, self.save_check_observations(),
-            authoritative=self.has_authoritative_save_proof(),
-            first_sample_locations=frozenset(self.ctx.server_locations) - frozenset(self.ctx.checked_locations))
+        root = await self.ctx.items._native_call(link, "admitted_save_root")
+        if page["lifecycle"] != "active":
+            self._menu_details = admitted_ap_save(bridge_config.STEAM_REMOTE_DIR, root, "game.details")
+            menu = GameplaySaveEvidence("menu", page["lifecycle_generation"], "", "")
+            _core_sample = CoreSample(link._process_identity, menu, time.time_ns()) if page["menu"] else None
+            self.invalidate_active_save_proof()
+            return
+        admission = link.save_admission
+        scope = self.ctx.items._validated_native_scope(page, link, admission)
+        if page["depth"] or page["game_state"] != 2 or not any(bytes.fromhex(admission["save_binding"])):
+            raise ValueError("Core gameplay unavailable")
+        sample, target, sequence = await self._sample_gameplay(link, page, scope, admission["save_binding"])
+        if work != self.ctx.items._native_work_identity():
+            raise StaleNativeResult("Gameplay session changed")
+        await self._publish_core_sample(link, sample, target, sequence)
 
-    def observe_mission_challenges(self, records, path):
-        slot_directory = self.observation_slot_for_source(path)
-        self.select_save_observation_slot(slot_directory)
-        if not self.ctx.server_checked_locations_ready:
-            return  # Do not consume the first complete baseline before checked Locations arrive.
-        self.ctx.save_checks.observe_challenges(records, path, slot_directory,
-            self.ctx.save_observer.mission_select.map_name, self.ctx.save_observer.mission_select.epoch, self.save_check_observations(),
-            authoritative=self.has_authoritative_save_proof(),
-            first_sample_locations=frozenset(self.ctx.server_locations) - frozenset(self.ctx.checked_locations))
+    async def _publish_core_sample(self, link, sample, target, sequence):
+        global _core_sample
+        if sample.evidence.native_safe:
+            await self.ctx.items.establish_core_baseline(link, sample.evidence)
+            self._accept_core_sample(sample, target)
+        _core_sample = sample
+        if self.ctx.death_observer.observe_sequence(sample.evidence, sequence):
+            self.ctx.items.reset_transient_effects("death_boundary")
+
+    async def _sample_gameplay(self, link, page, scope, binding):
+        selected, target = await asyncio.to_thread(_core_details, scope[1])
+        frame = {}
+        if READ_UNLOCKABLES is not None:
+            frame = await self.ctx.items._native_call(link, "request", READ_UNLOCKABLES)
+            _validate_frame(frame, scope, binding, page["scope"])
+        if selected != admitted_ap_save(bridge_config.STEAM_REMOTE_DIR, scope[1], "game.details"):
+            raise ValueError("Campaign changed during observation")
+        if link._process_identity != native_tcp.game_identity():
+            raise StaleNativeResult("Core changed during gameplay observation")
+        evidence = GameplaySaveEvidence(
+            "gameplay", scope[6], selected.slot_directory, scope[7], selected == self._menu_details,
+            bool(page.get("native_safe", page["reason"] == 0)), scope[0], scope[1], scope[2], scope[3], scope[4], str(selected.path),
+        )
+        rows = frame.get("records", ())
+        sample = CoreSample(link._process_identity, evidence, time.time_ns(), selected, binding,
+                            frame.get("checkpoint_revision", 0), tuple(rows[:frame.get("record_count")]))
+        return sample, target, frame.get("death_sequence")
+
+    def _accept_core_sample(self, sample, target):
+        evidence = sample.evidence
+        domain = (evidence.namespace, evidence.instance_id, evidence.native_root, evidence.slot_directory)
+        load = domain, evidence.epoch
+        if load != self._core_load:
+            self.invalidate_active_save_proof()
+            self.ctx.runtime_observation_lease.observe_gameplay_loaded(sample.timestamp)
+            self._core_load = load
+        previous, source = self._transition_source or (domain, target)
+        if previous == domain and source != target:
+            self.ctx.checks.record_core_transition(source, target, evidence)
+        self._transition_source = domain, target
+
+    def _core_pending_key(self, sample):
+        evidence = sample.evidence
+        return SaveObserverBaselineStore.binding_key(
+            session_identity=f"{self.ctx.room_seed_name}:{evidence.namespace}:{evidence.native_root}",
+            team=self.ctx.team, slot=self.ctx.slot, doom_save_slot=evidence.slot_directory,
+            registry_revision=OBSERVER_REGISTRY_REVISION,
+        )
+
+    def reconcile_core_checks(self):
+        pending = self.ctx.session_state.get("pending_unlockables", {})
+        changed = False
+        for key, ids in pending.items():
+            remaining = sorted(set(ids) - self.ctx.checked_locations)
+            if remaining != ids:
+                pending[key] = remaining
+                changed = True
+        if changed:
+            self.ctx.persist_session_state()
+
+    def _confirmed_sample(self, selected, sample):
+        marker = self.ctx.runtime_lifecycle.map_identity.cached_marker or {}
+        return (selected and sample and sample.selected == selected and sample.revision > 0
+                and sample.evidence.native_safe and sample.evidence.epoch == self.ctx.save_observer.readiness.evidence_epoch
+                and sample.evidence.map_name == canonical_map_name(marker.get("runtime_map")))
+
+    async def observe_core_checks(self):
+        selected = await self.update_save_slot_lifecycle()
+        sample = current_core_sample()
+        if not self._confirmed_sample(selected, sample):
+            self._core_proof = None
+            return
+        if not self.has_authoritative_save_proof() or not self.ctx.server_checked_locations_ready:
+            return
+        observer = self.ctx.save_observer
+        token = observer.capture_observation()
+        work = self.ctx.items._native_work_identity()
+        proof = sample.key, token, work
+        if proof == self._core_proof:
+            return
+        records, invalid = _core_records(sample.records)
+        if invalid:
+            records.update(await asyncio.to_thread(_fallback_records, sample.evidence.native_root, invalid))
+        current = current_core_sample()
+        if not current or (current.key, observer.capture_observation(), self.ctx.items._native_work_identity()) != proof:
+            return
+        self._store_core_checks(sample, records)
+        self._core_proof = proof
+
+    def _store_core_checks(self, sample, records):
+        pending = self.ctx.session_state.setdefault("pending_unlockables", {})
+        key = self._core_pending_key(sample)
+        facts = self.ctx.checks.check_observation()
+        prior = pending.get(key)
+        if prior is None:
+            prior = self.ctx.save_observer.pending_locations(key)
+        ids = self.ctx.save_checks.observe_core(records, self.ctx.save_observer.mission_select.map_name, prior, facts)
+        if ids != pending.get(key):
+            pending[key] = ids
+            self.ctx.persist_session_state()
 
     def save_check_readiness(self):
-        return SaveCheckReadiness(self.ctx.item_state_ready, self.has_authoritative_save_proof(), self.ctx.save_observer.selection.slot)
+        sample = current_core_sample()
+        authoritative = bool(self.has_authoritative_save_proof() and sample and self._core_proof == (
+            sample.key, self.ctx.save_observer.capture_observation(), self.ctx.items._native_work_identity()))
+        return SaveCheckReadiness(self.ctx.item_state_ready, authoritative)
 
     async def check_weapon_mastery_location(self, entry):
         await self.ctx.save_checks.check_mastery(entry, self.save_check_readiness(),
@@ -895,17 +839,6 @@ class SaveRuntime:
     async def check_all_mission_challenges_location(self):
         await self.ctx.save_checks.check_aggregates(self.save_check_readiness(),
             self.ctx.checks.check_observation(), self.ctx.checks.check_publication())
-
-    def observation_slot_for_source(self, source):
-        if isinstance(source, PrimarySaveSelection):
-            return source.slot_directory
-        try:
-            parent = Path(source).parent.name
-        except (TypeError, ValueError):
-            parent = ""
-        if re.fullmatch(r"(?:GAME|DLC[12]|HORDE)-AUTOSAVE\d+", parent):
-            return parent
-        return self.ctx.save_observer.selection.slot or "<synthetic>"
 
     def select_save_observation_slot(self, slot_directory):
         """Select a slot without trusting legacy observed=true persistence."""
@@ -975,16 +908,16 @@ class SaveRuntime:
         )
 
     def log_save_proof_accepted(
-        self, slot, map_name, epoch, duration_token, details_token, proof="non_provisional_fresh_map_match"
+        self, slot, map_name, epoch, selection_token, details_token, proof="non_provisional_fresh_map_match"
     ):
 
         bridge_config.logger.info(
-            "SAVE_PROOF_ACCEPTED slot=%s map=%s epoch=%s game_duration_token=%s "
+            "SAVE_PROOF_ACCEPTED slot=%s map=%s epoch=%s selection_token=%s "
             "game_details_token=%s proof=%s",
             slot,
             map_name,
             epoch,
-            duration_token,
+            selection_token,
             details_token,
             proof,
         )
@@ -1003,12 +936,9 @@ class SaveRuntime:
         if recovery != previous:
             bridge_config.logger.info("[Campaign] Checkpoint recovery state=%s reason=%s", recovery.state.value, recovery.reason)
             if recovery.token is not None and recovery.token != getattr(previous, "token", None):
-                self.ctx.death_observer.reset()
-                self.ctx._death_baseline_pending = True
                 self.ctx.save_observer.invalidate_proof()
         self.ctx._checkpoint_recovery = recovery
         if recovery.state != CheckpointRecoveryState.READY:
-            self.ctx._death_baseline_pending = True
             self.ctx.save_observer.invalidate_proof()
             return False
         return True
@@ -1044,9 +974,7 @@ class SaveRuntime:
             link = (await self.ctx.items._native_game_link_async())
             if not await self.checkpoint_recovery_ready(link):
                 return None
-            native_root = (await self.ctx.items._native_call(link, 'admitted_save_root'))
-            self.ctx.save_observer.bind_ap_provider(link.namespace, native_root)
-            return native_root
+            return await self.ctx.items._native_call(link, 'admitted_save_root')
         except (RuntimeError, OSError, ValueError) as error:
             reason = str(error)
             if getattr(self.ctx, "_last_ap_save_refusal", None) != reason:
@@ -1054,10 +982,17 @@ class SaveRuntime:
                 self.ctx._last_ap_save_refusal = reason
             return None
 
-    async def admitted_campaign_save(self, filename="game_duration.dat"):
-
+    async def admitted_campaign_save(self, *, require_sample=True):
         native_root = await self._admitted_campaign_root()
-        return admitted_ap_save(bridge_config.STEAM_REMOTE_DIR, native_root, filename) if native_root else None
+        if not native_root:
+            return None
+        details = admitted_ap_save(bridge_config.STEAM_REMOTE_DIR, native_root, "game.details")
+        if not require_sample:
+            return details
+        sample = current_core_sample()
+        if not sample or sample.evidence.native_root != native_root or sample.selected != details:
+            return None
+        return details
 
     def campaign_projection(self):
         return self.ctx.unified_campaign.snapshot(self.ctx.checked_locations, self.ctx.items_received)
@@ -1083,7 +1018,7 @@ class SaveRuntime:
                                  for row in projection["rows"]
                                  if row["revealed"] and row["stage"] in ratings}
 
-    async def _observe_campaign_menu(self, result, link, generation, facts, projection):
+    async def _synchronize_campaign_hints(self, result, link, generation, facts):
         from doom_eap.runtime.campaign import PresentationHints
         hints = getattr(self.ctx, "_presentation_hints", None)
         if hints is None or hints.namespace != link.namespace:
@@ -1097,14 +1032,23 @@ class SaveRuntime:
                                 confirmed if confirmed_scope == hint_scope else set(),
         self.ctx.send_msgs if self.ctx.server and self.ctx.server.socket.open and not self.ctx.server.socket.closed else None,
         self.ctx._launcher_hints_key())
-        selected = result["selected_stage"]
-        if selected:
-            self.ctx.unified_campaign.select(selected, projection)
-        status = (result["committed_revision"], result["rendered_revision"], selected, result["loaded_stage"])
-        if getattr(self.ctx, "_campaign_menu_status", None) != status:
+
+    def _record_campaign_menu(self, scope, result):
+        status = (result["committed_revision"], result["rendered_revision"],
+                  result["selected_stage"], result["loaded_stage"])
+        if scope != self._committed_menu and int(status[0]) > 0:
+            _, epoch, runtime_map = scope
+            marker = self.ctx.runtime_lifecycle.map_identity.cached_marker or {}
+            started = marker.get("evidence_mtime_ns" if marker.get("secondary_materialization") else "mtime_ns")
+            elapsed_ms = max(0, time.time_ns() - started) // 1_000_000 if isinstance(started, int) else -1
+            self._committed_menu = scope
+            bridge_config.logger.info(
+                "[Campaign] Native menu committed=%s rendered=%s selected=%s loaded=%s "
+                "first_commit epoch=%s map=%s elapsed_ms=%d", *status, epoch, runtime_map, elapsed_ms,
+            )
+        elif getattr(self.ctx, "_campaign_menu_status", None) != status:
             bridge_config.logger.info("[Campaign] Native menu committed=%s rendered=%s selected=%s loaded=%s", *status)
-            self.ctx._campaign_menu_status = status
-        self.ctx._campaign_menu_refusal = None
+        self.ctx._campaign_menu_status = status
 
     def _project_mission_summaries(self, projection, link, generation, facts, pending):
         from doom_eap.runtime import bridge_checks
@@ -1131,42 +1075,85 @@ class SaveRuntime:
             row['stage'], revealed=row['revealed'], facts=facts, placements=placements, pending=pending)
             for row in projection['rows']}
 
-    async def synchronize_campaign_menu(self):
+    def _campaign_menu_scope(self):
+        if (not getattr(self.ctx, "server_checked_locations_ready", False) or not hasattr(self.ctx, "unified_campaign")
+                or not self.ctx._room_session_authoritative or not self.ctx.checks._tracker_connected()
+                or self.ctx.exit_event.is_set()):
+            return None
+        room = self.ctx.get_ap_state_key()
+        lifecycle = self.ctx.runtime_lifecycle
+        epoch = lifecycle.materialization_lease(None)
+        identity = lifecycle.map_identity
+        if (not room or not epoch or not identity.current_map
+                or identity.current_map != identity.cached_marker.get("runtime_map")):
+            return None
+        return room, epoch, identity.current_map
 
-        if not getattr(self.ctx, "server_checked_locations_ready", False) or not hasattr(self.ctx, "unified_campaign"):
-            return
-        from doom_eap.runtime.campaign import CampaignMenu
-        if not hasattr(self.ctx, "_campaign_menu"):
-            self.ctx._campaign_menu = CampaignMenu()
+    def _require_menu_scope(self, scope, work):
+        if work != self.ctx.items._native_work_identity() or scope != self._campaign_menu_scope():
+            raise StaleNativeResult("Campaign menu scope changed")
+
+    async def synchronize_campaign_menu(self, *, first_only=False):
+        scope = self._campaign_menu_scope()
+        if scope is None or (first_only and scope == self._committed_menu):
+            return False
+        work = self.ctx.items._native_work_identity()
         try:
+            await self._publish_campaign_menu(scope, work)
+        except StaleNativeResult as error:
+            reason = str(error)
+            if reason not in self._menu_interruptions:
+                self._menu_interruptions.add(reason)
+                bridge_config.logger.info("[Campaign] Native menu interrupted epoch=%s reason=%s", scope[1], reason)
+            raise
+        except (RuntimeError, OSError, ValueError, KeyError, WebSocketException) as error:
+            reason = str(error)
+            if getattr(self.ctx, "_campaign_menu_refusal", None) != reason:
+                bridge_config.logger.info("[Campaign] Native menu pending: %s", reason)
+                self.ctx._campaign_menu_refusal = reason
+        return True
+
+    async def _publish_campaign_menu(self, scope, work):
+        from doom_eap.runtime.campaign import CampaignMenu, MissionPresentations
+
+        first = scope != self._committed_menu
+        async with self._menu_lock:
+            self._require_menu_scope(scope, work)
+            if first and scope == self._committed_menu:
+                return
+            if getattr(read_gameplay_save_evidence(), "state", None) != "gameplay":
+                return
+            link = await self.ctx.items._native_game_link_async()
+            self._require_menu_scope(scope, work)
+            if not hasattr(self.ctx, "_campaign_menu"):
+                self.ctx._campaign_menu = CampaignMenu()
+            if first:
+                # the projection cache spans gameplay epochs
+                self.ctx._campaign_menu.rows = None
             projection = self.campaign_projection()
             self._project_slayer_gates(projection)
-            from doom_eap.runtime.campaign import MissionPresentations
             if not hasattr(self.ctx, "_mission_presentations"):
                 self.ctx._mission_presentations = MissionPresentations(bridge_config.REPO_ROOT,
                                                                     MISSION_CHALLENGE_ENTRIES)
-            link = (await self.ctx.items._native_game_link_async())
             facts = self.ctx.checks.check_observation()
             pending = self.ctx.physical_checks.pending(facts)
             generation = self.ctx._connected_slot_data["native_generation_fingerprint"]
             self._project_mission_summaries(projection, link, generation, facts, pending)
             self._project_stage_ratings(projection)
-            result = await self.ctx._campaign_menu.synchronize(link, projection, self._menu_call(link))
-            await self._observe_campaign_menu(result, link, generation, facts, projection)
-        except (RuntimeError, OSError, ValueError, KeyError) as error:
-            reason = str(error)
-            if getattr(self.ctx, "_campaign_menu_refusal", None) != reason:
-                bridge_config.logger.info("[Campaign] Native menu pending: %s", reason)
-                self.ctx._campaign_menu_refusal = reason
+            result = await self.ctx._campaign_menu.synchronize(link, projection, self._menu_call(link, scope, work))
+            self._require_menu_scope(scope, work)
+            self._record_campaign_menu(scope, result)
+            await self._synchronize_campaign_hints(result, link, generation, facts)
+            self._require_menu_scope(scope, work)
+            if result["selected_stage"]:
+                self.ctx.unified_campaign.select(result["selected_stage"], projection)
+            self.ctx._campaign_menu_refusal = None
 
-    def _menu_call(self, link):
+    def _menu_call(self, link, scope, work):
         """Send each menu exchange as its own native call so urgent work can run between rows."""
-        from doom_eap.runtime.native_transport import StaleNativeResult
-        token = self.ctx.items._native_work_identity()
 
         async def call(method, *args, **kwargs):
-            if token != self.ctx.items._native_work_identity():
-                raise StaleNativeResult("Campaign menu scope changed")
+            self._require_menu_scope(scope, work)
             return await self.ctx.items._native_call(link, method, *args, **kwargs)
         return call
 
@@ -1202,6 +1189,9 @@ class SaveRuntime:
             from doom_eap.contracts.save_observation import admitted_evidence_matches
             link = (await self.ctx.items._native_game_link_async())
             facts = getattr(link, "save_admission", {})
+            if not core_matches(evidence, facts):
+                self.invalidate_active_save_proof()
+                return False
             if not admitted_evidence_matches(evidence, admitted, link.namespace, link.pid, facts):
                 self.ctx.save_observer.set_frozen(True)
                 self.log_save_proof_rejected("provider_process_evidence_mismatch",
@@ -1363,10 +1353,7 @@ class SaveRuntime:
 
     def _validate_save_lease(self, lease, marker, evidence, active_map, selected, mission_select_required):
 
-        try:
-            evidence_mtime_ns = Path(bridge_config.GAMEPLAY_SAVE_EVIDENCE_PATH).stat().st_mtime_ns
-        except OSError:
-            evidence_mtime_ns = marker["mtime_ns"] if marker else 0
+        evidence_mtime_ns = bridge_config.gameplay_evidence_mtime_ns() or (marker["mtime_ns"] if marker else 0)
         live, reason = (False, "mission_select_required") if mission_select_required else lease.validate(
             evidence_mtime_ns=evidence_mtime_ns,
             evidence_state=evidence.state if evidence else "gameplay",
@@ -1534,8 +1521,6 @@ class SaveObserver:
         self._candidate_tokens = {}
         self._slot_observations = {}
         self._observation_slot = None
-        self._duration_cache_key = None
-        self._records = {}
         self._proof_revision = 0
         self._baselines = baselines if baselines is not None else SaveObserverBaselineStore({})
         self._mission_select = MissionSelectObservation()
@@ -1575,42 +1560,14 @@ class SaveObserver:
     def bind_baselines(self, store):
         self._baselines = store
 
-    def bind_ap_provider(self, namespace, root):
-        self._ap_provider = namespace + ":" + root
+    def pending_locations(self, key):
+        baseline = self._baselines.state.get(key, {})
+        entries = WEAPON_MASTERY_BY_UNLOCKABLE | MISSION_CHALLENGE_BY_UNLOCKABLE
+        return {entries[name]["location_id"] for observer in baseline.get("observers", {}).values()
+                for name in observer.get("pending_edges", ()) if name in entries}
 
     def capture_observation(self):
         return self._proof_revision, self._selection, self._readiness, self._mission_select
-
-    def observation_is_current(self, token):
-        return token == self.capture_observation()
-
-    def duration_is_current(self, selected, checked_ready):
-        return (selected.cache_key, checked_ready) == self._duration_cache_key
-
-    def accept_duration(self, selected, checked_ready):
-        self._duration_cache_key = selected.cache_key, checked_ready
-
-    def observe_record(self, kind, slot, unlockable, record):
-        """Remember a decoded record and report whether its diagnostic changed."""
-        key = (kind, slot, unlockable)
-        if self._records.get(key) == record:
-            return False
-        self._records[key] = record
-        return True
-
-    def observe_edges(self, *, session_identity, team, slot, registry_revision,
-                      doom_save_slot, observer_key, records, acknowledged_records,
-                      first_sample_pending=frozenset()):
-        """Select the durable baseline independently of feature publication."""
-        binding_key = self._baselines.binding_key(
-            session_identity=session_identity + ":" + getattr(self, "_ap_provider", "unbound"), team=team, slot=slot,
-            doom_save_slot=doom_save_slot, registry_revision=registry_revision,
-        )
-        return self._baselines.observe(
-            binding_key=binding_key, observer_key=observer_key,
-            records=records, acknowledged_records=acknowledged_records,
-            first_sample_pending=first_sample_pending,
-        )
 
     @property
     def observation_slot(self):
@@ -1665,7 +1622,6 @@ class SaveObserver:
 
     def invalidate_proof(self):
         self._proof_revision += 1
-        self._duration_cache_key = None
         self._readiness = SaveReadinessSnapshot()
 
     def activate_slot(self, slot):
@@ -1778,7 +1734,7 @@ class SaveObserver:
 
 
 class SaveObserverBaselineStore:
-    """Persistent false-to-true edges bound to AP identity and Doom save slot."""
+    """Read pending unlockables for a room, save slot and registry revision."""
 
     def __init__(self, state: dict):
         self.state = state.setdefault("observer_baselines", {})
@@ -1802,59 +1758,6 @@ class SaveObserverBaselineStore:
             )
         )
 
-    def _initial_observer(self, observers, observer_key, first_sample_pending, records, acknowledged_records):
-        recovered = {
-            key for key in first_sample_pending
-            if records.get(key) and key not in acknowledged_records
-        }
-        observers[observer_key] = {
-            "baseline_preexisting": sorted(
-                key for key, complete in records.items() if complete
-            ),
-            "last_observed": {
-                key: bool(complete) for key, complete in records.items()
-            },
-            "pending_edges": sorted(recovered),
-        }
-        return recovered, True, recovered
-
-    def observe(
-        self,
-        *,
-        binding_key: str,
-        observer_key: str,
-        records: Mapping[str, bool],
-        acknowledged_records: set[str],
-        first_sample_pending: frozenset[str] = frozenset(),
-    ) -> tuple[set[str], bool, set[str]]:
-        binding = self.state.get(binding_key)
-        created = binding is None
-        if binding is None:
-            binding = self.state[binding_key] = {
-                "observers": {},
-                "registry_revision": binding_key.rsplit("|", 1)[-1],
-            }
-        observers = binding["observers"]
-        observer = observers.get(observer_key)
-        if observer is None:
-            return self._initial_observer(observers, observer_key, first_sample_pending, records, acknowledged_records)
-
-        previous = observer.setdefault("last_observed", {})
-        pending = set(observer.setdefault("pending_edges", []))
-        pending.update(key for key in first_sample_pending if records.get(key) and key not in acknowledged_records)
-        pending.difference_update(acknowledged_records)
-        new_edges: set[str] = set()
-        for key, complete in records.items():
-            current = bool(complete)
-            if key not in previous:
-                previous[key] = current
-                continue
-            if current and not bool(previous[key]):
-                pending.add(key)
-                new_edges.add(key)
-            previous[key] = current
-        observer["pending_edges"] = sorted(pending)
-        return pending, created, new_edges
 
 
 
@@ -1878,7 +1781,7 @@ class SaveObserverBaselineStore:
 def _read_startup_record(config, process_identity, namespace):
     from doom_eap.launcher.sentinel_diagnostics import diagnostics_directory
 
-    _, pid, created = process_identity.split(":")
+    _, pid, created = process_identity.split(":")[:3]
     directory = diagnostics_directory(config)
     if directory is None:
         raise ValueError("native diagnostics directory unavailable")
@@ -1899,7 +1802,7 @@ def _checkpoint_recovery(record, process_identity):
     if recovery is None:
         return CheckpointRecovery(CheckpointRecoveryState.READY, "none")
     status, reason = recovery["status"], recovery["predicate"]
-    token = process_identity, recovery["sequence"]
+    token = ":".join(process_identity.split(":")[:3]), recovery["sequence"]
     if status in (1, 2):
         return CheckpointRecovery(CheckpointRecoveryState.RECOVERING, reason, token)
     if status != 3:
@@ -1909,17 +1812,6 @@ def _checkpoint_recovery(record, process_identity):
                 and campaign["parser_completed"] is True and campaign["parser_result"] == 0)
     state = CheckpointRecoveryState.READY if verified else CheckpointRecoveryState.RESUME_PENDING
     return CheckpointRecovery(state, reason, token)
-
-
-def _primary_save_candidate(path):
-    try:
-        stat = path.stat()
-        full_path = path.resolve()
-    except OSError:
-        return None
-    if not path.is_file() or stat.st_size <= 0:
-        return None
-    return PrimarySaveSelection(path.parent.name, full_path, stat.st_mtime_ns)
 
 
 def _read_serialized_uint(payload, offset):
@@ -1983,11 +1875,6 @@ MISSION_CHALLENGE_RUNTIME_MAP_BY_UNLOCKABLE = {
 ALL_MISSION_CHALLENGES_ENTRIES = list(
     CHALLENGE_LOCATION_REGISTRY.get("all_mission_challenges", [])
 )
-STICKY_MASTERY_ENTRY = WEAPON_MASTERY_BY_UNLOCKABLE[
-    "weapon_mastery/shotgun/sticky_bomb"
-]
-STICKY_MASTERY_LOCATION = STICKY_MASTERY_ENTRY["location_id"]
-STICKY_UNLOCKABLE = b"weapon_mastery/shotgun/sticky_bomb"
 
 
 if __name__ == "__main__":

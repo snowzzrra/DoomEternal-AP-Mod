@@ -979,6 +979,12 @@ class RoomDelivery:
             return "checkpoint_recovery"
         return None
 
+    async def _connect_game(self, link, identity):
+        if self.transport is None or self.transport.scope != identity or not self.transport.current():
+            await self._transport(link, identity)
+        else:
+            await self.transport.connect()
+
     async def ready(self, evidence):
         gate = await self._ready_gate()
         if gate:
@@ -993,10 +999,7 @@ class RoomDelivery:
             return self._blocked(reason)
         expected_binding = link.save_admission["save_binding"]
         identity = dict(pid=link.pid, process_created=int(scope[3]), instance_id=list(UUID(scope[4]).bytes), generation=scope[6])
-        if self.transport is None or self.transport.scope != identity:
-            await self._transport(link, identity)
-        else:
-            await self.transport.connect()
+        await self._connect_game(link, identity)
         admission = await self.transport.observe(12, b"0" * 64, bytes(16))
         if self.transport.scope != identity:
             return self._blocked("transport_generation_changed")
@@ -1045,6 +1048,10 @@ class RoomDelivery:
             self.coordinator.ammo_refill_traces = self._ammo_refill_traces
             self.ammo = LedgerAmmoRefill(self.coordinator, self.storage, self.bridge.state_key)
             self.coordinator.accounting = self.ammo
+        elif self.coordinator.transport is not self.transport:
+            self.coordinator.transport = self.transport
+            self.ammo = LedgerAmmoRefill(self.coordinator, self.storage, self.bridge.state_key)
+            self.coordinator.accounting = self.ammo
 
     def current(self):
         return (not self.closed and self.bridge.session_state is self._session and self.bridge.room_seed_name == self.key.seed
@@ -1056,11 +1063,7 @@ class RoomDelivery:
             await self.transport.close()
         if self.game_lock is None:
             self.game_lock = _writer_lock(Path(self.bridge.base_directory) / "delivery-game")
-        probe = str(link.probe)
-        if link.command_prefix:
-            from doom_eap.runtime.bridge_config import windows_path
-            probe = windows_path(link.probe)
-        transport = NativeTransport((*link.command_prefix, probe), identity, env=link.environment)
+        transport = NativeTransport(identity, game=link._process_identity)
         completed = False
         try:
             await transport.connect()

@@ -1,23 +1,21 @@
 from __future__ import annotations
 
 import asyncio
-import os
-import signal
-import subprocess
 import time
 from collections import deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import TYPE_CHECKING, Any
 
+from doom_eap.runtime import native_tcp
 from doom_eap.runtime import sentinel_protocol_generated as codec
 from doom_eap.strings import text as player_text
 
 
 class Operation(IntEnum):
-    PREPARE = 0  # local helper operation; never sent to the Core
+    PREPARE = 0
     READ = 1
     SUBMIT = 2
     QUERY = 3
@@ -64,10 +62,10 @@ class CommandResponse:
         return not self.response["error"] and self.response["reply"]["dimensions"]["progress"] in (0, 1)
 
 
-async def wait_for_command(transport, reference, response):
-    deadline = time.monotonic() + 5
+async def wait_for_command(transport, reference, response, *, timeout=5, interval=.01):
+    deadline = time.monotonic() + timeout
     while response.pending and time.monotonic() < deadline:
-        await asyncio.sleep(.01)
+        await asyncio.sleep(interval)
         response = await transport.query(reference)
     return response
 
@@ -75,21 +73,16 @@ async def wait_for_command(transport, reference, response):
 class NativeTransport:
     def __init__(
         self,
-        command: Sequence[str],
         scope: Mapping[str, Any] | int,
         *,
-        env: Mapping[str, str] | None = None,
         timeout: float = 5.0,
+        game=None,
     ):
-        """Use (probe,) on Windows or (proton, 'run', probe) with the game's prefix environment."""
         self.pid = scope if isinstance(scope, int) else scope["pid"]
-        self.command = (*command, "--transport-v2", str(self.pid))
         self.scope = None if isinstance(scope, int) else codec.decode("scope", codec.encode("scope", scope))
-        self.env = env
         self.timeout = timeout
-        self._process: asyncio.subprocess.Process | None = None
+        self._game = native_tcp.game_identity() if game is None else game
         self._lock = asyncio.Lock()
-        self._correlation = 0
         self._connected = False
         self.capabilities: frozenset[tuple[int, int]] = frozenset()
 
@@ -192,12 +185,22 @@ class NativeTransport:
             await self.close()
             raise ProtocolError("Invalid Core command response") from error
         if reply["actual_instance_id"] != self.scope["instance_id"] or reply["reference"] != expected:
+            self._disconnect_current_peer()
             await self.close()
             raise IdentityMismatch("Core response does not match the command reference")
         if result is not None and "namespace_id" in result and bytes(result["namespace_id"]).rstrip(b"\0") != bytes(expected["namespace_id"]):
             await self.close()
             raise IdentityMismatch("Core result belongs to another room")
         return CommandResponse(value, result, response)
+
+    def _disconnect_current_peer(self):
+        peer = native_tcp.live_peer()
+        if peer is None or peer.identity() != self._game:
+            return
+        if peer.loop is asyncio.get_running_loop():
+            peer.writer.close()
+        else:
+            peer.loop.call_soon_threadsafe(peer.writer.close)
 
     async def _request(self, operation: Operation, body: bytes) -> bytes:
         if len(body) + 32 > codec.SCHEMA["protocol"]["max_frame"]:
@@ -208,73 +211,33 @@ class NativeTransport:
             try:
                 return await asyncio.wait_for(self._exchange(operation, body), self.timeout)
             except (asyncio.TimeoutError, asyncio.CancelledError):
-                await self._stop()
+                self._reset()
                 raise
             except (OSError, EOFError, ValueError, asyncio.IncompleteReadError) as error:
-                await self._stop()
+                self._reset()
                 raise ProtocolError("Native transport disconnected or returned an invalid frame") from error
 
+    def current(self):
+        return self._game is not None and self._game == native_tcp.game_identity()
+
     async def _exchange(self, operation: Operation, body: bytes) -> bytes:
-        if self._process is None:
-            options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
-            self._process = await asyncio.create_subprocess_exec(
-                *self.command,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
-                env=self.env,
-                **options,
-            )
-        process = self._process
-        assert process.stdin is not None and process.stdout is not None
-        self._correlation += 1
-        header = {
-            "magic": codec.SCHEMA["protocol"]["magic"],
-            "version": 2,
-            "operation": operation,
-            "payload_length": len(body),
-            "result": 0,
-            "correlation_id": self._correlation,
-            "flags": 0,
-            "reserved": 0,
-        }
-        process.stdin.write(codec.encode("wire_header_2", header) + body)
-        await process.stdin.drain()
-        response = codec.decode("wire_header_2", await process.stdout.readexactly(32))
-        if (
-            response["operation"] != operation
-            or response["correlation_id"] != self._correlation
-            or response["flags"] != 1
-            or response["payload_length"] + 32 > codec.SCHEMA["protocol"]["max_frame"]
-        ):
-            raise ValueError("Invalid transport response header")
-        data = await process.stdout.readexactly(response["payload_length"])
-        if response["result"]:
-            raise WireError(response["result"], operation)
+        peer = native_tcp.connected_peer(self.pid)
+        if self._game is None:
+            self._game = peer.identity()
+        result, data = await peer.request(operation, body, self.timeout, expected=self._game)
+        if not self.current():
+            raise ConnectionError("Core session changed during exchange")
+        if result:
+            raise WireError(result, operation)
         return data
 
-    async def _stop(self) -> None:
-        process, self._process = self._process, None
+    def _reset(self) -> None:
         self._connected = False
         self.capabilities = frozenset()
-        if process is not None:
-            if process.stdin is not None:
-                process.stdin.close()
-            if os.name == "nt":
-                if process.returncode is None:
-                    process.kill()
-            else:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            await process.wait()
-            if process.stdout is not None:
-                await process.stdout.read()
 
     async def close(self) -> None:
         async with self._lock:
-            await self._stop()
+            self._reset()
 
 
 class StaleNativeResult(asyncio.CancelledError):
@@ -282,33 +245,30 @@ class StaleNativeResult(asyncio.CancelledError):
 
 
 class NativeWorker:
-    def __init__(self, identity, process_probe):
+    def __init__(self, identity):
         self.identity = identity
-        self.process_probe = process_probe
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="native-owner")
 
+    def _capture(self):
+        return self.identity(), native_tcp.game_identity()
+
     async def call(self, function, *args, process=None, **kwargs):
-        identity = self.identity()
+        identity = self._capture()
+        if process is not None and process != identity[1]:
+            raise StaleNativeResult("Core session changed before native operation")
 
         def execute():
-            if identity != self.identity():
+            if identity != self._capture():
                 raise StaleNativeResult("Room or runtime session changed before native operation")
-            if process is not None and self.process_probe() != process:
-                raise StaleNativeResult("Game process changed before native operation")
-            try:
-                result = function(*args, **kwargs)
-            finally:
-                if process is not None and self.process_probe() != process:
-                    raise StaleNativeResult("Game process changed during native operation")
-            return result
+            return function(*args, **kwargs)
 
         try:
             result = await asyncio.get_running_loop().run_in_executor(self.executor, execute)
         except (OSError, RuntimeError, ValueError):
-            if identity != self.identity():
+            if identity != self._capture():
                 raise StaleNativeResult("Room or runtime session changed during native operation") from None
             raise
-        if identity != self.identity():
+        if identity != self._capture():
             raise StaleNativeResult("Room or runtime session changed during native operation")
         return result
 
