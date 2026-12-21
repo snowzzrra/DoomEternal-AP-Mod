@@ -3,6 +3,10 @@
 Choose options under **CREATE PLAYER** before generation. During a session,
 **VIEW ALL SETTINGS** shows the options chosen for your room.
 
+On Linux, [install the room mod](INSTALL.md#on-linux-steam--proton) with the
+launcher and set Steam's launch options to `WINEDLLOVERRIDES="msimg32=n,b" %command%`.
+Keep the launcher open and start DOOM Eternal from Steam.
+
 ## Missions and victory
 
 **Mission Pool** chooses eligible missions; **Mission Count** selects how many to play.

@@ -6,7 +6,7 @@ The project lives in three repositories, kept side by side in one folder:
   `worlds/doometernal/`: options, items, locations, regions, logic, and the room
   data handed to the client.
 - **`DoomEternal-AP-Mod/`** (this one): the launcher, the bridge that talks to the
-  AP server, the native client, the map/room compiler and release packaging.
+  AP server, the fallback save reader, the map/room compiler and release packaging.
 - **`Sentinel-Core/`**: the DLL loaded into DOOM Eternal. It hooks the game, reads
   its state, writes saves and runs our commands on the game thread.
 
@@ -37,10 +37,13 @@ python3 -m venv .venv
 If that passes, your environment works. It uses temporary game folders; nothing
 touches a real install. `-m pytest tests -q` runs the fast suite; some tests skip
 without a compiler, the sibling checkouts or PySide6. For launcher work also
-install `requirements-launcher.txt`. The Windows native client needs x64 MSVC, the
-Windows SDK and a configured `Sentinel-Core` checkout; Core itself is built and
-tested in its own repository. Map and content work also needs files from your own copy
-of the game; see [Game files for map and content work](#game-files-for-map-and-content-work).
+install `requirements-launcher.txt`. Building `save_death_probe.exe` requires x64
+MSVC, the Windows SDK, CMake, Ninja and a Sentinel Core checkout. Map and content
+work also needs [files from your copy of the game](#game-files-for-map-and-content-work).
+
+For a Linux playtest, install the room mod with the Linux launcher. Set the Steam
+launch options to `WINEDLLOVERRIDES="msimg32=n,b" %command%` and start the game
+from Steam with the launcher open.
 
 ### Game files for map and content work
 
@@ -133,9 +136,14 @@ the mod branch, because mod CI checks out the pushed APWorld.
                       bridge ◄──── AP server (items received, checks sent)
                          │
                  ledger ─┴─ delivery coordinator ──► native transport ──► Sentinel Core
-                 (what you own,      (what's missing,       (named pipe,       (runs it on
+                 (what you own,      (what's missing,       (local TCP,        (runs it on
                   what happened)      when to send)          protocol v2)       the game frame)
 ```
+
+With `SENTINEL_TRANSPORT=tcp`, the bridge listens on `127.0.0.1`. Core reads
+`client.json` from the game profile, connects to the bridge and authenticates
+the session with HMAC. On Linux, the game profile lives in the game's Proton
+prefix. The fallback save reader uses separate Proton compatibility data.
 
 ### How a check works in the game
 
@@ -231,13 +239,13 @@ removed. A half-hooked game is worse than a game with the feature off.
 | Runtime | `bridge_config.py` | Bridge identity, settings, game and save paths, Proton |
 | Runtime | `bridge_checks.py` | Checks and locations: event files written by the game, placements, check visuals |
 | Runtime | `bridge_items.py` | Received items and how each one reaches the game |
-| Runtime | `bridge_saves.py` | Reading the game's save files: masteries, challenges, deaths |
+| Runtime | `bridge_saves.py` | Masteries and challenges from `READ_UNLOCKABLES`, with `save_death_probe.exe` and Oodle for invalid records only |
 | Runtime | `ledger.py`, `ledger_schema.py` | What was received and what happened to it, durable; the schema is the persisted format |
 | Runtime | `delivery.py` | Deciding what to send and recording the result |
 | Runtime | `inventory.py` | What you own vs. what the game shows, and reconciling the two |
 | Runtime | `ammo.py`, `deathlink.py`, `campaign.py` | Ammo and refills; DeathLink; campaign menu, mission progress, goal and fast travel |
 | Runtime | `observers.py` | Watching the game: level ready, event publishers |
-| Runtime | `native_transport.py` | Persistent pipe to Core (through a relay under Proton) |
+| Runtime | `native_transport.py`, `native_tcp.py`, `native_discovery.py` | Core connection, session discovery and authentication |
 | Shared | `doom_eap/contracts/` | Typed data at boundaries: `foundation.py` (items and commands), `inventory_domain.py`, `receipt_delivery.py` (delivery and publication), `goal_policy.py`, `save_observation.py`, `core_distribution.py` |
 | Shared | `data/strings/`, `doom_eap/strings.py` | Every player-facing text |
 | Core | `protocol/schema.json`, `tools/generate_protocol.py` | The wire protocol; both sides generate code from it |
@@ -287,7 +295,7 @@ where it starts, and check who else reads what you changed.
 
 ## Writing code
 
-Data from outside the program (the AP server, files on disk, the pipe to Core,
+Data from outside the program (the AP server, files on disk, the connection to Core,
 game memory) is checked once, where it comes in, and turned into a typed value,
 usually a frozen dataclass or an enum. Code after that point can trust it. Checking
 the same fields again deeper in makes every format change touch many places.
@@ -414,7 +422,7 @@ If one of them breaks, something a player would feel broke. They live in
 | `test_room.py` | Real APWorld generation for three small presets (base campaign; Mission Access as Items with DLC, Master Levels, Arena Checks, Ultra-Nightmare and Killsanity; DLC only), the slot data contract, and the room compiled from the bundle in `packaging/room_resources/`, down to the check chain of a pickup, an arena and a Master Level |
 | `test_checks.py` | The game writes `ap_event_<id>.txt`; the real bridge sends that location to a fake AP server once, also after a repeated file or a bridge restart; the goal reaches the server |
 | `test_deathlink.py` | Your deaths, read from Core's death queue, send one DeathLink per chosen interval even if a send or an ACK fails in between; a received DeathLink is applied once and never sent back |
-| `test_items.py` | The fake server sends a weapon, an upgrade, a trap and a filler; each goes through the ledger and the real pipe to a fake Core once, also after a reconnect and for items received offline |
+| `test_items.py` | The fake server sends a weapon, an upgrade, a trap and a filler. Each reaches a fake Core once, including after a reconnect and for items received offline |
 | `test_recovery.py` | An interrupted checkpoint write recovers to a valid generation; nothing received is lost or doubled |
 | `test_spending.py` | Ammo Refill and Fortress spending never debit twice across a restart |
 | `test_rooms.py` | Different rooms and profiles never share saves, ledger or spending |
@@ -437,9 +445,9 @@ $env:IDFILE_DECOMPRESSOR = "$PWD/../Tools/idFileDeCompressor"
 python -m pytest tests/pillars -q --basetemp .tmp/pillars
 ```
 
-The item and recovery pillars also use the native relay and a Core build
-(`SENTINEL_TRANSPORT_RELAY`, `SC_BUILD_DIR`); `.github/workflows/ci.yml` shows how
-they are built.
+The item, battery, DeathLink and check scenarios use a simulated Core over loopback
+TCP. The recovery pillar runs `bin/sentinel_save_storage_tests.exe` from the Core
+build directory. Set `SC_BUILD_DIR` if it differs from `../Sentinel-Core/build`.
 
 ### Running the checks
 

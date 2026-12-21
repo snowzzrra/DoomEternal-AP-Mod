@@ -1,7 +1,7 @@
 # Building a release
 
 A release is three things built from matching sources: the mod package (launcher,
-bridge, native client, APWorld), the frozen room resources it compiles rooms from,
+bridge, save helpers, APWorld), the frozen room resources it compiles rooms from,
 and a Sentinel Core distribution. This page explains why it's split that way and
 how to build each part. Run commands from the mod repository with the project's
 Windows Python (`../.venv-windows/Scripts/python.exe`); reuse its installed packages.
@@ -88,7 +88,7 @@ In the `Sentinel-Core` repository: build, run CTest, then assemble the distribut
 with `tools/distribute.py` and verify it with `tools/verify_distribution.py`
 (`--help` lists the paths). A build from a working tree with uncommitted changes
 needs `--dirty` and is only for local testing; CI qualification requires clean
-sources. This mod line needs Core 2.0.x (protocol v2, automap ABI 2).
+sources. This mod line needs Core 2.1.x (protocol v2 over the local socket, automap ABI 2).
 
 For a local test package, include the whole Core distribution folder so testers
 can pick its `distribution.json` with **LOCAL BUILD…** in the launcher.
@@ -99,7 +99,7 @@ can pick its `distribution.json` with **LOCAL BUILD…** in the launcher.
 ./scripts/build/windows_release.ps1 -Python ../.venv-windows/Scripts/python.exe -CoreSource ../Sentinel-Core
 ```
 
-This builds the native client, the session helper, the launcher and the APWorld,
+This builds the save probe, the session helper, the launcher and the APWorld,
 runs a headless launcher check, checks the room bundle and writes
 `build/final-release/`. `-SkipValidation` skips the broad test suite; only use it
 when you already have a full test run recorded for exactly these sources.
@@ -115,12 +115,14 @@ machine, not in CI.
 There are two workflows. `.github/workflows/ci.yml` runs on every push (see
 [Running the checks](DEVELOPMENT.md#running-the-checks)). The release workflow,
 `.github/workflows/cross-platform-build.yml`, is started by hand with the commits you
-select for the mod, the APWorld and Core (full SHAs). Its six jobs resolve those
-sources, run the preflight (frozen resources, the full generation profile, the
-APWorld's full suite), build the APWorld, build and qualify the Windows native client
-(Linux players run it under Proton) with the native gates and no skips, build both
-launchers with their self-test, and assemble the final ZIPs with their checksums.
-`scripts/pipeline.sh release --build` does the same build locally on Linux.
+select for the mod, the APWorld and Core (full SHAs). It checks the frozen resources
+and generation profile, runs the APWorld suite, qualifies Core and builds the
+APWorld, save helpers and launchers. The Wine job runs the Windows launcher's
+self-test and checks that its window opens. The packaging job verifies both ZIPs.
+
+For a local Linux build, point `DOOMEAP_WINDOWS_CLIENT_DIR` at the Windows
+handoff's `shared/client` directory containing `save_death_probe.exe` and
+`APSessionOwner.exe`. Then run `bash scripts/pipeline.sh release --build`.
 
 In Sentinel Core, `windows.yml` builds and tests every push; qualifying and uploading a
 Core distribution only happens when the workflow is started with an explicit version.
@@ -131,8 +133,8 @@ To assemble a package from existing build outputs:
 python scripts/release/assemble_ci_artifact.py --handoff <build-outputs> --room-resources-dir <resources> --platform windows --version v<version> --repo-root . --output-dir <new-output>
 ```
 
-`--handoff` is a folder with the launcher, the native client, the APWorld and their
-checksum list, as the build scripts produce it. Use `--platform linux` for Linux.
+`--handoff` contains the launcher, save helpers, APWorld and checksums produced
+by the build scripts. Use `--platform linux` for Linux.
 The assembler checks executables, checksums, the room resources and the final ZIP.
 
 ## 6. Check the package before publishing

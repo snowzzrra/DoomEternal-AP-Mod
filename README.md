@@ -25,8 +25,10 @@ DOOM Eternal Archipelago release. Keep the launcher and its `client` folder toge
 2. If you are generating the room, install its `doometernal.apworld` in Archipelago
    and use **CREATE PLAYER** in the DOOM launcher to save your player YAML.
 3. In the DOOM launcher, choose **JOIN ROOM** and enter the server and player name.
-4. Install the room mod when prompted, then start DOOM Eternal through Steam.
-   Keep the launcher open while playing.
+4. Install the room mod in the DOOM launcher.
+5. On Linux, set Steam's launch options for DOOM Eternal to exactly
+   `WINEDLLOVERRIDES="msimg32=n,b" %command%`.
+6. Keep the launcher open and start DOOM Eternal from Steam.
 
 Follow [Install and connect](docs/INSTALL.md) for the complete Windows or Linux/Proton
 instructions. Joining an existing room does not require a YAML file.
