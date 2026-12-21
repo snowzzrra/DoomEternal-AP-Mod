@@ -407,7 +407,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      WINEPREFIX: ${{ runner.temp }}/wine-prefix
+      WINEPREFIX: ${{ github.workspace }}/wine-prefix
       WINEDEBUG: -all
       WINEDLLOVERRIDES: mscoree,mshtml=
     steps:
