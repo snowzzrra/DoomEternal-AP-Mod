@@ -314,7 +314,7 @@ class CheckRuntime:
         self._last_scan_ms = None
         self._pending_files = None
         self._last_check_status = None
-        self._next_check_status = 0.0
+        self._last_tracker_state = None
         self._deathlink_pending = None
 
     async def request_support_condump(self):
@@ -756,15 +756,13 @@ class CheckRuntime:
         return self.ctx.item_state_ready and socket is not None and not socket.closed
 
     def _report_check_status(self, reason):
-        now = time.monotonic()
-        status = self._pending_files, reason
-        if status == self._last_check_status and now < self._next_check_status:
+        status = self.ctx.state_key, self._pending_files, reason
+        if status == self._last_check_status:
             return
-        self._last_check_status = status
-        self._next_check_status = now + 5
         try:
             bridge_config.emit_launcher_event("physical_check_status", last_scan_ms=self._last_scan_ms,
                                               pending_files=self._pending_files, blocked_reason=reason)
+            self._last_check_status = status
         except (OSError, ValueError):
             bridge_config.logger.debug("[Trigger] Launcher status unavailable")
 
@@ -850,12 +848,16 @@ class CheckRuntime:
         self.ctx.heartbeat_iteration_count += 1
         heartbeat = self.ctx.heartbeat_iteration_count % 15 == 0
         if heartbeat:
-            bridge_config.logger.info(
-                "[Tracking] TRACKER_HEARTBEAT active_slot=%s map=%s items_processed=%d/%d",
+            state = (
                 self.ctx.save_observer.selection.slot or "<none>",
                 self.ctx.runtime_lifecycle.map_identity.current_map or "<none>",
                 self.ctx.items.items_processed, len(self.ctx.items_received),
             )
+            if self._last_tracker_state != (self.ctx.state_key, state):
+                bridge_config.logger.info(
+                    "[Tracking] TRACKER_HEARTBEAT active_slot=%s map=%s items_processed=%d/%d", *state,
+                )
+                self._last_tracker_state = self.ctx.state_key, state
         await self._poll_maintenance(heartbeat=heartbeat)
 
     async def _level_loop(self):
