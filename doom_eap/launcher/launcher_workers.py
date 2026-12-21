@@ -121,3 +121,7 @@ class LauncherWorkers:
         for thread in threads:
             if thread is not threading.current_thread():
                 thread.join(timeout=max(0.0, deadline - time.monotonic()))
+
+    def resume_after_failed_close(self) -> None:
+        with self._lock:
+            self._closed = False

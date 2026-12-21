@@ -8,6 +8,8 @@ import re
 import sys
 import time
 import webbrowser
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import ClassVar
@@ -131,6 +133,8 @@ class LauncherUI(QMainWindow):
         self._room_connected = False
         self._reconnecting = False
         self._close_requested = False
+        self._close_complete = False
+        self._launcher_io = ThreadPoolExecutor(max_workers=1, thread_name_prefix="DoomLauncherIO")
         self._manual_retry = False
         self._last_integration_status = None
         self._connection_pending = False
@@ -152,6 +156,7 @@ class LauncherUI(QMainWindow):
         self._manual_installation_generation = None
         self._native_health_presentation: tuple[str, str] | None = None
         self._session_log_limit = 400
+        self._support_log = deque(maxlen=self._session_log_limit)
         self._chat_pending_text: str | None = None
         self._hints_state = "disconnected"
         self._ammo_refills_available: int | None = None
@@ -798,6 +803,8 @@ class LauncherUI(QMainWindow):
         self._connect()
 
     def _primary_action(self) -> None:
+        if self._close_requested:
+            return
         action = self._action_id
         if action is ActionId.VIEW_SESSION:
             self._show_page(2)
@@ -1100,8 +1107,7 @@ class LauncherUI(QMainWindow):
 
     def _save_support_bundle(self) -> None:
         self.controller.request_support_bundle(
-            # the session log is bounded; the help log grows for the whole run and stalls the window when copied
-            Path.home() / 'DOOM-Eternal-Archipelago-support.zip', logs=self.session_log.toPlainText().splitlines(),
+            Path.home() / 'DOOM-Eternal-Archipelago-support.zip', logs=list(self._support_log),
         )
 
     def _preview_repairs(self) -> None:
@@ -1420,34 +1426,41 @@ class LauncherUI(QMainWindow):
 
 
     def closeEvent(self, event) -> None:
-        if not self.controller.workflow.session_owner.can_close():
-            QMessageBox.information(
-                self, player_text('launcher.ui', 'game_still_running'),
-                player_text('launcher.ui', 'close_doom_eternal_before_closing_this_launcher'),
-            )
-            event.ignore()
+        if self._close_complete:
+            event.accept()
             return
-        try:
-            if self.controller.close() is False:
-                self._close_requested = True
-                self.centralWidget().setEnabled(False)
-                self._render_setup_progress()
-                QTimer.singleShot(100, self._finish_close)
-                event.ignore()
-                return
-        except RuntimeError as error:
-            QMessageBox.information(self, player_text("launcher.ui", "game_still_running"), str(error))
-            event.ignore()
+        event.ignore()
+        if self._close_requested:
             return
+        self._close_requested = True
         self.timer.stop()
         self.lifecycle_timer.stop()
-        event.accept()
+        self.centralWidget().setEnabled(False)
+        self._render_setup_progress()
+        self._close_future = self._launcher_io.submit(self.controller.close)
+        QTimer.singleShot(50, self._finish_close)
 
     def _finish_close(self) -> None:
-        if self.controller.workers.active:
-            QTimer.singleShot(100, self._finish_close)
-        else:
-            self.close()
+        if self._close_future.done():
+            try:
+                closed = self._close_future.result()
+            except Exception as error:
+                self._close_requested = False
+                self.centralWidget().setEnabled(True)
+                self.timer.start()
+                self.lifecycle_timer.start()
+                self._render_setup_progress()
+                title = player_text("launcher.ui", "game_still_running") if isinstance(error, PlayerError) else self.windowTitle()
+                QMessageBox.information(self, title, str(error))
+                return
+            if closed is not False:
+                self._launcher_io.shutdown(wait=False)
+                self._close_complete = True
+                self.close()
+                return
+            if not self.controller.workers.active:
+                self._close_future = self._launcher_io.submit(self.controller.close)
+        QTimer.singleShot(100, self._finish_close)
 
     def run(self) -> None:
         self.show()
@@ -1798,13 +1811,14 @@ class LauncherUI(QMainWindow):
         if not sanitized:
             return
         try:
-            append_launcher_log(sanitized, paths=self.controller.user_paths)
+            self._launcher_io.submit(append_launcher_log, sanitized, paths=self.controller.user_paths)
         except Exception:
             pass
         if hasattr(self, "help_view"):
             self.help_view.log.appendPlainText(sanitized)
         if hasattr(self, "session_log") and self.session_log is not None:
             self.session_log.appendPlainText(sanitized)
+            self._support_log.extend(sanitized.splitlines())
 
     def _record_integration_status(self, event):
         semantic = (
@@ -1832,6 +1846,8 @@ class LauncherUI(QMainWindow):
         self._append_log(f"{datetime.now().strftime("%H:%M:%S")} {kind}: {' | '.join(details) or 'received'}")
 
     def _poll_events(self) -> None:
+        if self._close_requested:
+            return
         self._event_poll_scheduled = False
         started = time.perf_counter()
         processed = 0
@@ -1901,7 +1917,6 @@ class LauncherUI(QMainWindow):
                 self._native_health_presentation = None
                 self._set_setup_state("ready")
             else:
-                self._native_health_presentation = None
                 target_state = (
                     "game_link_update_needed" if event["meathook_status"] == "incompatible" else "game_link_needed"
                 )

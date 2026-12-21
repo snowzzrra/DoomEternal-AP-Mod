@@ -47,20 +47,19 @@ def _sanitize_support_text(text: str) -> str:
     while (start := text.find("{", offset)) != -1:
         pieces.append(text[offset:start])
         try:
-            value, length = decoder.raw_decode(text[start:])
+            value, end = decoder.raw_decode(text, start)
         except ValueError:
             pieces.append("{")
             offset = start + 1
         else:
             pieces.append(json.dumps(sanitize_support_value(value), ensure_ascii=False))
-            offset = start + length
+            offset = end
     text = "".join(pieces) + text[offset:]
     private_field = re.compile(r'''(?i)["']?\b[\w-]*private["']?\s*[=:]\s*''')
     while match := private_field.search(text):
         start = match.end()
         try:
-            _, length = decoder.raw_decode(text[start:])
-            end = start + length
+            _, end = decoder.raw_decode(text, start)
         except ValueError:
             end = len(text) if text[start:start + 1] in {"{", "["} else text.find("\n", start)
             if end == -1:
@@ -322,7 +321,10 @@ def _encounter_window(stream, size, limit, separator):
     marker = re.compile(rb"encounter|challenge|exit.?trigger|AP_ENEMY_WAIT|AP_CHECKPOINT", re.I)
     while stream.tell() < size:
         offset = stream.tell()
-        if marker.search(stream.readline(32768)):
+        line = stream.readline(32768)
+        if not line:
+            raise OSError("Console log truncated during collection")
+        if marker.search(line):
             last_event = offset
     edge = limit // 8
     window = limit - edge * 2 - len(separator) * 2
@@ -546,7 +548,8 @@ def _mtime_document(path: Path) -> dict[str, object]:
     })
     if is_file:
         try:
-            result["value"] = path.read_text(encoding="utf-8", errors="replace")[:512]
+            with path.open("r", encoding="utf-8", errors="replace") as stream:
+                result["value"] = stream.read(512)
         except (OSError, ValueError, RuntimeError) as error:
             result["value"] = "[unreadable]"
             result["error"] = f"read failed: {type(error).__name__}: {error}"[:256]

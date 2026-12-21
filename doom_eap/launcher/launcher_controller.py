@@ -1032,12 +1032,16 @@ class LauncherController:
         return {"state": "queued", "attention": False}
 
     def close(self) -> bool:
-        if not self.workflow.session_owner.can_close():
-            raise PlayerError('launcher.ui', 'close_doom_eternal_before_closing_this_launcher')
-        self.workers.close(timeout=0)
-        if self.workers.active:
-            return False
-        self.workflow.session_owner.retire(reason="launcher_closed")
+        try:
+            if not self.workflow.session_owner.can_close():
+                raise PlayerError('launcher.ui', 'close_doom_eternal_before_closing_this_launcher')
+            self.workers.close(timeout=0)
+            if self.workers.active:
+                return False
+            self.workflow.session_owner.retire(reason="launcher_closed")
+        except (OSError, RuntimeError):
+            self.workers.resume_after_failed_close()
+            raise
         self._game_lifecycle_stop.set()
         lifecycle_thread = self._game_lifecycle_thread
         if lifecycle_thread is not None and lifecycle_thread.is_alive():
@@ -1278,8 +1282,7 @@ class LauncherController:
     def _setup_progress_context(self, payload):
         if "launcher_job_generation" not in payload:
             return payload
-        room = self.setup.current_event
-        return {'setup_progress_room': RoomSetupCoordinator.room_key(room) if room else None, **payload}
+        return {'setup_progress_room': self.setup.current_room_key, **payload}
 
     def _setup_result(self, record: IntegratedSetupRecord, generation: int) -> None:
         with self._lifecycle_lock:
@@ -1870,8 +1873,7 @@ class LauncherController:
 
     def _condump_availability(self, supervisor_available, requested_at):
         native_health = self.read_native_health(force=True)
-        game_running = self.game_running_or_unknown()
-        if not game_running:
+        if self.workflow.session_owner.game_processes() == ():
             return {
                 'status': 'unavailable', 'reason': 'game_closed',
                 'message': 'diagnostic condump unavailable: game not running', 'requested_at': requested_at,
