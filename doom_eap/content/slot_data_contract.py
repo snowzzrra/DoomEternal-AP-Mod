@@ -555,7 +555,7 @@ def _unique(values, path, *, ordered=False):
 
 def _refs(values, allowed, path, *, ordered=False):
     _unique(values, path, ordered=ordered)
-    _require(set(values) <= set(allowed), f"{path} has an unknown reference", ReferenceError)
+    _require(all(value in allowed for value in values), f"{path} has an unknown reference", ReferenceError)
 
 
 def _table(catalog, name):
