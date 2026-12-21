@@ -26,10 +26,6 @@ class PrimarySaveSelection(NamedTuple):
     path: Path
     mtime_ns: int
 
-    @property
-    def cache_key(self):
-        return (self.slot_directory, str(self.path), self.mtime_ns)
-
 
 class GameplaySaveEvidence(NamedTuple):
     state: str

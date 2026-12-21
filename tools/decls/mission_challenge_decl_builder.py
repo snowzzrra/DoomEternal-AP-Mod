@@ -61,14 +61,11 @@ def _assert_reward_owner(entries: list[dict]) -> None:
 
 def _assert_proven_observer() -> None:
     bridge = (ROOT / "doom_eap" / "runtime" / "bridge_saves.py").read_text(encoding="utf-8")
-    required = (
-        "read_mission_challenge_records",
-        "observe_mission_challenges",
-        "check_mission_challenge_locations",
-        "mission_challenge_records",
-    )
-    if not all(token in bridge for token in required):
-        raise ValueError("refusing to strip challenge rewards without the save reader/send path")
+    send = ("check_mission_challenge_locations", "unlockable_record_complete")
+    core = ("def observe_core(", "READ_UNLOCKABLES", "_validate_frame", "observe_core_checks", "_store_core_checks")
+    save = ("read_mission_challenge_records", "observe_mission_challenges", "mission_challenge_records")
+    if not any(all(token in bridge for token in (*send, *path)) for path in (core, save)):
+        raise ValueError("refusing to strip challenge rewards without an observer and check publisher")
 
 
 def _block_end(source: str, start: int) -> int:

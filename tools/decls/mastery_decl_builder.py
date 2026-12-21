@@ -59,18 +59,11 @@ def _assert_proven_observer(masteries: list[dict]) -> None:
     if len(masteries) != 13:
         raise ValueError("refusing to strip rewards without the complete base mastery registry")
     bridge = (ROOT / "doom_eap" / "runtime" / "bridge_saves.py").read_text(encoding="utf-8")
-    required = (
-        "check_weapon_mastery_locations",
-        "read_weapon_mastery_records",
-        "mastery_save_file",
-    )
-    decoder_required = (
-        "read_unlockable_record",
-        "UnlockableManager_0_1_2",
-        "unlockableIsUnlocked",
-    )
-    if not all(token in bridge for token in (*required, *decoder_required)):
-        raise ValueError("refusing to strip mastery rewards without save reader/send path")
+    send = ("check_weapon_mastery_locations", "unlockable_record_complete")
+    core = ("def observe_core(", "READ_UNLOCKABLES", "_validate_frame", "observe_core_checks", "_store_core_checks")
+    save = ("read_weapon_mastery_records", "read_unlockable_record", "UnlockableManager_0_1_2", "unlockableIsUnlocked")
+    if not any(all(token in bridge for token in (*send, *path)) for path in (core, save)):
+        raise ValueError("refusing to strip mastery rewards without an observer and check publisher")
 
 
 def _reward_free_override(entry: dict) -> tuple[str, str]:
