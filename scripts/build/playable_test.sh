@@ -229,11 +229,7 @@ assert expected == actual, f"generated manifest differs: {sys.argv[1]} | only_ex
 
 }
 
-"$REPO_ROOT/scripts/build/client.sh" "$CLIENT_BUILD_DIR"
-if [[ ! -f "$CLIENT_BUILD_DIR/ap_client.exe" || ! -f "$CLIENT_BUILD_DIR/save_death_probe.exe" ]]; then
-    echo "Client staging is missing required executable(s)" >&2
-    exit 1
-fi
+bash "$REPO_ROOT/scripts/build/client.sh" "$CLIENT_BUILD_DIR"
 
 rm -rf "$OUTPUT_DIR/client" "$OUTPUT_DIR/apworld" "$OUTPUT_DIR/licenses" \
     "$OUTPUT_DIR/DoomEternalArchipelagoLauncher" \
@@ -246,17 +242,13 @@ rm -rf "$OUTPUT_DIR/client" "$OUTPUT_DIR/apworld" "$OUTPUT_DIR/licenses" \
     "$OUTPUT_DIR/DoomEternalArchipelago-v0.3.0-pre-alpha.zip" \
     "$OUTPUT_DIR/DoomEternalArchipelagoPreAlpha.zip"
 find "$OUTPUT_DIR/build" -mindepth 1 -maxdepth 1 ! -name build.log ! -name client -exec rm -rf -- {} +
-find "$CLIENT_BUILD_DIR" -mindepth 1 -maxdepth 1 ! -name ap_client.exe ! -name save_death_probe.exe -exec rm -rf -- {} +
+find "$CLIENT_BUILD_DIR" -mindepth 1 -maxdepth 1 ! -name APSessionOwner.exe ! -name save_death_probe.exe -exec rm -rf -- {} +
 mkdir -p "$MOD_STAGING_DIR" "$OUTPUT_DIR/client" "$GENERATED_MAPS_DIR" "$TEMP_DIR"
 echo "Build log: $BUILD_LOG"
 if [[ "$ENABLE_ITEM_NOTIFICATIONS" == "1" ]]; then
     echo "ITEM_NOTIFICATIONS=enabled"
 else
     echo "ITEM_NOTIFICATIONS=disabled"
-fi
-if [[ -f "$SCRIPT_DIR/ap_client.exe" ]]; then
-    echo "Refusing to package ap_client.exe from the source tree" >&2
-    exit 1
 fi
 
 cp -R "$REPO_ROOT/packaging/mod_assets/." "$MOD_STAGING_DIR/"
@@ -452,10 +444,9 @@ cp "$REPO_ROOT/packaging/EternalMod.json" "$MOD_STAGING_DIR/EternalMod.json"
 cp "$REPO_ROOT/README.md" "$OUTPUT_DIR/README.md"
 cp "$REPO_ROOT/docs/INSTALL.md" "$OUTPUT_DIR/INSTALL.md"
 cp "$REPO_ROOT/docs/LICENSE" "$OUTPUT_DIR/LICENSE"
-cp "$CLIENT_BUILD_DIR/ap_client.exe" "$CLIENT_BUILD_DIR/save_death_probe.exe" "$OUTPUT_DIR/client/"
+cp "$CLIENT_BUILD_DIR/APSessionOwner.exe" "$CLIENT_BUILD_DIR/save_death_probe.exe" "$OUTPUT_DIR/client/"
 cp "$REPO_ROOT/doom_eap/runtime/bridge_client.py" "$OUTPUT_DIR/client/bridge_client.py"
-cp "$REPO_ROOT/scripts/launch/run_bridge.sh" \
-    "$REPO_ROOT/packaging/client/ap_config.example.json" \
+cp "$REPO_ROOT/packaging/client/ap_config.example.json" \
     "$REPO_ROOT/scripts/validate/runtime_install.sh" \
     "$OUTPUT_DIR/client/"
 mkdir -p "$OUTPUT_DIR/client/doom_eap/launcher" "$OUTPUT_DIR/client/doom_eap/runtime" \
@@ -502,7 +493,6 @@ SKIP_REQUIREMENTS_UPDATE=1 "$ARCHIPELAGO_PYTHON" -m tools.release.apworld_cache 
     --output "$OUTPUT_DIR/doometernal.apworld" \
     --archipelago-source "$WORKSPACE/Archipelago" \
     --archipelago-python "$ARCHIPELAGO_PYTHON"
-chmod +x "$OUTPUT_DIR/client/run_bridge.sh"
 
 LAUNCHER_PYTHON="${LAUNCHER_PYTHON:-$ARCHIPELAGO_PYTHON}"
 "$LAUNCHER_PYTHON" "$REPO_ROOT/tools/release/build_launcher.py" \
@@ -599,16 +589,6 @@ if grep_matches 'Ignoring unexpected goal transition event' "$OUTPUT_DIR/client/
     echo "Old goal-only transition handler entered build" >&2
     exit 1
 fi
-CLIENT_STRINGS_FILE="$TEMP_DIR/ap-client.strings"
-strings "$CLIENT_BUILD_DIR/ap_client.exe" > "$CLIENT_STRINGS_FILE"
-if grep_matches -E 'v0\.3\.(8|9)-alpha' "$CLIENT_STRINGS_FILE"; then
-    echo "Stale alpha product label found in ap_client.exe" >&2
-    exit 1
-fi
-if ! grep_matches -F "$RELEASE_VERSION" "$CLIENT_STRINGS_FILE"; then
-    echo "Current $RELEASE_VERSION product label missing from ap_client.exe" >&2
-    exit 1
-fi
 mapfile -t MASTERY_OVERRIDE_FILES < <(find "$MOD_STAGING_DIR" -type f \( \
     -path '*/generated/decls/unlockable/weapon_mastery/*' -o \
     -path '*/generated/decls/perks/perk/player/weapons/*' \
@@ -645,9 +625,9 @@ if find "$MOD_STAGING_DIR" \( \
 fi
 fi
 
-PACKAGED_CLIENT_SHA256="$(sha256sum "$OUTPUT_DIR/client/ap_client.exe" | awk '{print $1}')"
-FRESH_CLIENT_SHA256="$(sha256sum "$CLIENT_BUILD_DIR/ap_client.exe" | awk '{print $1}')"
-[[ "$PACKAGED_CLIENT_SHA256" == "$FRESH_CLIENT_SHA256" ]] || { echo "Packaged ap_client.exe is not the fresh build" >&2; exit 1; }
+for helper in save_death_probe.exe APSessionOwner.exe; do
+    cmp "$CLIENT_BUILD_DIR/$helper" "$OUTPUT_DIR/client/$helper"
+done
 
 if [[ "$DEEP_AUDIT" == "1" ]]; then
     python3 "$REPO_ROOT/tools/validation/audit_resource_packages.py" \
@@ -708,7 +688,7 @@ from tools.release.release_manifest import load_release_manifest
 root = Path(sys.argv[1])
 required = (
     root / sys.argv[2],
-    root / "client" / "ap_client.exe",
+    root / "client" / "APSessionOwner.exe",
     root / "client" / "save_death_probe.exe",
     root / "doometernal.apworld",
 )
@@ -831,8 +811,10 @@ if grep_matches 'Ignoring unexpected goal transition event' \
     echo "Final ZIP contains old goal-only transition handler" >&2
     exit 1
 fi
-[[ "$(find "$EXTRACTED_AUDIT_DIR" -name ap_client.exe -type f | wc -l)" == "1" ]] || { echo "Final ZIP must contain exactly one ap_client.exe" >&2; exit 1; }
-[[ "$(sha256sum "$EXTRACTED_AUDIT_DIR/client/ap_client.exe" | awk '{print $1}')" == "$FRESH_CLIENT_SHA256" ]] || { echo "ZIP ap_client.exe hash mismatch" >&2; exit 1; }
+for helper in save_death_probe.exe APSessionOwner.exe; do
+    [[ "$(find "$EXTRACTED_AUDIT_DIR" -name "$helper" -type f | wc -l)" == "1" ]] || { echo "Final ZIP must contain exactly one $helper" >&2; exit 1; }
+    cmp "$CLIENT_BUILD_DIR/$helper" "$EXTRACTED_AUDIT_DIR/client/$helper"
+done
 python3 "$REPO_ROOT/tools/validation/audit_packaged_transition_bridge.py" \
     "$EXTRACTED_AUDIT_DIR/client" \
     "$TEMP_DIR/challenge_location_registry.json" \

@@ -859,20 +859,7 @@ def _main_native_hook_terms(errors, generated_real_commands):
         "WriteProcessMemory", "VirtualProtectEx", "VirtualAllocEx",
         "CreateRemoteThread", "MH_CreateHook", "DetourAttach",
     )
-    native_runtime_source = "\n".join(
-        (ROOT / "native" / "client" / name).read_text(encoding="utf-8", errors="ignore")
-        for name in (
-            "ap_client_exe.cpp",
-            "game_state_probe.cpp",
-            "game_state_probe.h",
-            "sentinel_command_client.cpp",
-            "sentinel_command_client.h",
-        )
-    )
-    transport_source = (ROOT / "native/client/sentinel_command_client.cpp").read_text(encoding="utf-8")
-    typed_commands = ("g::command_payload", "g::submission", "g::command_reply", "sentinel::v2::command_response")
-    if not all(term in transport_source for term in typed_commands) or "ncacn_np" in native_runtime_source or "meathook_interface_rpc" in native_runtime_source:
-        errors.append("Native consumer must use the typed Core command interface")
+    native_runtime_source = (ROOT / "native/probes/save_death_probe.cpp").read_text(encoding="utf-8")
     for term in native_hook_terms:
         if term in native_runtime_source:
             errors.append(f"Forbidden in-process/remote hook primitive entered runtime: {term}")

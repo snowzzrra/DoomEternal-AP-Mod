@@ -72,7 +72,7 @@ def write_handoff_manifest(
     root = root.resolve()
     required = [
         root / "shared/doometernal.apworld",
-        root / "shared/client/ap_client.exe",
+        root / "shared/client/save_death_probe.exe",
         root / "shared/resources/base_mod.zip",
         root / "shared/resources/room_payloads.zip",
         root / "shared/resources/room_payload_manifest.json",
@@ -81,6 +81,7 @@ def write_handoff_manifest(
         required.append(root / "windows/DoomEternalArchipelagoLauncher.exe")
     if platform in {"linux", "both"}:
         required.append(root / "linux/DoomEternalArchipelagoLauncher")
+        required.append(root / "shared/client/APSessionOwner.exe")
     missing = [str(path) for path in required if not path.is_file()]
     path, records = _write_handoff_manifest_sums(apworld_ref, apworld_sha, missing, mod_ref, mod_sha, platform, root, source_state, version)
     print(f"HANDOFF manifest={path} files={len(records)} platform={platform}")

@@ -56,6 +56,7 @@ FORBIDDEN_DIR_NAMES = frozenset({
     ".git", ".cache", ".pytest_cache", "__pycache__", ".serena",
     "test", "tests", "venv", ".venv", "fuzz_output",
 })
+EXCLUDED_CLIENT_FILES = frozenset({"ap_client.exe", "run_bridge.sh"})
 
 
 def sha256_file(path: Path) -> str:
@@ -105,33 +106,28 @@ def source_ancestry(manifest: dict, project: str) -> str:
     return record.get("resolved_sha", "")
 
 
-def _validate_handoff_structure_apworld_file(handoff_dir, platform):
-    if platform in {"linux", "both"}:
-        linux_launcher = handoff_dir / "linux" / "DoomEternalArchipelagoLauncher"
-        if not linux_launcher.is_file():
-            raise ValueError(f"Missing Linux launcher at {linux_launcher}")
-        linux_magic = linux_launcher.read_bytes()[:4]
-        if linux_magic != b"\x7fELF":
-            raise ValueError(f"Linux launcher at {linux_launcher} does not have valid ELF magic (got {linux_magic!r})")
+def _check_executable(path: Path, magic: bytes) -> None:
+    if not path.is_file():
+        raise ValueError(f"Missing executable at {path}")
+    with path.open("rb") as stream:
+        if stream.read(len(magic)) != magic:
+            raise ValueError(f"Invalid executable format at {path}")
 
+
+def _validate_handoff_files(handoff_dir, platform):
+    client = handoff_dir / "shared" / "client"
+    _check_executable(client / "save_death_probe.exe", b"MZ")
+    if platform in {"linux", "both"}:
+        _check_executable(handoff_dir / "linux" / "DoomEternalArchipelagoLauncher", b"\x7fELF")
+        _check_executable(client / "APSessionOwner.exe", b"MZ")
     if platform in {"windows", "both"}:
-        win_launcher = handoff_dir / "windows" / "DoomEternalArchipelagoLauncher.exe"
-        if not win_launcher.is_file():
-            raise ValueError(f"Missing Windows launcher at {win_launcher}")
-        win_magic = win_launcher.read_bytes()[:2]
-        if win_magic != b"MZ":
-            raise ValueError(f"Windows launcher at {win_launcher} does not have valid MZ magic (got {win_magic!r})")
+        _check_executable(handoff_dir / "windows" / "DoomEternalArchipelagoLauncher.exe", b"MZ")
 
     apworld_file = handoff_dir / "shared" / "doometernal.apworld"
     if not apworld_file.is_file():
         raise ValueError(f"Missing APWorld at {apworld_file}")
     if not zipfile.is_zipfile(apworld_file):
         raise ValueError(f"APWorld at {apworld_file} is not a valid zip archive")
-
-    ap_client_file = handoff_dir / "shared" / "client" / "ap_client.exe"
-    if not ap_client_file.is_file():
-        raise ValueError(f"Missing native ap_client.exe at {ap_client_file}")
-    return ap_client_file
 
 
 def _validate_handoff_structure_parts(handoff_dir, line):
@@ -170,10 +166,7 @@ def validate_handoff_structure(handoff_dir: Path, platform: str = "both") -> dic
         for line in sums_path.read_text(encoding="utf-8").splitlines():
             _validate_handoff_structure_parts(handoff_dir, line)
 
-    ap_client_file = _validate_handoff_structure_apworld_file(handoff_dir, platform)
-    ap_client_magic = ap_client_file.read_bytes()[:2]
-    if ap_client_magic != b"MZ":
-        raise ValueError(f"ap_client.exe does not have valid MZ magic (got {ap_client_magic!r})")
+    _validate_handoff_files(handoff_dir, platform)
 
     return manifest
 
@@ -265,15 +258,10 @@ def _assemble_platform_release_client_dir(handoff_dir, out_root, repo_root, room
     client_dir.mkdir(parents=True, exist_ok=True)
 
     shared_client_dir = handoff_dir / "shared" / "client"
-    if shared_client_dir.is_dir():
-        for item in shared_client_dir.iterdir():
-            if item.name in FORBIDDEN_DIR_NAMES:
-                continue
-            if item.is_dir():
-                shutil.copytree(item, client_dir / item.name,
-                                ignore=shutil.ignore_patterns(*FORBIDDEN_DIR_NAMES))
-            elif item.is_file():
-                shutil.copy2(item, client_dir / item.name)
+    shutil.copytree(
+        shared_client_dir, client_dir, dirs_exist_ok=True,
+        ignore=shutil.ignore_patterns(*FORBIDDEN_DIR_NAMES, *EXCLUDED_CLIENT_FILES),
+    )
 
     # copy the prebuilt room resources
     resources_dst = client_dir / "resources"
@@ -284,16 +272,9 @@ def _assemble_platform_release_client_dir(handoff_dir, out_root, repo_root, room
             raise ValueError(f"Room resource file missing during staging: {src_res}")
         shutil.copy2(src_res, resources_dst / filename)
 
-    # repository client templates & scripts
     repo_client_example = repo_root / "packaging" / "client" / "ap_config.example.json"
     if repo_client_example.is_file():
         shutil.copy2(repo_client_example, client_dir / "ap_config.example.json")
-
-    run_bridge = repo_root / "scripts" / "launch" / "run_bridge.sh"
-    if run_bridge.is_file():
-        dst_bridge = client_dir / "run_bridge.sh"
-        shutil.copy2(run_bridge, dst_bridge)
-        dst_bridge.chmod(dst_bridge.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return client_dir
 
 
@@ -575,8 +556,11 @@ def audit_final_zip(zip_path: Path, expected_platform: str) -> None:
         if "DoomEternalArchipelago/doometernal.apworld" not in names:
             raise ValueError(f"doometernal.apworld missing in {zip_path.name}")
 
-        if "DoomEternalArchipelago/client/ap_client.exe" not in names:
-            raise ValueError(f"client/ap_client.exe missing in {zip_path.name}")
+        if expected_platform == "linux" and "DoomEternalArchipelago/client/APSessionOwner.exe" not in names:
+            raise ValueError(f"client/APSessionOwner.exe missing in {zip_path.name}")
+        for name in names:
+            if Path(name).name.casefold() in EXCLUDED_CLIENT_FILES:
+                raise ValueError(f"Unexpected file in {zip_path.name}: {name}")
 
         _audit_final_zip_ROOM_COMPILER_RESOURCE_FILES(expected_platform, names, zip_path)
 

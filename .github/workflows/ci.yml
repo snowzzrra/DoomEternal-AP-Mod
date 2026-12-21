@@ -56,11 +56,10 @@ jobs:
         "ARCHIPELAGO_SOURCE=${{ github.workspace }}/Archipelago" >> $env:GITHUB_ENV
         "DOOMEAP_ROOM_RESOURCES=$PWD/packaging/room_resources/v0.8.1" >> $env:GITHUB_ENV
         "SC_BUILD_DIR=X:/Sentinel-Core/build" >> $env:GITHUB_ENV
-        "SENTINEL_TRANSPORT_RELAY=$PWD/.tmp/native-transport-build/save_death_probe.exe" >> $env:GITHUB_ENV
         $installation = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
         if (!$installation) { throw 'MSVC x64 is required' }
         "SC_VCVARS=$installation/VC/Auxiliary/Build/vcvars64.bat" >> $env:GITHUB_ENV
-    - name: Build synthetic Core and native pipe relay
+    - name: Build synthetic Core and save probe
       shell: cmd
       run: |
         call "%SC_VCVARS%"
@@ -72,13 +71,6 @@ jobs:
         cmake -S native/probes -B .tmp/native-transport-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSENTINEL_CORE_SOURCE=X:/Sentinel-Core -DPython3_EXECUTABLE="${{ steps.python.outputs.python-path }}"
         if errorlevel 1 exit /b 1
         cmake --build .tmp/native-transport-build --target save_death_probe --parallel 2
-        if errorlevel 1 exit /b 1
-        mkdir .tmp\native-client
-        cl /nologo /std:c++17 /O2 /MT /EHsc /guard:cf /D_M_AMD64 /DNOMINMAX /I. /I../Sentinel-Core/include /I../Sentinel-Core/src /I../Sentinel-Core/build/generated /I../Sentinel-Core/build/protocol_generated/include /c native/client/*.cpp /Fo.tmp/native-client/
-        if errorlevel 1 exit /b 1
-        rc /nologo /fo.tmp/native-client/ap_client.res native/client/ap_client.rc
-        if errorlevel 1 exit /b 1
-        link /nologo /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup /DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA /GUARD:CF /OUT:.tmp/native-client/ap_client.exe .tmp/native-client/*.obj .tmp/native-client/ap_client.res .tmp/native-transport-build/core/sentinel_inspection_client.lib .tmp/native-transport-build/core/sentinel_protocol.lib bcrypt.lib version.lib user32.lib
         if errorlevel 1 exit /b 1
     - name: Generated sources and authored data
       shell: cmd

@@ -1,8 +1,8 @@
 cmake_minimum_required(VERSION 3.24)
-project(doom_eap_transport LANGUAGES CXX)
+project(doom_eap_probes LANGUAGES CXX)
 
-if(NOT WIN32 OR NOT MSVC)
-    message(FATAL_ERROR "The transport relay requires Windows x64 MSVC")
+if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "save_death_probe requires Windows x64 MSVC")
 endif()
 if(NOT SENTINEL_CORE_SOURCE)
     message(FATAL_ERROR "Set SENTINEL_CORE_SOURCE to the pinned Core checkout")
@@ -32,3 +32,4 @@ target_include_directories(save_death_probe PRIVATE
     "${core_build}/protocol_generated/include" "${SENTINEL_CORE_SOURCE}/include" "${SENTINEL_CORE_SOURCE}/src")
 target_compile_features(save_death_probe PRIVATE cxx_std_17)
 target_compile_definitions(save_death_probe PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
+install(TARGETS save_death_probe RUNTIME DESTINATION .)

@@ -13,9 +13,9 @@ name: DOOM release packages
         default: doom_eternal
         type: string
       version_label:
-        description: Release version label (e.g. v0.8.4)
+        description: Release version label (e.g. v0.9.0)
         required: true
-        default: v0.8.4
+        default: v0.9.0
         type: string
       core_repo:
         description: Repository containing Sentinel Core source (owner/repository)
@@ -213,7 +213,7 @@ jobs:
         path: DoomEternal-AP-Mod/build/artifacts/doometernal.apworld
         retention-days: 1
   build-native-support:
-    name: Build Native Client (MSVC x64)
+    name: Build Core and save helpers (MSVC x64)
     needs:
     - resolve-metadata
     - preflight
@@ -265,7 +265,7 @@ jobs:
         # the runner image ships pipx, whose platformdirs floor conflicts with the launcher pin
         python -m pip uninstall -y pipx
         python -m pip check
-    - name: Build and Validate Native Client
+    - name: Build and validate Core and save probe
       env:
         DOOMEAP_SIGNING_REQUIRED: ${{ vars.DOOMEAP_SIGNING_REQUIRED }}
         DOOMEAP_SIGNING_CERT_SHA1: ${{ secrets.DOOMEAP_SIGNING_CERT_SHA1 }}
@@ -290,14 +290,13 @@ jobs:
         python Sentinel-Core\tools\qualify_distribution.py --output Sentinel-Core\build\distribution\candidate --commit "%SELECTED_CORE_COMMIT%"
         if errorlevel 1 exit /b 1
         powershell.exe -NoProfile -File scripts\build\client_windows.ps1 -CoreSource Sentinel-Core -Python "${{ steps.python.outputs.python-path }}" -OutputDir build\release\build\client -UseCurrentToolchain
-    - name: Verify Native Client Contracts Without Skips
+    - name: Verify native transport without skips
       shell: cmd
       run: |
         call "%SC_VCVARS%"
         if errorlevel 1 exit /b 1
         if not exist Sentinel-Core\build\generated\sentinel_version.h exit /b 1
-        set "SENTINEL_TRANSPORT_RELAY=%CD%\build\release\build\client\save_death_probe.exe"
-        python -m pytest tests/test_native_transport.py tests/test_native_transport_pipe.py -q --basetemp=.tmp/native-client-tests -p no:cacheprovider --junitxml=native-client-results.xml
+        python -m pytest tests/test_native_transport.py -q --basetemp=.tmp/native-client-tests -p no:cacheprovider --junitxml=native-client-results.xml
         if errorlevel 1 exit /b 1
         python -c "import xml.etree.ElementTree as ET; root = ET.parse('native-client-results.xml').getroot(); assert list(root.iter('testcase')), 'Native-client gate collected zero tests'; assert not list(root.iter('skipped')), 'Native-client gate contains skipped tests'"
     - name: Build Windows Session Supervisor
@@ -314,18 +313,13 @@ jobs:
         python -m pytest tests/pillars/test_rooms.py -q --basetemp .tmp/session-tests -p no:cacheprovider --junitxml=session-results.xml
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
         python -c "import xml.etree.ElementTree as ET; root = ET.parse('session-results.xml').getroot(); assert list(root.iter('testcase')); assert not list(root.iter('skipped'))"
-    - name: Verify Native Binaries
+    - name: Stage save helpers
       shell: pwsh
       run: |
-        $client = 'build/release/build/client/ap_client.exe'
-        if (-not (Test-Path -LiteralPath $client)) { throw "Native client was not produced: $client" }
-        $clientBytes = [IO.File]::ReadAllBytes($client)
-        if ($clientBytes.Length -lt 2 -or $clientBytes[0] -ne 0x4d -or $clientBytes[1] -ne 0x5a) { throw "Invalid native client: $client" }
         New-Item -ItemType Directory -Force build/artifacts/client | Out-Null
-        Copy-Item $client build/artifacts/client/
         Copy-Item build/release/build/client/APSessionOwner.exe build/artifacts/client/
         Copy-Item build/release/build/client/save_death_probe.exe build/artifacts/client/
-    - name: Upload Native Client Artifact
+    - name: Upload save helpers
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
         name: native-support-artifact
@@ -406,6 +400,62 @@ jobs:
         path: build/release/${{ matrix.binary }}
         if-no-files-found: error
         retention-days: 1
+  wine-launcher-check:
+    name: Windows launcher under Wine (Linux)
+    needs:
+    - build-launcher
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      WINEPREFIX: ${{ runner.temp }}/wine-prefix
+      WINEDEBUG: -all
+      WINEDLLOVERRIDES: mscoree,mshtml=
+    steps:
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      with:
+        name: windows-launcher-artifact
+        path: wine-check/launcher
+    - name: Install Wine and a virtual display
+      run: |
+        sudo dpkg --add-architecture i386
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends wine wine64 xvfb xauth imagemagick x11-utils
+        wine --version
+    - name: Create the Wine prefix
+      timeout-minutes: 5
+      run: xvfb-run -a wineboot -u && wineserver -w
+    - name: Launcher self-test under Wine
+      timeout-minutes: 10
+      run: xvfb-run -a wine wine-check/launcher/DoomEternalArchipelagoLauncher.exe --self-test
+    - name: Launcher window under Wine
+      timeout-minutes: 5
+      run: |
+        Xvfb :99 -screen 0 1600x1000x24 &
+        export DISPLAY=:99
+        sleep 3
+        wine wine-check/launcher/DoomEternalArchipelagoLauncher.exe > wine-check/ui.log 2>&1 &
+        pid=$!
+        sleep 60
+        import -window root wine-check/launcher-window.png
+        xwininfo -root -tree | grep -i "archipelago" | tee wine-check/windows.txt
+        kill -0 $pid
+        test -s wine-check/windows.txt
+        wineserver -k || true
+    - name: Collect launcher logs
+      if: always()
+      run: |
+        find "$WINEPREFIX/drive_c/users" -path "*Doom Eternal Archipelago*" \( -name "*.log" -o -name "*.json" \) -size -2M -exec cp --parents {} wine-check/ \; 2>/dev/null || true
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      if: always()
+      with:
+        name: wine-launcher-check
+        path: |
+          wine-check/*.png
+          wine-check/*.txt
+          wine-check/*.log
+          wine-check/home
+          wine-check/**/drive_c/**
+        retention-days: 7
   consolidate-handoff:
     name: Assemble and verify release packages
     needs:
