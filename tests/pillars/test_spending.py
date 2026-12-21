@@ -1,19 +1,15 @@
 import asyncio
 import json
 import subprocess
-import sys
 from types import SimpleNamespace
 from zipfile import ZipFile
 
 import pytest
 
-from doom_eap.runtime import delivery
 from doom_eap.runtime.delivery import RoomDelivery
 from doom_eap.runtime.ledger import CommandState, NetworkReceipt
-from doom_eap.runtime.native_transport import NativeTransport
-from tests.delivery_scenario_support import FIXTURES, Scenario, environment, runtime_bridge
+from tests.delivery_scenario_support import Scenario, delivery_game, runtime_bridge
 from tests.generation_support import ROOT
-from tests.pillars.test_items import admit_delivery_game
 from tools.maps.ap_map_generator import find_entity_block_bounds
 
 
@@ -64,20 +60,14 @@ def test_ammo_refill_never_pays_twice_after_restart(tmp_path, point):
         peer.close()
 
 
-def test_fortress_spent_batteries_stay_spent_after_restart(tmp_path, monkeypatch, compiled_room, compiler):
+def test_fortress_spent_batteries_stay_spent_after_restart(tmp_path, compiled_room, compiler):
     assert_native_fortress_transaction(compiled_room, compiler, tmp_path)
     peer = Scenario(tmp_path / "peers")
     value, definitions, policies = runtime_bridge(tmp_path)
     value.items_received = [NetworkReceipt(7770142, 7770001, 1, 0)]
     value.receipt_session.observe_packet(0, 1, 1, 1)
-    env = environment(peer.root)
-    scope = {"pid": 123, "process_created": 123, "instance_id": [0] * 15 + [2], "generation": 1}
-    env["PILLAR_CORE_SCOPE"] = json.dumps(scope)
-    monkeypatch.setattr(delivery, "NativeTransport", lambda command, scope, **kw: NativeTransport(
-        (sys.executable, str(FIXTURES / "fake_delivery_core.py"), "--wire", str(peer.root)), scope, env=env, timeout=30))
 
     async def play():
-        await admit_delivery_game(value)
         for restart in range(2):
             owner = RoomDelivery(value, {"client_state_file": str(tmp_path / "state.json")}, definitions, policies,
                                  lambda *args, **kwargs: None)
@@ -85,7 +75,8 @@ def test_fortress_spent_batteries_stay_spent_after_restart(tmp_path, monkeypatch
                 pass
             owner._balance = balance
             try:
-                await owner.reconcile(SimpleNamespace(epoch=1))
+                async with delivery_game(peer.root, value):
+                    await owner.reconcile(SimpleNamespace(epoch=1))
                 commands = await owner._rows()
                 assert (len(commands), commands[0].state) == (1, CommandState.CONFIRMED)
             finally:

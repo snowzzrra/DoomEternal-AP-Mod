@@ -1,30 +1,13 @@
 import asyncio
 import gc
 import json
-import sys
-from functools import partial
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
-from uuid import UUID
 
 from websockets.legacy.client import connect
 
-from doom_eap.runtime import delivery
 from doom_eap.runtime.delivery import RoomDelivery
 from doom_eap.runtime.ledger import CommandState, NetworkReceipt
-from doom_eap.runtime.native_transport import NativeTransport
-from tests.delivery_scenario_support import FIXTURES, Scenario, environment, runtime_bridge
-
-
-async def admit_delivery_game(value):
-    from doom_eap.runtime.bridge_items import ItemRuntime
-
-    link = await value.items._native_game_link_async()
-    link.save_admission = {"save_binding": UUID(int=1).hex}
-    scope = await value.items._native_materialization_scope()
-    value.items._native_materialization_scope = AsyncMock(return_value=(scope, None))
-    value.runtime_lifecycle.map_identity = SimpleNamespace(cached_marker={"runtime_map": scope[-1], "native_scope": scope})
-    value.items.delivery_scope = partial(ItemRuntime.delivery_scope, value.items)
+from tests.delivery_scenario_support import Scenario, delivery_game, runtime_bridge
 
 
 async def read_packets(socket, received, value):
@@ -64,11 +47,12 @@ async def receive_offline_item(peer, value, owner, received):
     assert packet["index"] == len(value.items_received)
     value.items_received.extend(NetworkReceipt(*item) for item in packet["items"])
     value.receipt_session.observe_packet(4, 1, 5, 2)
-    with patch.object(value.items, "_native_game_link_async", side_effect=ConnectionError("game offline")):
-        await owner.reconcile(SimpleNamespace(epoch=1))
+    _, error = await owner.reconcile(SimpleNamespace(epoch=1))
+    assert error is not None
     assert (await owner.ledger.room(owner.key)).receipt_boundary == 5
     assert len((peer.root / "wire-effects.jsonl").read_text().splitlines()) == 4
-    await deliver_offline_item_once(peer, owner)
+    async with delivery_game(peer.root, value):
+        await deliver_offline_item_once(peer, owner)
 
 
 async def deliver_offline_item_once(peer, owner):
@@ -82,17 +66,11 @@ async def deliver_offline_item_once(peer, owner):
     assert json.loads((peer.root / "wire-core.json").read_text())["points"] == 6
 
 
-def test_items_reconnect_and_offline_delivery_once(tmp_path, monkeypatch):
+def test_items_reconnect_and_offline_delivery_once(tmp_path):
     peer = Scenario(tmp_path / "peers")
     value, definitions, policies = runtime_bridge(tmp_path)
-    env = environment(peer.root)
-    scope = {"pid": 123, "process_created": 123, "instance_id": [0] * 15 + [2], "generation": 1}
-    env["PILLAR_CORE_SCOPE"] = json.dumps(scope)
-    monkeypatch.setattr(delivery, "NativeTransport", lambda command, scope, **kw: NativeTransport(
-        (sys.executable, str(FIXTURES / "fake_delivery_core.py"), "--wire", str(peer.root)), scope, env=env, timeout=30))
 
     async def play():
-        await admit_delivery_game(value)
         owner = RoomDelivery(value, {"client_state_file": str(tmp_path / "state.json")}, definitions, policies,
                              lambda *args, **kwargs: None)
         value.room_delivery = owner
@@ -115,7 +93,8 @@ def test_items_reconnect_and_offline_delivery_once(tmp_path, monkeypatch):
                     packet = await asyncio.wait_for(received.get(), 30)
                     value.items_received = [NetworkReceipt(*item) for item in packet["items"]]
                     value.receipt_session.observe_packet(0, len(items), len(items), 1)
-                    _, error = await owner.reconcile(SimpleNamespace(epoch=1))
+                    async with delivery_game(peer.root, value):
+                        _, error = await owner.reconcile(SimpleNamespace(epoch=1))
                     assert error is None
                     rows = await owner.ledger.receipts(owner.key, 0, 256)
                     assert [row.item for row in rows] == [item[0] for item in items]

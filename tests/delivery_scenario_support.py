@@ -8,13 +8,17 @@ import subprocess
 import sys
 import threading
 from contextlib import ExitStack, closing
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID
 
+from doom_eap.runtime import native_tcp
 from doom_eap.runtime.inventory import ReceiptSession, load_policy_registry
 from doom_eap.runtime.ledger import CommandState, Ledger, NetworkReceipt, RoomKey
 from doom_eap.runtime.observers import CONTEXT_BY_IDENTITY
+from tests.fixtures.fake_delivery_core import WireCore
+from tests.fixtures.native_transport_worker import loopback, room_namespace
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests/fixtures"
@@ -232,7 +236,13 @@ def balance_packets(state_key, consumed=0):
     }}, tail(1)]
 
 
+def delivery_game(root, value):
+    return loopback(root, WireCore(root), room_namespace(value))
+
+
 def runtime_bridge(tmp_path):
+    from doom_eap.runtime.bridge_items import ItemRuntime
+
     root = Path(__file__).resolve().parents[1]
     definitions = {int(k): v for k, v in json.loads((root / "data/items.json").read_text()).items()}
     policies = load_policy_registry(root / "data/item_replay_policies.json", definitions)
@@ -256,18 +266,30 @@ def runtime_bridge(tmp_path):
     value.items.ctx = value
     value.checks.ctx = value
     value.saves.ctx = value
-    link = SimpleNamespace(pid=123, namespace="a" * 64, probe=tmp_path / "unused-probe", command_prefix=(), environment=None)
+    namespace = room_namespace(value)
+    native_scope = (namespace, "ap-save", 123, "123", UUID(int=2).hex, "build", 1, "game/hub/hub")
+    value.runtime_lifecycle.map_identity = SimpleNamespace(
+        cached_marker={"runtime_map": native_scope[-1], "native_scope": native_scope})
+
     async def yes(*args, **kwargs):
         return True
+
     async def get_link():
-        return link
+        peer = native_tcp.live_peer()
+        if peer is None:
+            raise ConnectionError("game offline")
+        return SimpleNamespace(pid=peer.scope["pid"], namespace=namespace, _process_identity=peer.identity(),
+                               save_admission={"save_binding": UUID(int=1).hex})
+
     async def scope(*args, **kwargs):
-        return (link.namespace, "ap-save", 123, "123", UUID(int=2).hex, "build", 1, "game/hub/hub")
+        return native_scope, None
+
     async def send(packets):
         raise AssertionError("Storage is replaced by the isolated fixture")
     value.saves.checkpoint_recovery_ready = value.items.runtime_effects_ready = yes
     value.items._native_game_link_async = get_link
     value.items._native_materialization_scope = scope
+    value.items.delivery_scope = partial(ItemRuntime.delivery_scope, value.items)
     value.send_msgs = send
     value.delivery_actions_ready = lambda: True
     value.items.delivery_notification_commands = lambda *args: ()

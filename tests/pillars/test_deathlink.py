@@ -2,58 +2,57 @@ import asyncio
 import json
 import time
 from collections import deque
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 from websockets.legacy.client import connect
 
 from doom_eap.runtime.deathlink import DEATHLINK_MESSAGES, DeathLinkReceiver, DeathLinkSession
 from doom_eap.runtime.inventory import ReceiptSession
-from doom_eap.runtime.native_transport import NativeWorker
 from tests.delivery_scenario_support import Scenario
+from tests.fixtures.fake_delivery_core import WireCore
+from tests.fixtures.native_transport_worker import loopback, room_namespace
 
 
-class DeathLinkCore:
-    pid = 123
-    namespace = 'a' * 64
-    _process_identity = 'windows:123:456'
-
-    def __init__(self):
-        self.scope = dict(target_pid=123, server_pid=123, process_created='456', instance_id='c' * 32,
-                          lifecycle_generation=1, context_generation=1, availability='enabled',
-                          lifecycle='active', context_reason='none')
-        self.admission = dict(self.scope, namespace_id=self.namespace, state='admitted',
-                              accepting_requests=True, route_retained=True, save_binding='d' * 32)
+class DeathLinkCore(WireCore):
+    def __init__(self, root, namespace):
+        super().__init__(root)
+        self.namespace = namespace
         self.queue = deque()
         self.sequence = 0
         self.enabled = False
-        self.mode = 'soft'
+        self.mode = 0
         self.remote = 0
         self.applied = []
 
-    def _run(self, args):
-        return dict(self.scope)
-
-    def request(self, kind):
-        assert kind == 12
-        return dict(self.admission)
+    def wire_result(self, command, namespace, tag, fields):
+        value = super().wire_result(command, namespace, tag, fields)
+        if command == 4:
+            value.update(availability=1, lifecycle=2, context_generation=self.scope["generation"])
+        elif command == 12:
+            value["observation"].update(state=3, flags=3, namespace_id=[*self.namespace.encode("ascii"), 0])
+        elif command == 41:
+            assert bytes(namespace).decode("ascii") == self.namespace
+            value.update(self.deathlink_request(tag, fields))
+        return value
 
     def die(self, cause=0, flags=0):
         if self.enabled:
             self.sequence += 1
             self.queue.append(dict(local_death_sequence=self.sequence, local_cause=cause, local_flags=flags))
 
-    def deathlink_request(self, kind, *, enabled=False, mode='soft', event_id=0, event_hash=None, ack_sequence=0):
+    def deathlink_request(self, kind, fields):
         if kind == 1:
-            self.enabled, self.mode = enabled, mode
+            self.enabled, self.mode = fields["enabled"], fields["mode"]
         elif kind == 2:
-            self.applied.append(event_id)
+            self.applied.append(fields["event_id"])
             self.die(cause=1, flags=512)
-            self.remote = event_id
+            self.remote = fields["event_id"]
         elif kind == 4:
-            self.ack(ack_sequence)
+            self.ack(fields["sequence"])
         event = self.queue[0] if self.queue else dict(local_death_sequence=0, local_cause=0, local_flags=0)
-        return dict(self.scope, namespace_id=self.namespace, flags=3, outcome=0, enabled=int(self.enabled),
-                    mode=int(self.mode == 'hardcore'), remote_event_id=self.remote, remote_state=6 if self.remote else 0,
+        return dict(kind=kind, flags=3, outcome=0, enabled=self.enabled, mode=self.mode,
+                    remote_event_id=self.remote, remote_state=6 if self.remote else 0,
                     local_state=int(bool(self.queue)), **event)
 
     def ack(self, sequence):
@@ -69,6 +68,10 @@ def deathlink_context(bridge, socket, monkeypatch):
     context.player_names = {1: 'Slayer'}
     context.server = SimpleNamespace(socket=socket)
     context.state_key = 'seed:0:1:generation'
+    context.room_seed_name = 'seed'
+    context._connected_slot_data = {"native_generation_fingerprint": "a" * 64}
+    context.runtime_lifecycle = SimpleNamespace(capture_work=lambda: ())
+    context.exit_event = asyncio.Event()
     context.session_state = {}
     context.receipt_session = ReceiptSession()
     context.items = bridge.bridge_items.ItemRuntime(context)
@@ -86,21 +89,19 @@ def deathlink_context(bridge, socket, monkeypatch):
     return context
 
 
-def attach_core(context, core, monkeypatch):
-    worker = NativeWorker(lambda: context.state_key, lambda: core._process_identity)
-
-    async def link():
-        return core
-
-    async def identity():
-        return core._process_identity
-
-    monkeypatch.setattr(context.items, '_native_game_link_async', link)
-    monkeypatch.setattr(context.items, '_query_process_identity', identity)
-    monkeypatch.setattr(context.items, '_native_game_link_for_identity', lambda identity: core)
-    monkeypatch.setattr(context.items, '_blocking_native_worker', lambda: worker)
-    monkeypatch.setattr(context.items, 'reset_transient_effects', lambda reason: None)
-    return worker
+@asynccontextmanager
+async def attach_core(context, root):
+    core = DeathLinkCore(root, room_namespace(context))
+    async with loopback(root, core, core.namespace):
+        worker = context.items._blocking_native_worker()
+        try:
+            yield core
+        finally:
+            try:
+                if getattr(context, "_native_link", None) is not None:
+                    await worker.call(context._native_link.close)
+            finally:
+                worker.close()
 
 
 async def die_three_times(context, core, sent):
@@ -120,8 +121,8 @@ def test_deathlink_sends_after_three_deaths_and_applies_remote_once(bridge, tmp_
     async def play():
         async with connect(f'ws://127.0.0.1:{peer.port}') as socket:
             peer.ap.expect('connected')
-            core = DeathLinkCore()
             context = deathlink_context(bridge, socket, monkeypatch)
+            monkeypatch.setattr(context.items, 'reset_transient_effects', lambda reason: None)
             sent = []
 
             async def send(packets):
@@ -129,8 +130,7 @@ def test_deathlink_sends_after_three_deaths_and_applies_remote_once(bridge, tmp_
                 await socket.send(json.dumps(packets))
 
             context.send_msgs = send
-            worker = attach_core(context, core, monkeypatch)
-            try:
+            async with attach_core(context, peer.root) as core:
                 await context.checks.poll_native_deathlink()
                 assert core.enabled
                 await die_three_times(context, core, sent)
@@ -151,8 +151,6 @@ def test_deathlink_sends_after_three_deaths_and_applies_remote_once(bridge, tmp_
                 assert not context.deathlink.receiving and not core.queue
                 peer.ap.send(dict(action='snapshot'))
                 assert len([p for p in peer.ap.expect('snapshot')['messages'] if p['cmd'] == 'Bounce']) == 1
-            finally:
-                worker.close()
 
     try:
         asyncio.run(play())

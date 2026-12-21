@@ -3,12 +3,12 @@
 import asyncio
 import json
 import sys
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 from uuid import UUID, uuid4
 
-from delivery_signals import signal
 from websockets.legacy.client import connect
 
 from doom_eap.runtime import sentinel_protocol_generated as codec
@@ -28,6 +28,8 @@ from doom_eap.runtime.ledger import (
     RoomKey,
 )
 from doom_eap.runtime.native_transport import CommandResponse, IdentityMismatch, PreparedCommand
+from tests.fixtures.delivery_signals import signal
+from tests.fixtures.native_transport_worker import TransportCore, loopback, room_namespace
 
 
 class BarrierLedger:
@@ -312,6 +314,7 @@ async def main():
         await ledger.close()
 
 
+@asynccontextmanager
 async def checks_context(ap):
     from types import SimpleNamespace
 
@@ -331,16 +334,13 @@ async def checks_context(ap):
     ctx.missing_locations = ctx.server_locations - ctx.checked_locations
     ctx.server_checked_locations_ready = True
 
-    async def process_identity():
-        return {"pid": 123, "created": "123"}
-
-    ctx.items._query_process_identity = process_identity
-    ctx.items.initialize_item_state(ctx._connected_slot_data)
-    ctx.unified_campaign = runtime_campaign(ctx._connected_slot_data, slot["world"])
-    await ctx.session_tasks.close()
-    assert ctx.item_state_ready
-    assert await ctx.items.check_and_update_event_session()
-    return ctx
+    async with loopback(Path.cwd(), TransportCore(), room_namespace(ctx)):
+        ctx.items.initialize_item_state(ctx._connected_slot_data)
+        ctx.unified_campaign = runtime_campaign(ctx._connected_slot_data, slot["world"])
+        await ctx.session_tasks.close()
+        assert ctx.item_state_ready
+        assert await ctx.items.check_and_update_event_session()
+        yield ctx
 
 
 async def checks_action(ctx, ap, action):
@@ -361,8 +361,7 @@ async def checks_action(ctx, ap, action):
 
 
 async def checks_main():
-    async with connect(sys.argv[1]) as ap:
-        ctx = await checks_context(ap)
+    async with connect(sys.argv[1]) as ap, checks_context(ap) as ctx:
         signal("ready", checked=sorted(ctx.checked_locations))
         while line := await asyncio.to_thread(sys.stdin.readline):
             await checks_action(ctx, ap, json.loads(line)["action"])

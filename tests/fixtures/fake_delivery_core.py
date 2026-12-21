@@ -1,23 +1,20 @@
-"""Model v2 identity and retention in a separate process; this is not a wire codec."""
+"""Model command retention and game effects for isolated delivery scenarios."""
 
 import asyncio
 import json
 import os
 import sys
-import traceback
 from hashlib import sha256
 from pathlib import Path
 from uuid import UUID, uuid4
 
-from delivery_signals import signal
 from websockets.exceptions import ConnectionClosed
 from websockets.legacy.server import serve
 
 from doom_eap.runtime import sentinel_protocol_generated as codec
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from delivery_v2_worker import zero_value
-from native_transport_support import command_response, evidence_result, fixtures, frame
+from tests.fixtures.delivery_signals import signal
+from tests.fixtures.delivery_v2_worker import zero_value
+from tests.native_transport_support import command_response, evidence_result, fixtures
 
 
 def _identity_conflict(stored, request, reference):
@@ -91,12 +88,14 @@ class Core:
         return {"reference": reference, **stored["result"]}
 
 
-    def wire_setup(self):
+class WireCore:
+    def __init__(self, root):
+        self.root = root
         self.path = self.root / "wire-core.json"
         self.state = json.loads(self.path.read_text()) if self.path.exists() else {"weapons": 0, "points": 0, "commands": {}}
         self.state.setdefault("batteries", 0)
         self.state.setdefault("battery_gained", 0)
-        self.scope = json.loads(os.environ["PILLAR_CORE_SCOPE"])
+        self.scope = dict(pid=123, process_created=123, instance_id=list(UUID(int=2).bytes), generation=1)
         self.hello = codec.decode("hello_result", fixtures()["hello_result"][32:])
         self.hello["scope"] = self.scope
         self.hello["supported"] = [{"command_type": key, "payload_revision": revision}
@@ -114,14 +113,14 @@ class Core:
                      gained_before=self.state["battery_gained"], gained_after=self.state["battery_gained"])
         return value
 
-    def wire_result(self, command, namespace):
+    def wire_result(self, command, namespace, tag, fields):
         if command == 53:
             return self.wire_currency_result(namespace)
         name = codec.COMMANDS[command]["result"]
-        if command in (18, 46):
+        if command in (18, 41, 46):
             data = bytearray(4096)
             offset = 4 + len(codec.encode("sc_diagnostic_result", zero_value("sc_diagnostic_result")))
-            data[offset:offset + 64] = b"a" * 64
+            data[offset:offset + 64] = bytes(namespace)
             value, _ = codec._decode_type(name, data, 0)
         else:
             value = zero_value(name)
@@ -136,11 +135,12 @@ class Core:
         return value
 
     def wire_read(self, body):
-        request, _ = codec._decode_type("read_envelope", body, 0)
+        request, end = codec._decode_type("read_envelope", body, 0)
         command = request["command_type"]
-        if command not in (12, 25, 18, 53):
+        if command not in (1, 4, 12, 18, 25, 41, 53):
             return 2, b""
-        value = self.wire_result(command, request["namespace_id"])
+        tag, fields = codec.decode_variant(command, request["payload_revision"], body[end:])
+        value = self.wire_result(command, request["namespace_id"], tag, fields)
         return 0, codec.encode("scope", self.scope) + codec.encode(codec.COMMANDS[command]["result"], value)
 
     def wire_prepare(self, body):
@@ -155,7 +155,7 @@ class Core:
     def wire_execute(self, reference, payload):
         command, identity = reference["command_type"], reference["command_id"]
         tag, fields = codec.decode_variant(command, reference["payload_revision"], payload)
-        value = self.wire_result(command, reference["namespace_id"])
+        value = self.wire_result(command, reference["namespace_id"], tag, fields)
         if command == 25:
             self.state["weapons"] |= fields["weapons"]
             value["weapons_after"] = self.state["weapons"]
@@ -201,19 +201,12 @@ class Core:
             retention=0 if stored else 2, error=0 if stored else 4))
         return response + bytes.fromhex(stored or "")
 
-    def wire_loop(self):
-        while raw := sys.stdin.buffer.read(32):
-            header = codec.decode("wire_header_2", raw)
-            body = sys.stdin.buffer.read(header["payload_length"])
-            operation, error = header["operation"], 0
-            if operation == 6:
-                response = codec.encode("hello_result", self.hello)
-            elif operation == 1:
-                error, response = self.wire_read(body)
-            else:
-                response = self.wire_command(operation, body)
-            sys.stdout.buffer.write(frame(operation, header["correlation_id"], response, result=error))
-            sys.stdout.buffer.flush()
+    def reply(self, operation, body):
+        if operation == 6:
+            return 0, codec.encode("hello_result", self.hello)
+        if operation == 1:
+            return self.wire_read(body)
+        return 0, self.wire_command(operation, body)
 
 
 async def main():
@@ -223,19 +216,5 @@ async def main():
         await asyncio.Future()
 
 
-def wire_main(root):
-    core = Core(root, "")
-    core.wire_setup()
-    core.wire_loop()
-
-
 if __name__ == "__main__":
-    if sys.argv[1] == "--wire":
-        with (Path(sys.argv[2]) / "wire-errors.log").open("w", encoding="utf-8") as errors:
-            try:
-                wire_main(Path(sys.argv[2]))
-            except Exception:
-                traceback.print_exc(file=errors)
-                raise
-    else:
-        asyncio.run(main())
+    asyncio.run(main())
