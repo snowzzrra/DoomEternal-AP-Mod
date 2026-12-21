@@ -14,7 +14,7 @@
     "sha256": "d705e0ffcd6445e4c32b150cd3094276df07f62a008e682085364408a5f913ad",
     "size": 18714002
   },
-  "room_resource_input_fingerprint": "809d2801a5c6c50e65c2d2120bcb7a10271ff27be56ebdc6f609bfc8c5336064",
+  "room_resource_input_fingerprint": "5648266fe5b8dd5787ffa9869492699bb7648a840bed8c539634e738e49bb483",
   "schema_version": 1,
   "source_hashes": {
     "content/catalog/actorpopulation/default_iconofsin-282d6be564ae.decl": "77c53e5b6b92d5f242bc219957fab4860f6d7e57ddba35e0d202350859ad1903",
@@ -443,7 +443,7 @@
     "tools/maps/master_levels.py": "6231506aec937c9e5d88863cf2c0bce113335ddb467b321896b2bc8b9d18aa9f",
     "tools/maps/mission_complete_map_patcher.py": "49074ac9bf66b56d8a67a9d5db08ad4dff2f3ceec6018eea39d5d4712017765e",
     "tools/maps/native_enemy_inventory.py": "65b0fcca03f74c58a37e577b566521c7b030f5425d42e9ec72f71819717e18d0",
-    "tools/maps/native_recipe_materializer.py": "f9423d80a65386e896fa0d19d8a5413cfa4cefd14476d3d7299f56676dee70d7",
+    "tools/maps/native_recipe_materializer.py": "7a5ab40db4dde39dd3c37f87980eb73898d1be0269c5cc089f5fbd40500f564b",
     "tools/maps/notification_formatting.py": "ca9aad1edd254b3577571428737445e16ff49fab67e77f6449cd46ad817ad447",
     "tools/maps/resource_priority.py": "c55111754b75786fd61aac618c6660bf21e0c9c5324a69cc0462d5440cc2909a",
     "tools/maps/shell_menu_visual.py": "7024a2619d04c2590c58aa70c9c9ec9132c3bdc567012d9d7a6de430c030be13",
@@ -456,7 +456,7 @@
   },
   "source_state": {
     "apworld": {
-      "base_commit_sha": "bba0c44f98c4528a1e9319a32ef777df2cd6cfb7",
+      "base_commit_sha": "eaf3dfe91372d52ca055f06bfaff9b1d7c0ceec1",
       "source_state": {
         "byte_contract": "exact_file_bytes",
         "fingerprint": "237be6ebbf5a0d938306ce188942e97ff5fe868f9cfcdea09fc2113d0406aa67",
@@ -464,10 +464,10 @@
       }
     },
     "mod": {
-      "base_commit_sha": "9ed2dbadbcbc7147d002a60037902edb40de9374",
+      "base_commit_sha": "4683babb1124f47ebfaee524e7513048d59964e8",
       "source_state": {
         "byte_contract": "exact_file_bytes",
-        "fingerprint": "407f7d31b47d38801f5c1b4fb96966aa7d845051dda58dd4665f5c0ac7f7bcfb",
+        "fingerprint": "d6207b0fbd34eb933ac1456ab5a022538899a4e8bb81df374f20486776e4445e",
         "kind": "working_tree_snapshot"
       }
     }
