@@ -917,6 +917,7 @@ class RoomDelivery:
         self.planned_ids = ()
         self.balance = {"available": 0, "consumed": 0, "authoritative": False}
         self._acked = {}
+        self._published_status = {}
         self._ammo_refill_traces = {}
 
     async def _open(self):
@@ -1230,12 +1231,17 @@ class RoomDelivery:
                 return True
         return False
 
+    def _emit_status(self, kind, **status):
+        if self._published_status.get(kind) != status:
+            self.emit(kind, **status)
+            self._published_status[kind] = status
+
     async def _publish_local_obligation(self):
         if await self._publish_ammo_recovery():
             return
         rows = await self._rows((CommandState.EFFECT_UNKNOWN, CommandState.REJECTED), unresolved_only=True)
         row = next((r for r in rows if r.plan.required and r.plan.receipt_index is None), None)
-        self.emit("delivery_local_status", room=asdict(self.key),
+        self._emit_status("delivery_local_status", room=asdict(self.key),
                   command_id=row.plan.command_id if row else None,
                   expected_revision=row.revision if row else None,
                   item_id=(7770024 if row.plan.ammo_operation_id else effect_identity(row.plan)[0]) if row else None)
@@ -1244,7 +1250,7 @@ class RoomDelivery:
         operations = await self.ledger.ammo_operations(self.key, (AmmoState.UNKNOWN,), None, 1)
         operation = next((row for row in operations if row.operation.writer_id == self.ledger.profile_id), None)
         if operation is not None:
-            self.emit("delivery_local_status", room=asdict(self.key), item_id=7770024,
+            self._emit_status("delivery_local_status", room=asdict(self.key), item_id=7770024,
                       command_id="ammo-operation:" + operation.operation.operation_id, expected_revision=operation.revision)
             return True
         return False
@@ -1670,7 +1676,7 @@ class RoomDelivery:
                                 consumed=totals.consumed, authoritative=True)
         else:
             self.balance = {**self.balance, "authoritative": False}
-        self.emit("ammo_refill", **self.balance, can_spend=self.can_spend, status="balance",
+        self._emit_status("ammo_refill", **self.balance, can_spend=self.can_spend, status="balance",
                   message='Ammo Refill charges available: {count}'.format(count=str(self.balance["available"])))
         if self.publish_balance:
             await self.publish_balance()

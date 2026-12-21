@@ -10,7 +10,6 @@ from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from pathlib import Path
-from time import monotonic
 from types import MappingProxyType
 
 from websockets.exceptions import WebSocketException
@@ -621,7 +620,6 @@ class GoalProgress:
         self._completion_states = {}
         self._pending_objectives = None
         self._diagnostic = None
-        self._diagnostic_time = 0
         self._diagnostic_count = 0
 
     @property
@@ -749,8 +747,7 @@ class GoalProgress:
                       admitted, tuple(admission_missing), self._sent, self._in_flight, decision, count, threshold,
                       self._goal_stage, self.boss_proof)
         self._diagnostic_count += 1
-        now = monotonic()
-        if diagnostic == self._diagnostic and (decision == "missing_boss_proof" or now - self._diagnostic_time < 30):
+        if diagnostic == self._diagnostic:
             return
         self._logger.info(
             "[Goal] EVALUATION source=%s evaluations=%s checked_ready=%s connected=%s "
@@ -762,7 +759,7 @@ class GoalProgress:
             len(missing), sorted(missing)[:32], self._sent, self._in_flight, decision, count, threshold,
             self._goal_stage, self.boss_proof,
         )
-        self._diagnostic, self._diagnostic_time, self._diagnostic_count = diagnostic, now, 0
+        self._diagnostic, self._diagnostic_count = diagnostic, 0
 
     def _publication_block(self, admitted, facts):
         if not admitted:

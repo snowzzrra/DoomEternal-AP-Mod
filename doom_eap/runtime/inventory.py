@@ -1267,13 +1267,7 @@ class SentinelWeaponPoints:
         key = (evidence["stage"], evidence["operation"])
         if channel:
             key += (channel,)
-        try:
-            response = json.loads(evidence.get("stdout", "{}"))
-        except ValueError:
-            response = evidence.get("stdout")
-        value = _diagnostic_response(key[:2], response)
-        signature = json.dumps((evidence.get("predicate"), evidence.get("error"), evidence.get("returncode"),
-                                evidence.get("argv"), value), sort_keys=True)
+        signature = evidence
         now = time.monotonic()
         previous = self._diagnostic_signatures.get(key)
         if previous is None or previous["signature"] != signature:
@@ -1281,26 +1275,24 @@ class SentinelWeaponPoints:
             self.diagnostic({**evidence, "first_seen": now, "last_seen": now, "count": 1})
             return
         previous.update(last_seen=now, count=previous["count"] + 1)
-        if now - previous["emitted_at"] >= 60:
-            self.diagnostic({"stage": key[0], "operation": key[1], "summary": "unchanged",
-                "channel": channel or None,
-                **{field: previous[field] for field in ("first_seen", "last_seen", "count")}})
-            previous["emitted_at"] = now
 
     def request(self, command_type, tag=0, payload=None):
         if self._runner is None:
             self._runner = asyncio.new_event_loop()
             self._transport = NativeTransport(self.pid, game=self._process_identity)
-        channel = str(tag) if command_type == 41 else ""
+        channel = str(tag) if tag else ""
         if command_type == 4 and payload and payload.get("after_event"):
             channel = "cursor"
         try:
             result = self._runner.run_until_complete(self._request(command_type, tag, payload or {}))
         except (TransportError, OSError, TimeoutError, ValueError) as error:
-            self._diagnose(dict(stage='v2', operation=str(command_type), error=str(error), returncode=1), channel)
+            self._diagnose(dict(stage='v2', operation=str(command_type), error=str(error)[:256],
+                                channel=channel, returncode=1), channel)
             self.close()
             raise WeaponPointsBlocked(f"Sentinel v2 unavailable: {error}") from error
-        self._diagnose(dict(stage='v2', operation=str(command_type), stdout=json.dumps(result), returncode=0), channel)
+        if self.diagnostic:
+            self._diagnose(dict(stage='v2', operation=str(command_type), channel=channel,
+                                status=_probe_status(result), returncode=0), channel)
         return result
 
     async def _request(self, command_type, tag, payload):
@@ -1450,37 +1442,29 @@ def admission_result(result):
     return value
 
 
-def _routine_deathlink_response(operation, response):
-    return (operation == ("v2", "41") and response.get("kind") in (1, 3)
-            and response.get("outcome") in (0, 1) and not response.get("native_exception"))
-
-
-def _diagnostic_response(operation, response):
-    value = diagnostic_value(response)
-    if not isinstance(response, dict) or response.get("result") != "ok":
-        return value
-    if operation == ("v2", "4"):
-        return {k: v for k, v in response.items()
-                if k not in {"callback_sequence", "callback_at_ms", "context_sampled_at_ms"}}
-    if _routine_deathlink_response(operation, response) and isinstance(value.get("execution"), dict):
-        value["execution"] = {k: v for k, v in value["execution"].items() if not k.endswith("_at_ms")}
-    return value
-
-
-def diagnostic_value(value):
-    if isinstance(value, dict):
-        return {key: (item not in (0, "0", None) if key == "event_gap_count" else diagnostic_value(item))
-                for key, item in value.items() if key not in {
-                    "sequence", "timestamp_ms", "at_monotonic", "sampled_at_ms", "event_sequence",
-                    "callback_sequence", "callback_at_ms", "context_sampled_at_ms", "history_oldest",
-                    "history_overwritten", "events", "qualified_kills", "at_ms"}}
-    if isinstance(value, list):
-        return [diagnostic_value(item) for item in value]
-    return value
+def _probe_status(result):
+    fields = ("pid", "instance_id", "lifecycle_generation", "availability", "state", "status",
+              "reason", "fault", "flags", "kind", "outcome", "native_exception", "native_fault",
+              "last_result", "context_reason", "lifecycle", "game_state", "current_map", "history_gap",
+              "accepting_requests", "route_retained", "native_safe", "depth", "record_count",
+              "checkpoint_revision", "death_sequence_valid", "death_sequence", "local_state",
+              "local_death_sequence", "refill_balance", "refill_flags")
+    status = {k: result[k] for k in fields if isinstance(result.get(k), int | str)}
+    if "event_gap_count" in result:
+        status["event_gap"] = result["event_gap_count"] not in (0, "0", None)
+    execution = result.get("execution")
+    if isinstance(execution, dict):
+        status.update(execution_state=execution.get("state"), execution_reason=execution.get("reason"))
+    if "records" in result and "before_scope" in result:
+        status["stable"] = result["before_scope"] == result.get("after_scope")
+        status["readiness"] = result["before_scope"].get("readiness")
+        for field in ("validity", "rule_0_satisfied", "unlockableIsUnlocked"):
+            status[field] = tuple(row.get(field) for row in result["records"][:32])
+    return status
 
 
 def diagnostic_entry(evidence, previous, now, signature):
-    row = {"signature": signature, "first_seen": now, "last_seen": now, "count": 1, "emitted_at": now}
+    row = {"signature": signature, "first_seen": now, "last_seen": now, "count": 1}
     first_error = previous.get("first_error") if previous else None
     if first_error is None and (evidence.get("error") or evidence.get("returncode", 0)):
         first_error = {**evidence, "at_monotonic": now}

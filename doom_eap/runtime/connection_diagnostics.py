@@ -148,6 +148,7 @@ class ConnectionDiagnostics:
         self.transport_ms = self.websocket_ms = None
         self.tcp_dns_ms = self.tls_started = self.tls_ms = None
         self._ping_waiter = None
+        self._pong_ok = False
         started = time.monotonic()
         dns = dict(dns_ms=None, resolved_ips=[], dns_outcome="incomplete")
         self.target = {}
@@ -207,13 +208,17 @@ class ConnectionDiagnostics:
         try:
             rtt = future.result()
         except (OSError, RuntimeError, WebSocketException) as error:
+            self._pong_ok = False
             self.log("AP_PING", warning=True, outcome="failed", exception_class=type(error).__name__,
                      message=self.safe_text(error))
         else:
-            self.log("AP_PING", warning=rtt >= 1, outcome="pong", rtt_ms=round(rtt * 1000, 1))
+            if not self._pong_ok or rtt >= 1:
+                self.log("AP_PING", warning=rtt >= 1, outcome="pong", rtt_ms=round(rtt * 1000, 1))
+            self._pong_ok = rtt < 1
 
     async def _send_ping(self, now, ping_sent):
         if self._ping_waiter is not None and not self._ping_waiter.done():
+            self._pong_ok = False
             self.log("AP_PING", warning=True, outcome="pending", age_s=round(now - ping_sent, 1))
             return ping_sent
         try:
