@@ -186,6 +186,9 @@ class LauncherController:
         self._pending_connect: dict[str, str] | None = None
         self.last_setup: IntegratedSetupRecord | None = None
         self._last_integration_diagnostic = None
+        self._last_health_event = None
+        self._retry_on_close = None
+        self._items_status = {}
         self._last_ap_session_status = None
         self._observed_room_processes = set()
         self._warned_early_processes = set()
@@ -691,11 +694,11 @@ class LauncherController:
         self._start_supervisor(connection)
 
     def request_integration_status(self) -> bool:
-        with self._lifecycle_lock:
-            generation = self.workers.generation
-            game_root = self.config.get("game_root") or self.config.get("doom_base_dir")
+        generation = self.workers.generation
 
         def operation(job):
+            with self._lifecycle_lock:
+                game_root = self.config.get("game_root") or self.config.get("doom_base_dir")
             root = Path(str(game_root)).expanduser().resolve() if game_root else None
             meathook = probe_core(root)
             try:
@@ -717,10 +720,15 @@ class LauncherController:
     @staticmethod
     def _emit_room_session_failure(emit, state, error):
         phase = "game_setup" if getattr(error, "failure_domain", None) == "game_setup" else "campaign_session"
+        failure = setup_failure_payload(error, phase=phase)
+        if failure.get("code") == "game_running" and phase == "campaign_session":
+            failure.update(recovery_action="wait", user_title=player_text("launcher.setup", "early_game_title"),
+                           user_message=player_text("launcher.setup", "early_game_body"),
+                           user_action=player_text("launcher.play", "pending"))
         emit("room_install_state", state="already_installed", manifest_hash=state.manifest_hash,
              staged_mod=state.staged_mod, steam_launch_option=state.steam_launch_option,
              readiness="blocked", readiness_reason=str(error),
-             **setup_failure_payload(error, phase=phase))
+             **failure)
 
     def _queue_room_readiness(self, event) -> bool:
         generation = self.workers.generation
@@ -812,13 +820,20 @@ class LauncherController:
 
     def request_delivery_capabilities(self, room, request_id):
         supervisor = self.supervisor
-        if self.connected_room and supervisor is not None:
+        generation = self.workers.generation
+        if not self.connected_room or supervisor is None:
+            return False
+
+        def operation(job):
             try:
                 supervisor.request_delivery_capabilities(room, request_id)
             except (RuntimeError, OSError):
-                return False
-            return True
-        return False
+                self.emit("accounting_capability_changed", **job.event({
+                    "room": asdict(room), "request_id": request_id, "ok": False, "can_resolve": False,
+                }))
+
+        return self.workers.submit(("capabilities", request_id), operation,
+                                   generation=generation, serialized=False)
 
     def resolve_item(self, request):
         supervisor = self.supervisor
@@ -880,14 +895,16 @@ class LauncherController:
         return self.workflow.session_owner.list_backups(RoomSnapshot.from_event(self.setup.current_event))
 
     def request_ap_save_inspection(self, *, copy_files=False) -> bool:
-        if not self.connected_room or not self.setup.current_event:
+        generation = self.workers.generation
+        event = self.setup.current_event
+        if not self.connected_room or not event:
             raise RuntimeError('Connect to a room before inspecting its AP save')
-        snapshot = RoomSnapshot.from_event(self.setup.current_event)
         configuration = dict(self.config)
 
         def operation(job):
             job.check()
             try:
+                snapshot = RoomSnapshot.from_event(event)
                 if copy_files:
                     archive = job.publish(lambda: self.workflow.session_owner.backup_local_files(snapshot, configuration))
                     self.emit("ap_backup_result", **job.event({"message":
@@ -901,7 +918,7 @@ class LauncherController:
             except (OSError, RuntimeError, ValueError, KeyError) as error:
                 self.emit("ap_save_error", **job.event({"message": str(error), "code": getattr(error, "code", None)}))
 
-        return self.workers.submit("ap_save_inspection", operation, generation=self.workers.generation)
+        return self.workers.submit("ap_save_inspection", operation, generation=generation)
 
     def request_new_ap_save(self) -> bool:
         if not self.connected_room or not self.setup.current_event:
@@ -1067,9 +1084,21 @@ class LauncherController:
         if sanitized:
             self.diagnostic_history.append(time.strftime("%Y-%m-%dT%H:%M:%SZ ", time.gmtime()) + sanitized[:1000])
 
+    def _duplicate_items_status(self, kind, event):
+        if kind in {"items_snapshot", "items_changed"}:
+            status = self.items_room, self.items_diagnostics, getattr(event, "attention_count", None)
+        elif kind == "accounting_capability_changed":
+            status = tuple(event.get(k) for k in ("room", "ok", "can_resolve", "can_spend"))
+        else:
+            return False
+        if self._items_status.get(kind) == status:
+            return True
+        self._items_status[kind] = status
+        return False
+
     def _record_event(self, event: dict[str, object]) -> None:
         kind = str(event.get("type", "event"))
-        if "heartbeat" in kind.casefold():
+        if "heartbeat" in kind.casefold() or self._duplicate_items_status(kind, event):
             return
         fields = []
         for key in (
@@ -1121,6 +1150,8 @@ class LauncherController:
         if self.state is LauncherState.DISCONNECTING:
             return False
         self.state = LauncherState.CONNECTED
+        self._last_health_event = self._retry_on_close = None
+        self._items_status.clear()
         self.last_setup_failure = None
         self.last_connection_error = None
         self.last_room_package_issue = None
@@ -1212,17 +1243,16 @@ class LauncherController:
         elif kind == "injector_finished":
             output = (''.join(('stdout:', '\n', '', '{value_0}'.format(value_0=f"{payload.get('stdout', '')}"), '', '\n', 'stderr:', '\n', '', '{value_0}'.format(value_0=f"{payload.get('stderr', '')}"))))
             self._injector_output = output
-        if kind == "core_runtime_selected":
-            old = self.config.get("selected_core_runtime_manifest")
+        if kind == "core_runtime_selected" and self.config.get("selected_core_runtime_manifest") != payload["path"]:
             self.config["selected_core_runtime_manifest"] = payload["path"]
             self._persist_config()
-            runtime_changed = old != payload["path"]
+            runtime_changed = True
         return runtime_changed
 
     def _setup_meathook_evidence(self, kind, payload):
         if (kind == "setup_ready" and payload.get("adapter_state") == "applied") or (
             kind == "room_install_state" and payload.get("state") == "already_installed"
-            and payload.get("readiness") == "blocked"
+            and payload.get("readiness") == "blocked" and payload.get("recovery_action") != "wait"
         ):
             game_root = self.config.get("game_root") or self.config.get("doom_base_dir")
             meathook = probe_core(Path(str(game_root)).expanduser().resolve() if game_root else None)
@@ -1261,13 +1291,15 @@ class LauncherController:
 
     def _setup_event(self, kind: str, payload: dict[str, object]) -> None:
         runtime_changed = False
+        payload = self._setup_meathook_evidence(kind, payload)
         with self._lifecycle_lock:
             generation = payload.get("launcher_job_generation")
             if generation is not None and not self.workers.accepts(generation):
                 return
             payload = self._setup_progress_context(payload)
+            if not self._accept_status(kind, payload):
+                return
             runtime_changed = self._setup_runtime_event(kind, payload, runtime_changed)
-            payload = self._setup_meathook_evidence(kind, payload)
             self._setup_failure_state(kind, payload)
             self.emit(kind, **payload)
         if runtime_changed:
@@ -1314,18 +1346,12 @@ class LauncherController:
         return self.read_native_health(force=force)
 
     def poll_game_lifecycle(self) -> None:
-        """Consume cached process state and clean stale bindings on game exit."""
+        """Start the process sampler once."""
         if self._game_lifecycle_thread is None:
             self._game_lifecycle_thread = threading.Thread(
                 target=self._sample_game_lifecycle, name='DoomLifecycleSampler', daemon=True,
             )
             self._game_lifecycle_thread.start()
-        current_running = self.sampled_game_running()
-        if current_running is None:
-            return
-        if self._last_game_running and not current_running:
-            cleanup_stale_doom_config_bind(self.config, is_game_running=False)
-        self._last_game_running = current_running
 
     def sampled_game_running(self) -> bool | None:
         with self._game_lifecycle_sample_lock:
@@ -1341,10 +1367,22 @@ class LauncherController:
             current_running = None if processes is None else bool(processes)
             with self._game_lifecycle_sample_lock:
                 self._game_lifecycle_sample = current_running
+            self._cleanup_after_exit(current_running)
             status = owner.observe(processes)
             self._warn_if_game_started_early(identities, previous, status)
             self._observe_game_lifecycle(current_running, status)
             self._game_lifecycle_stop.wait(1.0)
+
+    def _cleanup_after_exit(self, running):
+        if running is None:
+            return
+        exited = self._last_game_running and not running
+        self._last_game_running = running
+        if exited:
+            try:
+                cleanup_stale_doom_config_bind(dict(self.config), is_game_running=False)
+            except (OSError, RuntimeError, ValueError):
+                logger.exception("DOOM_CONFIG_CLEANUP_FAILED")
 
     def _game_lifecycle_processes(self):
         if os.name == "nt":
@@ -1403,20 +1441,43 @@ class LauncherController:
                 self._warned_early_processes.add(identity)
                 self.emit('doom_started_too_early', pid=pid, process_created=created, setup_progress_room=room)
 
+    def _accept_status(self, kind, payload):
+        if kind not in {"room_install_state", "setup_ready", "integration_status"}:
+            return True
+        scope = self.connection_attempt_id, self.workers.generation, self.setup.current_room_key
+        if kind != "integration_status":
+            self._last_health_event = None
+            waiting = payload.get("recovery_action") == "wait"
+            self._retry_on_close = scope if waiting else None
+            return True
+        if self._last_health_event == (scope, payload):
+            return False
+        self._last_health_event = scope, payload
+        return True
+
     def _observe_game_lifecycle(self, current_running, status):
         semantic = (current_running, status.get("state"), status.get("pid"), status.get("namespace_id"),
                     status.get("process_created"), status.get("reason"),
                     status.get("admission", {}).get("instance_id"), status.get("ready"),
                     status.get("recovery_state"), status.get("resume_verified"), status.get("recovery_reason"))
-        if semantic != self._last_ap_session_status:
+        changed = semantic != self._last_ap_session_status
+        if changed:
             self._last_ap_session_status = semantic
             self.emit("process_state_changed", running=current_running)
             self.emit("ap_session_status", **status)
-            if status.get("state") == "game_exited" and current_running is False:
-                with self._lifecycle_lock:
-                    event = self.setup.current_event
-                    if event is not None:
-                        self._queue_room_readiness(event)
+        if current_running is False and status.get("state") in {"game_exited", "not_prepared"}:
+            self._prepare_after_exit(changed and status["state"] == "game_exited")
+
+    def _prepare_after_exit(self, exited):
+        if not exited and self._retry_on_close is None:
+            return
+        with self._lifecycle_lock:
+            scope = self.connection_attempt_id, self.workers.generation, self.setup.current_room_key
+            if not exited and self._retry_on_close != scope:
+                self._retry_on_close = None
+                return
+            event = self.setup.current_event
+            self._retry_on_close = scope if event and not self._queue_room_readiness(event) else None
 
     def _supervisor_support_details(self) -> dict[str, object]:
         supervisor = self.supervisor
@@ -1467,13 +1528,23 @@ class LauncherController:
                     session.update(pid=processes[0]["pid"], process_created=processes[0]["created"])
         return collect(self.config, session)
 
-    def run_doctor(self, *, job=None) -> DoctorReport:
+    @staticmethod
+    def _doctor_view(report):
+        checks = [{"key": item.key, "message": item.message, "status": item.status,
+                   "details": {k: (item.details or {}).get(k) for k in ("reason", "state")}}
+                  for item in report.diagnostics]
+        return {"ok": report.ok, "diagnostics": checks}
+
+    def run_doctor(self, *, job=None, worker=None) -> DoctorReport:
         if job is not None:
             job.check()
-        report = LauncherDoctor(config={**self.config, 'application_dir': str(self.application_dir), 'client_dir': str(self.client_dir)}, paths=self.user_paths, config_path=self.config_path, last_setup_failure=self.last_setup_failure, last_room_package_issue=self.last_room_package_issue, live_support=self._live_support_diagnostics()).run()
-        # the window only shows the checks; the full support diagnostics stay in the bundle
-        document = report.document()
-        shown = {"ok": document.get("ok"), "diagnostics": document.get("diagnostics")}
+        doctor = LauncherDoctor(
+            config={**self.config, 'application_dir': str(self.application_dir), 'client_dir': str(self.client_dir)},
+            paths=self.user_paths, config_path=self.config_path, last_setup_failure=self.last_setup_failure,
+            last_room_package_issue=self.last_room_package_issue, live_support=self._live_support_diagnostics(),
+        )
+        report = self._support_call(worker, doctor.run)
+        shown = self._doctor_view(report)
         if job is None:
             self.emit("doctor_report", report=shown)
         else:
@@ -1481,14 +1552,14 @@ class LauncherController:
         return report
 
     def request_doctor(self, *, preview: bool = False) -> bool:
-        with self._lifecycle_lock:
-            generation = self.workers.generation
-            config = deepcopy(self.config)
-            failure = deepcopy(self.last_setup_failure)
-            issue = deepcopy(self.last_room_package_issue)
+        generation = self.workers.generation
 
         def operation(job):
             try:
+                with self._lifecycle_lock:
+                    config = deepcopy(self.config)
+                    failure = deepcopy(self.last_setup_failure)
+                    issue = deepcopy(self.last_room_package_issue)
                 doctor = LauncherDoctor(
                     config={**config, 'application_dir': str(self.application_dir), 'client_dir': str(self.client_dir)},
                     paths=self.user_paths, config_path=self.config_path, last_setup_failure=failure,
@@ -1497,7 +1568,7 @@ class LauncherController:
                 if preview:
                     payload = {"actions": tuple(asdict(action) for action in doctor.repair_actions())}
                 else:
-                    payload = {"report": doctor.run().document()}
+                    payload = {"report": self._doctor_view(doctor.run())}
                 self._setup_event("repair_preview_result" if preview else "doctor_report", job.event(payload))
             except LauncherWorkCancelled:
                 raise
@@ -1661,7 +1732,7 @@ class LauncherController:
             self._setup_event("problem_report_submitted", job.event({"url": url}))
         return self.workers.submit(("report_submission", payload["idempotency_key"]), operation)
 
-    def _support_collection(self, job, timings):
+    def _support_collection(self, job, timings, worker):
         started = time.monotonic()
         try:
             support_condump: dict[str, object] | None = (
@@ -1674,7 +1745,7 @@ class LauncherController:
         timings["condump_ms"] = round((time.monotonic() - started) * 1000)
         stage = time.monotonic()
         try:
-            report = self.run_doctor() if job is None else self.run_doctor(job=job)
+            report = self.run_doctor(job=job, worker=worker)
         except LauncherWorkCancelled:
             raise
         except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
@@ -1746,9 +1817,22 @@ class LauncherController:
         degrade to an unavailable marker while the bundle still records logs,
         configuration evidence, and the last setup failure.
         """
+        with ExitStack() as resources:
+            worker = None
+            if job is not None:
+                try:
+                    worker = resources.enter_context(ProcessPoolExecutor(
+                        max_workers=1, mp_context=multiprocessing.get_context("spawn"),
+                        initializer=strings.configure_language, initargs=(strings._locale, ""),
+                    ))
+                except OSError:
+                    pass
+            return self._collect_bundle(destination, logs, job, worker)
+
+    def _collect_bundle(self, destination, logs, job, worker):
         started = time.monotonic()
         timings = {}
-        support_condump, report = self._support_collection(job, timings)
+        support_condump, report = self._support_collection(job, timings, worker)
         diagnostic_logs = [*self.diagnostic_history, *(logs or [])]
         with self._lifecycle_lock:
             room = self.setup.last_event or {}
@@ -1765,7 +1849,7 @@ class LauncherController:
             support_condump=support_condump, support_diagnostics=support_diagnostics,
             archive_directory=self.user_paths.data_dir / 'support-bundles', injector_output=self._injector_output,
         )
-        bundle = archive() if job is None else self._write_support_archive(archive)
+        bundle = self._support_call(worker, archive)
         timing = {"archive_ms": round((time.monotonic() - stage) * 1000),
                   "total_ms": round((time.monotonic() - started) * 1000), **timings}
         self._cleanup_support_capture(support_condump)
@@ -1777,18 +1861,14 @@ class LauncherController:
         return bundle
 
     @staticmethod
-    def _write_support_archive(archive):
-        # long redaction scans hold the interpreter lock needed by qt callbacks
-        with ExitStack() as resources:
-            try:
-                worker = resources.enter_context(ProcessPoolExecutor(
-                    max_workers=1, mp_context=multiprocessing.get_context("spawn"),
-                    initializer=strings.configure_language, initargs=(strings._locale, ""),
-                ))
-                result = worker.submit(archive)
-            except OSError:
-                return archive()
-            return result.result()
+    def _support_call(worker, operation):
+        if worker is None:
+            return operation()
+        try:
+            result = worker.submit(operation)
+        except OSError:
+            return operation()
+        return result.result()
 
     def _request_support_condump(self, *, job=None) -> dict[str, object]:
         """Attempt one diagnostic condump, recording closed-game availability."""

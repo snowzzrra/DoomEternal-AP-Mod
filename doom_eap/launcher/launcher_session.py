@@ -366,7 +366,7 @@ class APSessionOwner:
         diagnostic["traceback"] = traceback.format_exc()
         diagnostic["at_utc"] = datetime.now(timezone.utc).isoformat()
         diagnostic["metadata"] = getattr(error.__cause__, "private_metadata", None)
-        if snapshot is not None:
+        if snapshot is not None and diagnostic.get("code") != "game_running":
             try:
                 diagnostic["campaign_inspection"] = self.inspect_campaign(snapshot, config)
             except (OSError, RuntimeError, ValueError, KeyError) as inspection_error:

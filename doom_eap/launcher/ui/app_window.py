@@ -10,6 +10,7 @@ import time
 import webbrowser
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import ClassVar
@@ -144,6 +145,7 @@ class LauncherUI(QMainWindow):
         self._previous_setup_state = ""
         self._setup_complete_room = None
         self._setup_complete_dialog = None
+        self._early_dialog = None
         self._play_presenter = PlayPresenter(
             windows=os.name == 'nt', installer_wait_seconds=LinuxModManagerAdapter.TIMEOUT_SECONDS,
         )
@@ -1394,6 +1396,11 @@ class LauncherUI(QMainWindow):
         dialog.open()
 
     def _on_process_state_changed(self, _event):
+        if self.controller.sampled_game_running() is False:
+            if self._early_dialog is not None:
+                self._early_dialog.reject()
+            if self._setup_state == "waiting_for_exit":
+                self._set_setup_state("checking")
         if self._installation_dialog is not None:
             dialog, yes = self._installation_dialog
             game_closed = self.controller.sampled_game_running() is False
@@ -1401,11 +1408,18 @@ class LauncherUI(QMainWindow):
             dialog.setInformativeText("" if game_closed else player_text('launcher.setup', 'confirm_game_open'))
 
     def _on_doom_started_too_early(self, _event):
+        self._setup_complete_room = None
+        if self._setup_complete_dialog is not None:
+            self._setup_complete_dialog.reject()
+        if self._early_dialog is not None:
+            return
         dialog = QMessageBox(QMessageBox.Icon.Warning, player_text('launcher.setup', 'early_game_title'),
                              player_text('launcher.setup', 'early_game_body'), QMessageBox.StandardButton.Ok, self)
         dialog.button(QMessageBox.StandardButton.Ok).setText(player_text('launcher.setup', 'early_game_ok'))
         dialog.setModal(False)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self._early_dialog = dialog
+        dialog.finished.connect(lambda: setattr(self, "_early_dialog", None))
         dialog.show()
 
     def _answer_installation(self, confirmed):
@@ -1716,6 +1730,8 @@ class LauncherUI(QMainWindow):
     def _room_install_activity(self, event):
         kind = str(event.get("type", ""))
         if kind == "room_install_state":
+            if event.get("recovery_action") == "wait":
+                return None
             if event.get("reason_code") == "installation_pending":
                 return (
                     player_text('launcher.support', 'activity_installation'), self.COLORS['warn'],
@@ -2518,6 +2534,7 @@ class LauncherUI(QMainWindow):
 
     def _setup_action_id(self):
         actions = {
+            'waiting_for_exit': ActionId.WAIT,
             'install_needed': ActionId.PREPARE, 'update_required': ActionId.PREPARE,
             'package_failed': ActionId.REINSTALL, 'package_incompatible': ActionId.REINSTALL,
             'failed': ActionId.DIAGNOSE, 'campaign_failed': ActionId.SAVE, 'proton_needed': ActionId.SELECT_PROTON,
@@ -2604,7 +2621,8 @@ class LauncherUI(QMainWindow):
         self.join_button.style().polish(self.join_button)
 
     def _setup_render_state(self, model):
-        return (model, self._room_connected, self._connection_pending, self.server.text(), self.slot.text(),
+        return (replace(model, progress=None), model.progress is not None,
+                self._room_connected, self._connection_pending, self.server.text(), self.slot.text(),
                 self.room_event.get("endpoint"), self.room_event.get("slot_name"), self.room_event.get("player_name"),
                 self.session_setup.isHidden(), self.session_setup_action.isHidden(), self.join_button.isEnabled())
 
@@ -2966,6 +2984,10 @@ class LauncherUI(QMainWindow):
                 player_text('launcher.ui', 'game_setup_failed'), player_text('launcher.ui', 'setup_incomplete_help'),
                 player_text('launcher.ui', 'fix_setup'), True, player_text('launcher.ui', 'action_needed'),
             ),
+            "waiting_for_exit": (
+                player_text("launcher.setup", "early_game_title"), player_text("launcher.setup", "early_game_body"),
+                player_text("launcher.play", "pending"), False, player_text("launcher.ui", "action_needed"),
+            ),
             "campaign_failed": (
                 player_text('launcher.ui', 'save_setup_failed'), player_text('launcher.ui', 'inspect_backups_help'),
                 player_text('launcher.ui', 'ap_save_bbd136'), True, player_text('launcher.ui', 'action_needed'),
@@ -3012,7 +3034,10 @@ class LauncherUI(QMainWindow):
         if readiness == "blocked":
             self._native_health_presentation = None
             self._show_page(2)
-            if event.get("failure_domain") in {"campaign_session", "proton_runtime"} or specific_setup_failure_message(event):
+            if event.get("recovery_action") == "wait":
+                self._setup_complete_room = None
+                self._set_setup_state("waiting_for_exit")
+            elif event.get("failure_domain") in {"campaign_session", "proton_runtime"} or specific_setup_failure_message(event):
                 self._set_setup_state("failed", str(event.get("user_message") or readiness_reason))
             else:
                 target_state = (

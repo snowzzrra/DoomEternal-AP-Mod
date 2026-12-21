@@ -1559,6 +1559,7 @@ class RoomSetupCoordinator:
         self._completed: set[tuple[object, ...]] = set()
         self._uninstall_active: int | None = None
         self._last_event: dict[str, object] | None = None
+        self._room_key = None
         self._room_active = False
 
     @property
@@ -1574,7 +1575,7 @@ class RoomSetupCoordinator:
     @property
     def current_room_key(self) -> tuple[object, ...] | None:
         with self._state_lock:
-            return self.room_key(self._last_event) if self._room_active and self._last_event else None
+            return self._room_key if self._room_active else None
 
     def invalidate(self) -> None:
         with self._state_lock:
@@ -1586,12 +1587,14 @@ class RoomSetupCoordinator:
     def observe(self, event: dict[str, object]) -> bool:
         if event.get("type") != "connected":
             return False
+        key = self.room_key(event)
         with self._state_lock:
-            if self._last_event is not None and self.room_key(self._last_event) != self.room_key(event):
+            if self._last_event is not None and self._room_key != key:
                 self.workers.invalidate()
                 self._active.clear()
                 self._uninstall_active = None
             self._last_event = deepcopy(event)
+            self._room_key = key
             self._room_active = True
         return True
 
