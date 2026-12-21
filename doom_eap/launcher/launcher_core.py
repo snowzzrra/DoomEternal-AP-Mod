@@ -1688,11 +1688,7 @@ class LaunchWorkflow:
 
     @staticmethod
     def client_config_path(client_dir: Path) -> Path:
-        """Resolve config beside native ap_client."""
-        candidate = Path(client_dir)
-        if candidate.is_file() or candidate.name.casefold() in {"ap_client", "ap_client.exe"}:
-            candidate = candidate.parent
-        return candidate / "ap_config.json"
+        return Path(client_dir) / "ap_config.json"
 
     @staticmethod
     def _validate_steam_account(configured, inferred):

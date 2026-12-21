@@ -21,6 +21,7 @@ from doom_eap.launcher.launcher_injector import (
     idfile_decompressor_spec,
     installation_error_details,
     probe_core,
+    steam_option_check,
     verify_linux_mod_installation,
 )
 from doom_eap.launcher.launcher_platform import (
@@ -41,8 +42,6 @@ from doom_eap.launcher.launcher_support import (
     SUPPORT_DIAGNOSTIC_MAX_ITEMS,
     SUPPORT_LOG_MAX_BYTES,
     _marker_files,
-    _mtime_document,
-    _native_lifecycle_summary,
     _recent_relevant_files,
     _sanitize_support_text,
     sanitize_support_value,
@@ -52,7 +51,7 @@ from doom_eap.launcher.ui.strings import text as player_text
 from .events import is_game_loading
 from .install_journal import InstallJournal, InstallPhase
 from .launcher_integration import UNINSTALL_OWNED_STATES
-from .launcher_native_health import NativeHealthReader, doom_base_dir_from_config
+from .launcher_native_health import client_present, doom_base_dir_from_config
 from .sentinel_diagnostics import diagnostics_directory
 
 
@@ -332,17 +331,7 @@ def _runtime_diagnostics(config: Mapping[str, object], config_path: Path | None,
     if base_error:
         details["doom_base_dir_error"] = base_error
     _runtime_markers(save, details)
-    if base is not None:
-        materialization = {'ap_gameplay_save.state': base / 'ap_gameplay_save.state'}
-        details["materialization"] = {name: _mtime_document(path) for name, path in materialization.items()}
-    try:
-        health_path = base / "ap_rpc_health.state" if base else Path()
-        details["native"] = NativeHealthReader(health_path).read(force=True).document() if base else {"state": "not_ready", "reason": "base_directory_unconfigured"}
-    except (OSError, RuntimeError, ValueError, TypeError, KeyError) as error:
-        details["native"] = {"state": "unavailable", "reason": str(error)}
-    details["native_lifecycle"] = _native_lifecycle_summary(
-        config, processes, details['native'] if isinstance(details['native'], Mapping) else {},
-    )
+    details["client_json_present"] = client_present(config)
     _launcher_path_evidence(paths, details)
     return details
 
@@ -454,7 +443,7 @@ def _receipt_support_fields(document, result):
         'schema', 'manifest_hash', 'static_content_digest', 'staged_mod', 'staged_sha256', 'room_zip_sha256',
         'generated_mod', 'generated_sha256', 'mods_path', 'injector_version', 'injector_command', 'adapter_command',
         'injector_exit_code', 'required_resources', 'post_install_verification', 'adapter_details', 'adapter_message',
-        'adapter_state', 'installation_mode', 'steam_launch_option',
+        'adapter_state', 'installation_mode',
     ):
         if key in document:
             result[key] = document[key]
@@ -578,22 +567,18 @@ def _support_bridge_paths(config, config_path, paths, runtime, live):
 
 
 def _support_native_rpc(runtime, live):
-    direct_native = runtime.get("native")
-    direct_native = dict(direct_native) if isinstance(direct_native, Mapping) else {}
-    native = live.get("native_rpc") if live else None
-    native_rpc = dict(native) if isinstance(native, Mapping) else {
-        'source': 'direct' if direct_native.get('native_state') else 'unknown',
-        'evidence': 'direct' if direct_native.get('native_state') else 'unavailable', 'health': direct_native,
-    }
-    native_rpc["lifecycle"] = dict(runtime.get("native_lifecycle", {}))
-    native_rpc.setdefault(
-            "evidence",
-            "direct" if native_rpc.get("source") == "direct" else (
-                "last_known" if native_rpc.get("source") == "last_known" else "unavailable"
-            ),
-        )
-    native_status = str(native_rpc.get("health", {}).get("state", "unknown")) if isinstance(native_rpc.get("health"), Mapping) else "unknown"
-    return native_rpc, native_status
+    source = (live or {}).get("native_rpc", {}).get("health", {})
+    health = {name: source[name] for name in (
+        "state", "reason", "ready", "native_state", "native_safe", "pid", "timestamp_ms",
+        "listener_open", "core_connected", "last_handshake", "refusal_reason", "admission_state", "admission_fault",
+    ) if name in source}
+    health.update(transport="tcp", client_json_present=runtime.get("client_json_present", False))
+    health.setdefault("listener_open", False)
+    health.setdefault("core_connected", False)
+    health.setdefault("last_handshake", "pending")
+    health.setdefault("refusal_reason", None)
+    native = dict(source="bridge", evidence="direct" if source else "unavailable", health=health)
+    return native, health.get("state", "unknown")
 
 
 def _telemetry_marker_evidence(runtime):
@@ -615,7 +600,7 @@ def _telemetry_marker_evidence(runtime):
 
 def _support_telemetry_safety(runtime, native_rpc, config, config_path, live):
     telemetry = _telemetry_marker_evidence(runtime)
-    native_safe = native_rpc["lifecycle"].get("native_safe")
+    native_safe = native_rpc["health"].get("native_safe")
     current_health = native_rpc.get("health", {})
     safety = {
         'status': 'enabled' if native_safe in (True, 'yes', '1') and current_health.get('ready') is True else 'unknown',
@@ -731,6 +716,8 @@ def _support_game_link_diagnostics(
         "supervisor": supervisor,
         "config_paths": config_paths,
         "native_rpc": native_rpc,
+        "transport": {key: native_rpc["health"][key] for key in (
+            "listener_open", "core_connected", "last_handshake", "refusal_reason", "client_json_present")},
         "telemetry_safety": telemetry_safety,
         "delivery": delivery,
         "ammo_hotkey": ammo_hotkey,
@@ -809,7 +796,7 @@ def _support_directories(paths):
 def _support_diagnostic_document(live, game_link, state_dir, app_dir, config, idfile_diagnostics, ledger_timeline):
     return {
         "ledger_timeline": ledger_timeline(live.get("delivery_ledger", {}) if live else {}),
-        **{key: live[key] for key in ("ap_session", "native_diagnostics", "native_helper_startup")
+        **{key: live[key] for key in ("ap_session", "native_diagnostics")
            if live and key in live},
         "item_state": game_link["delivery"],
         "room_install_receipt": _room_install_receipt_summary(state_dir, app_dir),
@@ -817,8 +804,6 @@ def _support_diagnostic_document(live, game_link, state_dir, app_dir, config, id
         "session_preparation_failure": _preparation_failure_summary(state_dir),
         "session_preparation_success": _preparation_failure_summary(
             state_dir, filename="session_prepare_success.json", source="last_preparation_success"),
-        "session_admission_failure": _preparation_failure_summary(
-            state_dir, filename="session_admission_failure.json", source="last_admission_failure"),
         "game_link": game_link,
         "idfile_decompressor": idfile_diagnostics,
         "mod_injector": _injector_support_details(),
@@ -1103,7 +1088,7 @@ def _installation_receipt_message(receipt):
 
 
 class LauncherDoctor:
-    VERSION = "0.8.4"
+    VERSION = "0.9.0"
 
     def __init__(
         self,
@@ -1400,14 +1385,16 @@ class LauncherDoctor:
         return root
 
     def _admission_diagnostic(self, support_diagnostics, processes, checks):
-        admission = support_diagnostics.get("ap_session")
-        if admission is None:
-            native = support_diagnostics["game_link"]["native_rpc"]
-            health = native.get("direct", native.get("health"))
-            admission = health.get("session") if isinstance(health, Mapping) else None
-        game_pids = {str(process.get("pid")) for process in processes
-                     if str(process.get("name", "")).casefold() in {"doometernalx64vk", "doometernalx64vk.exe"}}
-        if not isinstance(admission, Mapping) or str(admission.get("pid")) not in game_pids:
+        link = support_diagnostics["game_link"]
+        transport = link["transport"]
+        if transport["last_handshake"] == "failed":
+            checks.append(Diagnostic("ap_session", "attention", player_text("launcher.ui", "connection_refused"),
+                                     transport))
+            return
+        admission = support_diagnostics.get("ap_session", {})
+        if not admission or not processes:
+            return
+        if os.name == "nt" and not any(str(item["pid"]) == str(admission.get("pid")) for item in processes):
             return
         if is_game_loading(admission):
             checks.append(Diagnostic("ap_session", "waiting", player_text("launcher.save", "waiting_for_game_load"),
@@ -1532,6 +1519,8 @@ class LauncherDoctor:
 
         room_uninstall_state, room_receipt_applied, receipt_path = self._installation_diagnostics(root, checks)
         if os.name != "nt":
+            check = steam_option_check(self.config)
+            checks.append(Diagnostic(check.key, "ok" if check.ok else "attention", check.message, check.details))
             checks.append(Diagnostic("windows_mod_installer", "not_applicable", 'Windows-only diagnostic'))
 
         return support_diagnostics, room_uninstall_state, room_receipt_applied, receipt_path

@@ -79,6 +79,8 @@ def _sanitize_support_text(text: str) -> str:
 
 def _redacted_support_field(key, value):
     lowered = key.casefold().replace("-", "_")
+    if lowered == "key" and re.fullmatch(r"[0-9a-fA-F]{64}", str(value)):
+        return "[REDACTED]"
     if lowered == "gameplay_authorization" and value == "unvalidated":
         return value
     if lowered in _CREDENTIAL_FIELDS or any(lowered.endswith("_" + field) for field in _CREDENTIAL_FIELDS):
@@ -155,18 +157,6 @@ def _bridge_log_candidates(
     return tuple(dict.fromkeys(candidates))
 
 
-def _native_log_candidates(config: Mapping[str, object] | None) -> tuple[Path, ...]:
-    config = config or {}
-    configured_path = config.get("native_log_path") or config.get("native_log_file")
-    paths: list[Path] = []
-    for root in _configured_paths(config.get("game_root") or config.get("doom_base_dir")):
-        base = root if root.name.casefold() == "base" else root / "base"
-        paths.extend((base / "ap_client.log", base / "ap_client.previous.log"))
-    for path in _configured_paths(configured_path):
-        paths.extend((path, path.with_name("ap_client.previous.log")))
-    return tuple(paths)
-
-
 def _launcher_log_path(paths):
     return paths.state_dir / "logs" / "launcher.log"
 
@@ -227,125 +217,6 @@ def _launcher_log_directories(config, paths, application_dir):
     if application_dir is not None:
         directories.append(application_dir / "logs")
     return dict.fromkeys(directories)
-
-
-def _read_log_tail(path: Path, limit: int = SUPPORT_LOG_TAIL_BYTES) -> str | None:
-    try:
-        with path.open("rb") as source:
-            source.seek(0, os.SEEK_END)
-            size = source.tell()
-            if size <= 0:
-                return None
-            start = max(0, size - limit)
-            source.seek(start)
-            payload = source.read(limit)
-        if start:
-            line_start = payload.find(b"\n")
-            if line_start < 0:
-                return None
-            payload = payload[line_start + 1 :]
-        text = _sanitize_support_text(payload.decode("utf-8", errors="replace"))
-        encoded = text.encode("utf-8")
-        if len(encoded) > limit:
-            encoded = encoded[-limit:]
-            line_start = encoded.find(b"\n")
-            if line_start < 0:
-                return None
-            text = encoded[line_start + 1 :].decode("utf-8", errors="replace")
-        return text
-    except (OSError, UnicodeError):
-        return None
-
-
-def _native_process_summary(config, processes, summary):
-    client_dir = config.get("client_dir")
-    if client_dir:
-        summary["ap_client_path"] = str(Path(str(client_dir)).expanduser() / "ap_client.exe")
-        summary["ap_client_present"] = Path(str(summary["ap_client_path"])).is_file()
-    else:
-        summary["ap_client_path"] = "unavailable"
-    for process in processes:
-        name = str(process.get("name", "")).casefold()
-        if name in {"ap_client", "ap_client.exe"}:
-            summary["ap_client_process"] = True
-            summary["ap_client_pid"] = process.get("pid")
-        if name in {"doometernalx64vk", "doometernalx64vk.exe"}:
-            summary["doom_process_detected"] = True
-            summary["doom_pid"] = process.get("pid")
-
-
-def _native_log_summary(log_text, summary, fields):
-    for line in log_text.splitlines():
-        if "XINPUT_DISK_PREFLIGHT " in line:
-            summary["xinput_disk_status"] = fields(line).get("status", "unavailable")
-        elif "CORE_RUNTIME_MODULE " in line:
-            values = fields(line)
-            summary["core_runtime_module_status"] = values.get("status", "unavailable")
-            summary["doom_pid"] = values.get("doom_pid", summary["doom_pid"])
-        elif "RPC_CLIENT_CREATED " in line:
-            summary["rpc_client_created"] = True
-            summary["rpc_server_status"] = "waiting"
-        elif "RPC_SERVER_WAIT " in line:
-            values = fields(line)
-            summary["rpc_server_status"] = "waiting"
-            summary["rpc_wait_elapsed"] = values.get("elapsed_ms", "unavailable")
-            summary["last_rpc_result"] = values.get("last_rpc_result", "unavailable")
-            summary["doom_process_detected"] = values.get("doom_process_detected") == "yes"
-            summary["doom_pid"] = values.get("doom_pid", summary["doom_pid"])
-            summary["gameplay_loaded"] = values.get("gameplay_loaded", "unavailable")
-            summary["native_safe"] = values.get("native_safe", "unavailable")
-        elif "RPC_SERVER_VERIFIED " in line:
-            values = fields(line)
-            summary["rpc_server_status"] = "verified"
-            summary["rpc_wait_elapsed"] = values.get('elapsed_ms', summary['rpc_wait_elapsed'])
-            summary["last_rpc_result"] = values.get('transport', summary['last_rpc_result'])
-        elif "Game state transition:" in line:
-            summary["memory_probe"] = line[-512:]
-        elif "GATE_TRANSITION " in line:
-            summary["native_safe"] = "yes" if fields(line).get("state") == "open" else "no"
-
-
-def _native_lifecycle_summary(
-    config: Mapping[str, object],
-    processes: Sequence[Mapping[str, object]],
-    health: Mapping[str, object],
-) -> dict[str, object]:
-    summary: dict[str, object] = {
-        "ap_client_present": False,
-        "ap_client_process": False,
-        "ap_client_pid": None,
-        "native_health_age_ms": (
-            max(0, int(time.time() * 1000) - int(health["timestamp_ms"]))
-            if health.get("timestamp_ms") is not None
-            else "unavailable"
-        ),
-        "doom_process_detected": False,
-        "doom_pid": None,
-        "xinput_disk_status": "unavailable",
-        "core_runtime_module_status": "unavailable",
-        "rpc_client_created": False,
-        "rpc_server_status": "unavailable",
-        "rpc_wait_elapsed": "unavailable",
-        "last_rpc_result": health.get("result", "unavailable"),
-        "memory_probe": "unavailable",
-        "gameplay_loaded": "unavailable",
-        "native_safe": "unavailable",
-    }
-    _native_process_summary(config, processes, summary)
-
-    log_text = None
-    for candidate in _native_log_candidates(config)[::2]:
-        log_text = _read_log_tail(candidate)
-        if log_text:
-            break
-    if not log_text:
-        return summary
-
-    def fields(line: str) -> dict[str, str]:
-        return dict(re.findall(r"([a-z_]+)=([^\s]+)", line))
-
-    _native_log_summary(log_text, summary, fields)
-    return summary
 
 
 def _retain_event(events, line, retained, limit):
@@ -595,6 +466,8 @@ def _select_support_log(paired, role, empty_reason, include_empty):
         if role >= len(pair):
             continue
         candidate = pair[role]
+        if candidate.name.casefold() == "client.json":
+            continue
         attempted.append(_safe_path(candidate))
         try:
             if not candidate.is_file():
@@ -643,23 +516,15 @@ def _support_log_tails(
     provenance: dict[str, dict[str, object]] = {}
     for family, candidates in (
         ('launcher', _launcher_log_candidates(config, paths, application_dir)),
-        ('bridge', _bridge_log_candidates(config, paths, application_dir)), ('native', _native_log_candidates(config)),
+        ('bridge', _bridge_log_candidates(config, paths, application_dir)),
     ):
         names = {
             'launcher': ('launcher.log', 'launcher.previous.log'), 'bridge': ('bridge.log', 'bridge.previous.log'),
-            'native': ('ap_client.log', 'ap_client.previous.log'),
         }[family]
         paired = tuple(candidates[index:index + 2] for index in range(0, len(candidates), 2))
         for role, archive_name in enumerate(names):
             _collect_log_tail(paired, role, archive_name, provenance, session_start, tails,
-                              include_empty=family in {'launcher', 'native'})
-    name = "session_supervisor.log"
-    state_dirs = _configured_paths(getattr(paths or launcher_user_paths(), "state_dir", None))
-    candidates = tuple(root / name for root in state_dirs)
-    _collect_log_tail(((path,) for path in candidates), 0, name, provenance, session_start, tails, empty_reason="empty")
-    details = provenance.setdefault(name, {'status': 'unavailable', 'reason': 'unreadable'})
-    if details['status'] == 'unavailable':
-        details['candidate_paths'] = [_safe_path(path) for path in candidates]
+                              include_empty=family == "launcher")
     return tails, provenance
 
 
@@ -887,7 +752,7 @@ SUPPORT_SPAWN_DIAGNOSTIC_MAX_BYTES = 16 * 1024 * 1024
 SUPPORT_SPAWN_MEMBER_MAX_BYTES = 3 * 1024 * 1024
 SUPPORT_MAP_SPEC_MAX_BYTES = 2 * 1024 * 1024
 SUPPORT_BUNDLE_MAX_BYTES = 10 * 1024 * 1024
-_PRIORITY_LOGS = ("ap_client.log", "ap_client.previous.log", "launcher.log", "launcher.previous.log")
+_PRIORITY_LOGS = ("launcher.log", "launcher.previous.log", "bridge.log", "bridge.previous.log")
 
 
 def _is_warning_log_line(line, level_prefix):
@@ -926,7 +791,7 @@ def _summary_connection_state(receipt, health, native, session):
     staged = receipt.get("hash_match")
     if staged is None and receipt.get("staged_exists") is False:
         staged = False
-    game_connected = health.get("ready") if native.get("evidence") == "direct" else None
+    game_connected = health.get("core_connected") if native.get("evidence") == "direct" else None
     ap_connected = session.get("connected") if session.get("identity_source") == "connected" else None
     if session.get("identity_source") == "last_known" and session.get("connected") is False:
         ap_connected = False
@@ -986,10 +851,17 @@ def _support_summary(payload, install, members, notes):
              'Game path type: {value_0}'.format(value_0=f"{install['path_type']}"),
              'Room seed: {value_0} | Slot: {value_1}'.format(value_0=f"{session.get('seed_name') or 'unknown'}", value_1=f"{session.get('slot') or 'unknown'}")]
     checks, game, core, core_known, staged, game_connected, ap_connected, delivery = _summary_verdict_state(payload, install, receipt, health, native, session, delivery_state)
-    core_module = native.get("lifecycle", {}).get("core_runtime_module_status", "unavailable")
+    core_module = "connected" if health.get("core_connected") else "unavailable"
+    transport = link.get("transport", {})
+    lines.extend(f"{key} = {value}" for key, value in transport.items())
     _summary_status_lines(game, checks, core, core_known, install, core_module, staged, receipt, game_connected, health, ap_connected, session, delivery, delivery_state, lines)
     lines.append(_setup_failure_summary(payload, support))
     _summary_warnings(members, lines)
+    _summary_inventory(members, notes, lines)
+    return _summary_text(lines)
+
+
+def _summary_inventory(members, notes, lines):
     lines.append('ZIP files (uncompressed bytes):')
     lines.append('  summary.txt (this file)')
     lines.extend(f"  {name}: {len(content)}" for name, content in members.items())
@@ -997,9 +869,12 @@ def _support_summary(payload, install, members, notes):
     lines.extend(f"  {note}" for note in notes)
     if not notes:
         lines.append("  none")
+
+
+def _summary_text(lines):
     text = "\n".join(str(line).replace("\r", " ").replace("\n", " ")[:240] for line in lines) + "\n"
     if len(text.encode("utf-8")) > 64 * 1024:
-        text = text.encode("utf-8")[:63 * 1024].decode("utf-8", errors="ignore") + '' + '\n' + 'Summary truncated at 63 KiB.' + '\n' + ''
+        text = text.encode("utf-8")[:63 * 1024].decode("utf-8", errors="ignore") + "\nSummary truncated at 63 KiB.\n"
     return text
 
 
@@ -1459,7 +1334,7 @@ def write_support_bundle(
         "install.json": json.dumps(install, indent=2, sort_keys=True),
         "native_startup.json": json.dumps(native_startup, indent=2, sort_keys=True),
         "windows_crash_evidence.json": json.dumps(payload["windows_crash_evidence"], indent=2, sort_keys=True),
-        "session_admission_failure.json": json.dumps(support.get("session_admission_failure", {"status": "unavailable"}), indent=2, sort_keys=True),
+        "transport.json": json.dumps(support.get("game_link", {}).get("transport", {}), indent=2, sort_keys=True),
     })
     members.update(text_members)
     retained = _budget_support_members(members, notes, payload)

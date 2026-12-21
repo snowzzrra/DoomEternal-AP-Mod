@@ -1,9 +1,8 @@
-"""Room-bound prelaunch admission with one live, single-use Windows lease."""
+"""Offline campaign preparation and Core admission for one room."""
 from __future__ import annotations
 
 import asyncio
 import ctypes
-import datetime
 import hashlib
 import importlib.util
 import json
@@ -11,13 +10,11 @@ import logging
 import os
 import re
 import secrets
-import selectors
 import shutil
 import stat
 import subprocess
 import sys
 import threading
-import time
 import zipfile
 from ctypes import wintypes
 from dataclasses import asdict
@@ -31,27 +28,13 @@ from doom_eap.runtime.observers import same_executable_path, windows_game_proces
 from doom_eap.strings import PlayerError
 
 from .checkpoint import CheckpointPlan, CheckpointState, RecoveryState, recovery_observation
-from .launcher_platform import require_steam_remote
+from .launcher_platform import ProcessInspectionError, detect_doom_processes, require_steam_remote
 from .ui.strings import checkpoint_blocked
-
-
-def open_session_log(path):
-    if path.is_file() and path.stat().st_size >= 4 * 1024 * 1024:
-        try:
-            path.replace(path.with_suffix(".previous.log"))
-        except OSError:
-            logging.getLogger(__name__).warning("Session log rotation failed", exc_info=True)
-    return path.open("ab")
 
 
 def _death_policy_line(slot_data):
     policy = slot_data.get("runtime", {}).get("difficulty", {}).get("death_policy", "normal")
     return "death_policy=restart_stage\n" if policy == "restart_stage" else ""
-
-
-class SessionSupervisorError(RuntimeError):
-    code = "session_supervisor_failed"
-    failure_domain = "campaign_session"
 
 
 class SaveInterruptedError(RuntimeError):
@@ -70,9 +53,6 @@ class CheckpointRecoveryBlockedError(RuntimeError):
         super().__init__(checkpoint_blocked(reason))
 
 _UNSET = object()
-_UNIX_EPOCH_FILETIME = 116_444_736_000_000_000
-_FILETIME_TICKS_PER_SECOND = 10_000_000
-# Full campaign room snapshots require the same large frame limit at both ends.
 SESSION_PIPE_LIMIT = 256 * 1024 * 1024
 _INSTALL_KEYS = ("game_root", "doom_base_dir", "steam_remote_dir", "save_games_dir", "core_runtime_manifest", "selected_core_runtime_manifest", "client_state_file", "delivery_ledger_file", "delivery_ledger_expected", "proton_compat_data_dir", "proton_executable")
 
@@ -259,55 +239,19 @@ def _proton_bridge_config(client_dir, config_path, archipelago_source):
     return bridge_config
 
 
-class _ProtonSessionOwner:
+class _OfflinePreparation:
     def __init__(self, client_dir, data_dir, state_dir, config_path=None, archipelago_source=None):
         self.client_dir, self.data_dir, self.state_dir = client_dir, data_dir, state_dir
         self.config_path = config_path
         self.archipelago_source = archipelago_source
-        self.process = None
-        self.closable = False
-        self._config_identity = None
-        self._next_process_query = 0
-        self._game_observed = False
-        self._channel_failure = None
-        self._runtime_details = None
-        self.status = {"state": "not_prepared", "ready": False}
 
-    def _supervisor_status(self, response):
-        if "status" in response:
-            if not isinstance(response["status"], dict):
-                raise SessionSupervisorError('Invalid Windows session status')
-            self.status = response["status"]
-            if self._runtime_details is not None:
-                self.status["proton_runtime"] = self._runtime_details
-            self._game_observed |= bool(self.status.get("pid"))
-
-    def _supervisor_error(self, response):
+    def _check_response(self, response):
         if "error" in response:
             error = RuntimeError(response["error"])
             for key, value in response.get("failure", {}).items():
                 if key in {"code", "failure_domain", "stage", "operation", "source_path", "destination_path", "errno", "winerror", "filename", "filename2", "proton_reason", "proton_candidates", "proton_selected"}:
                     setattr(error, key, value)
             raise error
-
-    def request(self, action, *, timeout=10, **payload):
-        if self.process is None or self.process.poll() is not None:
-            raise SessionSupervisorError('The Windows AP session supervisor is unavailable')
-        self.process.stdin.write(json.dumps({"action": action, **payload}) + "\n")
-        self.process.stdin.flush()
-        with selectors.DefaultSelector() as selector:
-            selector.register(self.process.stdout, selectors.EVENT_READ)
-            if not selector.select(timeout):
-                self.closable = False
-                raise SessionSupervisorError('The Windows AP session supervisor did not respond')
-        raw = self.process.stdout.readline(SESSION_PIPE_LIMIT + 1)
-        response = json.loads(raw)
-        if not isinstance(response, dict) or type(response.get("can_close")) is not bool:
-            raise SessionSupervisorError('Invalid Windows session supervisor response')
-        self.closable = response["can_close"]
-        self._supervisor_status(response)
-        self._supervisor_error(response)
-        return self.status
 
     def _windows_session_config(self, config, windows_path):
         converted = {key: config[key] for key in _INSTALL_KEYS if key in config}
@@ -318,32 +262,13 @@ class _ProtonSessionOwner:
             converted["game_root"] = windows_path(Path(config["doom_base_dir"]).parent)
         return converted
 
-    def _reuse_supervisor(self, namespace, config_identity):
-        if self.process is not None and (self.process.poll() is not None or self.process.stdin.closed):
-            self.observe()
-            self.retire()
-        if self.process is not None:
-            if namespace != self.status.get("namespace_id") or config_identity != self._config_identity:
-                self.retire(reason="session_replaced")
-            else:
-                status = self.request("observe")
-                if status.get("state") != "game_exited":
-                    return status
-                self.retire(reason="game_exited")
-
     def prepare(self, snapshot, config, *, recover_prelaunch=False):
         require_steam_remote(config.get("steam_remote_dir"))
         bridge_config = _proton_bridge_config(self.client_dir, self.config_path, self.archipelago_source)
         windows_path = bridge_config.windows_path
-        namespace = namespace_id(snapshot.seed_name, snapshot.team, snapshot.slot,
-                                 snapshot.slot_data["native_generation_fingerprint"])
-        config_identity = tuple(config.get(key) for key in _INSTALL_KEYS)
-        reused = self._reuse_supervisor(namespace, config_identity)
-        if reused is not None:
-            return reused
         executable = self.client_dir / "APSessionOwner.exe"
         if not executable.is_file():
-            raise RuntimeError('The packaged Windows AP session supervisor is unavailable')
+            raise PlayerError("launcher.failures", "ap_save_prep_failed")
         command, environment = bridge_config.runtime(config)
         self._runtime_details = {"source": "manual" if config.get("proton_executable") else "config_info",
             "executable": command[0], "tool": Path(command[0]).parent.name,
@@ -351,104 +276,50 @@ class _ProtonSessionOwner:
             "wineprefix": environment["WINEPREFIX"], "steam_install": environment["STEAM_COMPAT_CLIENT_INSTALL_PATH"]}
         converted = self._windows_session_config(config, windows_path)
         self.state_dir.mkdir(parents=True, exist_ok=True)
-        with open_session_log(self.state_dir / "session_supervisor.log") as log:
-            self._game_observed = False
-            self._next_process_query = 0
-            self._channel_failure = None
-            self.process = subprocess.Popen([*command, windows_path(executable)], env=environment,
-                                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
-                                            text=True, encoding="utf-8", bufsize=1)
+        request = dict(action="prepare", room=asdict(snapshot), config=converted,
+                       recover_prelaunch=recover_prelaunch, client_dir=windows_path(self.client_dir),
+                       data_dir=windows_path(self.data_dir), state_dir=windows_path(self.state_dir))
+        data = json.dumps(request).encode("ascii") + b"\n"
+        if len(data) > SESSION_PIPE_LIMIT:
+            raise ValueError("Session request is too large")
         try:
-            self._config_identity = config_identity
-            return self.request("prepare", timeout=300, room=asdict(snapshot), config=converted,
-                                recover_prelaunch=recover_prelaunch,
-                                client_dir=windows_path(self.client_dir), data_dir=windows_path(self.data_dir),
-                                state_dir=windows_path(self.state_dir))
-        except (OSError, ValueError, RuntimeError) as error:
-            self._preparation_channel_failure(error)
-            self.process.stdin.close()
-            raise
-
-    def _preparation_channel_failure(self, error):
-        if self.status.get("state") != "recovery_blocked":
-            self.status.update(state="supervisor_unavailable", ready=False, first_failure=str(error))
-            self.closable = False
-
-    def observe(self):
-        if self.process is None:
-            return self.status
-        if self.process.poll() is not None or self.process.stdin.closed:
-            return self._observe_disconnected()
-        try:
-            return self.request("observe")
-        except (OSError, ValueError, RuntimeError) as error:
-            if self._channel_failure is None:
-                self._channel_failure = str(error)
-                self.status["first_failure"] = self._channel_failure
-                logging.getLogger(__name__).warning("AP_SUPERVISOR_UNAVAILABLE exit=%s channel_closed=%s error=%s",
-                    self.process.poll(), self.process.stdin.closed, error)
-            self.closable = False
-            self.status.update(state="supervisor_unavailable", ready=False)
-            return self.status
-
-    def _observe_disconnected(self):
-        if self.status.get("state") == "recovery_blocked" and self.closable:
-            return self.status
-        from doom_eap.runtime.bridge_config import windows_processes
-        self.closable = False
-        self.status.update(state="supervisor_unavailable", ready=False)
-        if time.monotonic() < self._next_process_query:
-            return self.status
-        self._next_process_query = time.monotonic() + 10
-        configuration = dict(zip(_INSTALL_KEYS, self._config_identity, strict=True))
-        processes = windows_processes(configuration, self.client_dir / "APSessionOwner.exe")
-        self.closable = processes == ()
-        self._game_observed |= bool(processes)
-        if self.closable and self._game_observed:
-            self.status["state"] = "game_exited"
-        return self.status
-
-    def retire(self, *, reason="session_reset"):
-        if self.process is None:
-            return False
-        if self.process.poll() is None and not self.process.stdin.closed:
-            self.request("retire", reason=reason)
-            self.process.stdin.close()
-        elif not self.closable:
-            raise RuntimeError('Confirm DOOM Eternal has exited before retiring its session supervisor')
-        self.process.wait(timeout=10)
-        self.process = None
-        self.closable = True
-        return True
+            result = subprocess.run([*command, windows_path(executable)], env=environment, input=data,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=300, check=True)
+            response = json.loads(result.stdout)
+        except (ValueError, subprocess.SubprocessError) as error:
+            raise PlayerError("launcher.failures", "ap_save_prep_failed") from error
+        if not isinstance(response, dict) or not isinstance(response.get("status"), dict):
+            raise PlayerError("launcher.failures", "ap_save_prep_failed")
+        self.status = response["status"]
+        self._check_response(response)
+        return dict(self.status, proton_runtime=self._runtime_details)
 
 
-def stop_native_client(process):
-    if process is None or process.poll() is not None:
-        return False
-    process.terminate()
+def _lock_marker(path):
+    import fcntl
+
+    stream = path.open("rb")
     try:
-        process.wait(timeout=2.0)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait(timeout=1.0)
-    return True
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return stream
+    except OSError as error:
+        stream.close()
+        raise PlayerError("launcher.setup", "another_session_running") from error
 
 
 class APSessionOwner:
     def __init__(self, client_dir: Path, data_dir: Path, state_dir: Path, *,
-                 config_path: Path | None = None, archipelago_source: Path | None = None):
+                 config_path: Path | None = None, archipelago_source: Path | None = None, health=None):
         self.client_dir, self.data_dir, self.state_dir = client_dir, data_dir, state_dir
         self.config_path = config_path
         self.archipelago_source = archipelago_source
         self._lock = threading.RLock()
-        self._handle = None
+        self._health = health or dict
+        self._marker_lock = None
         self._process = None
         self.status = {"state": "not_prepared", "ready": False}
         self.namespace = ""
         self._control = None
-        self._remote = None
-        self._instance = None
-        self._loading_instance = None
         self._config_identity = None
 
     def _probe(self, *arguments: str) -> dict:
@@ -460,94 +331,12 @@ class APSessionOwner:
             raise RuntimeError('Core session probe did not return a valid response') from error
         if not isinstance(value, dict):
             raise RuntimeError('Core session probe returned an invalid object')
-        if result.returncode and "--save-admission" not in arguments:
+        if result.returncode:
             outcome = value.get("outcome", value.get("result", "unknown"))
             refused = RuntimeError('Core session refused: {value_0} (error {value_1})'.format(value_0=f'{outcome}', value_1=f"{value.get('win32_error', 0)}"))
             refused.storage_outcome = outcome
             raise refused
         return value
-
-    def _decode_admission_probe(self, raw, query, process):
-        try:
-            response = json.loads(raw)
-            if not isinstance(response, dict):
-                raise ValueError('Core diagnostic returned an invalid object')
-            query["response"] = response
-            query["identity_matches"] = (response.get("target_pid") == process["pid"]
-                and response.get("server_pid") == process["pid"]
-                and str(response.get("process_created")) == str(process["created"]))
-        except ValueError as invalid:
-            query.update(error=str(invalid), stdout=raw)
-
-    def _failed_probe_output(self, failed, query):
-        for stream in ("stdout", "stderr"):
-            value = getattr(failed, stream, None)
-            if value:
-                query[stream] = value[:4096].decode("utf-8", errors="replace") if isinstance(value, bytes) else str(value)[:4096]
-
-    def _admission_failure_queries(self, processes, document, process):
-        for flag in (("--native", "--engine", "--save-installation") if processes is _UNSET else ()):
-            query = {}
-            document["queries"][flag] = query
-            try:
-                result = subprocess.run([document["probe"], "--pid", str(process["pid"]), flag,
-                                         "--timeout-ms", "250", "--json"], capture_output=True,
-                                        timeout=1, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-                query.update(returncode=result.returncode, stderr=result.stderr[:4096].decode("utf-8", errors="replace"))
-                raw = result.stdout[:65536].decode("utf-8", errors="replace")
-                query["truncated"] = len(result.stdout) > 65536
-                self._decode_admission_probe(raw, query, process)
-            except (OSError, subprocess.SubprocessError) as failed:
-                query.update(error_type=type(failed).__name__, error=str(failed))
-                self._failed_probe_output(failed, query)
-
-    def _admission_capture_due(self, processes, process, admission):
-        candidates = None if processes is None else list(processes[:8]) if processes is not _UNSET else []
-        key = (process.get("pid"), str(process.get("created")), self.namespace,
-               self.status.get("state"), json.dumps(candidates, sort_keys=True),
-               *(admission.get(field) for field in ("state", "fault", "prepared_routes", "instance_id")))
-        now = time.monotonic()
-        if key != getattr(self, "_admission_capture_key", None):
-            self._admission_capture_key, self._admission_capture_attempts = key, 0
-            self._next_admission_capture = 0
-        if self._admission_capture_attempts >= 4 or now < self._next_admission_capture:
-            return
-        self._admission_capture_attempts += 1
-        self._next_admission_capture = now + 5
-        return (candidates,)
-
-    def _completed_admission_capture(self, document):
-        native = document["queries"].get("--native", {})
-        if (native.get("identity_matches") and native.get("response", {}).get("availability") in {"enabled", "disabled", "retained"}
-                and all(query.get("identity_matches") and query.get("returncode") == 0 for query in document["queries"].values())):
-            self._admission_capture_attempts = 4
-
-    def _capture_admission_failure(self, process=None, admission=None, error=None, *, processes=_UNSET):
-        runtime = getattr(self, "_runtime", None)
-        if runtime is None:
-            return
-        admission = admission or {}
-        process = process or {}
-        due = self._admission_capture_due(processes, process, admission)
-        if due is None:
-            return
-        candidates, = due
-        document = {"at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                    "pid": process.get("pid"), "process_created": str(process.get("created")),
-                    "namespace_id": self.namespace, "build_id": self._build,
-                    "probe": str(runtime / "sentinel_probe.exe"), "attempt": self._admission_capture_attempts,
-                    "admission": admission, "admission_error": str(error) if error else None, "queries": {}}
-        document.update(state=self.status.get("state"), expected_game_path=str(self._game_exe),
-                        expected_process=self._process, processes=candidates)
-        self._admission_failure_queries(processes, document, process)
-        self._completed_admission_capture(document)
-        try:
-            from doom_eap.launcher.launcher_platform import _atomic_write_bytes
-            self.state_dir.mkdir(parents=True, exist_ok=True)
-            _atomic_write_bytes(self.state_dir / "session_admission_failure.json",
-                                (json.dumps(document, indent=2, ensure_ascii=True) + "\n").encode("utf-8"))
-        except OSError:
-            logging.getLogger(__name__).exception("AP_ADMISSION_DIAGNOSTIC_WRITE_FAILED diagnostic=%s", document)
 
     def prepare(self, snapshot, config: dict, *, recovery_basename=None, recover_prelaunch=False) -> dict:
         from .launcher_core import _normalize_slot_data
@@ -591,28 +380,41 @@ class APSessionOwner:
         logging.getLogger(__name__).exception("AP_SESSION_PREPARATION_REFUSED %s", diagnostic)
 
     def _prepare_remote_session(self, recovery_basename, snapshot, config, recover_prelaunch, namespace):
-        if os.name != "nt":
-            if recovery_basename is not None:
-                raise RuntimeError('Recovery requires a qualified native helper in this environment')
-            if self._remote is None:
-                self._remote = _ProtonSessionOwner(self.client_dir, self.data_dir, self.state_dir,
-                                                   self.config_path, self.archipelago_source)
-            self.status = self._remote.prepare(snapshot, config, recover_prelaunch=recover_prelaunch)
-            self.namespace = namespace
-            return dict(self.status)
+        if recovery_basename is not None:
+            raise RuntimeError('Recovery requires a qualified native helper in this environment')
+        root = Path(config.get("game_root") or config["doom_base_dir"]).expanduser().resolve()
+        marker = (root.parent if root.name.casefold() == "base" else root) / "sentinel-prelaunch.txt"
+        # a second launcher must not archive a live marker after the helper exits
+        if marker.exists():
+            _lock_marker(marker).close()
+        helper = _OfflinePreparation(self.client_dir, self.data_dir, self.state_dir,
+                                     self.config_path, self.archipelago_source)
+        try:
+            status = helper.prepare(snapshot, config, recover_prelaunch=recover_prelaunch)
+        except (RuntimeError, OSError, ValueError):
+            self.status = getattr(helper, "status", self.status)
+            raise
+        text = marker.read_bytes()
+        if status.get("namespace_id") != namespace or status.get("control_sha256") != hashlib.sha256(text).hexdigest():
+            raise PlayerError("launcher.failures", "ap_save_prep_failed")
+        self._marker_lock = _lock_marker(marker)
+        self._control, self._control_bytes = marker, text
+        self._config_identity = tuple(config.get(key) for key in _INSTALL_KEYS)
+        self.namespace, self.status = namespace, status
+        return dict(status)
 
     def _reusable_prelaunch_status(self, recovery_basename, namespace, config_identity):
-        if recovery_basename is None and self._handle and namespace == self.namespace and self._config_identity == config_identity and self.status["state"] in {"prelaunch_ready", "awaiting_recovery"}:
+        if recovery_basename is None and self._control and namespace == self.namespace and self._config_identity == config_identity and self.status["state"] in {"prelaunch_ready", "awaiting_recovery"}:
             return dict(self.status)
 
     def _prepared_session_status(self, recovery_basename, namespace, config_identity):
-        processes = windows_game_processes()
+        processes = self.game_processes()
         if processes is None:
             error = RuntimeError('Game process identity is unknown; AP session preparation refused')
             error.code = 'process_identity_unknown'
             raise error
         if processes:
-            if recovery_basename is None and self._handle and namespace == self.namespace and self._config_identity == config_identity:
+            if recovery_basename is None and self._control and namespace == self.namespace and self._config_identity == config_identity:
                 return self.observe(processes)
             error = RuntimeError('Close DOOM Eternal before preparing this save.' if recovery_basename is None
                                  else 'Close DOOM Eternal before restoring a backup.')
@@ -744,33 +546,18 @@ class APSessionOwner:
         api.GetCurrentProcess.restype = wintypes.HANDLE
         api.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
         api.GetProcessTimes.restype = wintypes.BOOL
-        api.CreateSemaphoreW.argtypes = [ctypes.c_void_p, wintypes.LONG, wintypes.LONG, wintypes.LPCWSTR]
-        api.CreateSemaphoreW.restype = wintypes.HANDLE
-        api.CloseHandle.argtypes = [wintypes.HANDLE]
-        api.CloseHandle.restype = wintypes.BOOL
         created = self._launcher_process_created(api)
         if os.environ.get("SENTINEL_AP_TEST_SESSION"):
             raise RuntimeError('A conflicting native session environment is present')
         text = (f"sentinel-run-v1\nrun={secrets.token_hex(16)}\nprotection={protection['reference_manifest_sha256']}\n"
                 f"owner={os.getpid()}\ncreated={created}\n" + descriptor).encode("utf-8")
         control_hash = hashlib.sha256(text).hexdigest()
-        handle = api.CreateSemaphoreW(None, 1, 1, "Local\\SentinelA-" + control_hash)
-        if not handle or ctypes.get_last_error() == 183:
-            if handle:
-                api.CloseHandle(handle)
-            raise RuntimeError('Could not acquire the one-use AP prelaunch lease')
         control = root / "sentinel-prelaunch.txt"
-        published = False
-        try:
-            with control.open("xb") as stream:
-                stream.write(text)
-                stream.flush()
-                os.fsync(stream.fileno())
-            published = True
-        finally:
-            if not published:
-                api.CloseHandle(handle)
-        return api, handle, control, text, control_hash
+        with control.open("xb") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        return control, text, control_hash
 
     def _verify_session_plan(self, plan, namespace, campaign_root):
         if plan.get("namespace_id") != namespace:
@@ -796,13 +583,13 @@ class APSessionOwner:
             config_identity = tuple(config.get(key) for key in _INSTALL_KEYS)
             namespace = namespace_id(snapshot.seed_name, snapshot.team, snapshot.slot,
                                  snapshot.slot_data["native_generation_fingerprint"])
-            if os.name != "nt":
-                return self._prepare_remote_session(recovery_basename, snapshot, config, recover_prelaunch, namespace)
             prepared = self._prepared_session_status(recovery_basename, namespace, config_identity)
             if isinstance(prepared, dict):
                 return prepared
             processes = prepared
             self.retire(processes)
+            if os.name != "nt":
+                return self._prepare_remote_session(recovery_basename, snapshot, config, recover_prelaunch, namespace)
             root, helper, manifest, contents = self._session_runtime(snapshot, config)
             self._build = manifest["build_id"]
             self._verify_session_dlls(root, contents)
@@ -822,12 +609,11 @@ class APSessionOwner:
                 if intent == "recover":
                     self.verify_backup(str(recovery_basename), namespace=namespace)
                 backup, protection = self._protect_vanilla_saves(helper, namespace, account, remote, local, campaign_root)
-                api, handle, control, text, control_hash = self._prelaunch_control(protection, descriptor, root)
+                control, text, control_hash = self._prelaunch_control(protection, descriptor, root)
             except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
                 if not getattr(error, 'code', None):
                     error.code = 'ap_save_prep_failed'
                 raise
-            self._api, self._handle = api, handle
             self._control, self._control_bytes = control, text
             self.namespace = namespace
             self._config_identity = config_identity
@@ -864,11 +650,13 @@ class APSessionOwner:
             raise RuntimeError('Backup lacks compatible AP identity and native owner proof')
         return result
 
-    def game_processes(self, config: dict):
+    def game_processes(self, config=None):
         if os.name == "nt":
             return windows_game_processes()
-        bridge_config = _proton_bridge_config(self.client_dir, self.config_path, self.archipelago_source)
-        return bridge_config.windows_processes(config, self.client_dir / "APSessionOwner.exe")
+        try:
+            return detect_doom_processes()
+        except ProcessInspectionError:
+            return None
 
     def _campaign_metadata_status(self, paths, result):
         metadata = [paths[name]["status"] == "present" for name in ("campaign.contract", "campaign.checkpoint")]
@@ -1125,145 +913,112 @@ class APSessionOwner:
                     candidates.append(path.name)
         return sorted(candidates,reverse=True)
 
-    def _native_backup_result(self, run):
-        reports=[json.loads(line) for line in run.stdout.splitlines() if line.strip()]
-        request=next((value for value in reports if value.get("operation")=="native_backup_request"),{})
-        result=reports[-1] if reports else {}
-        return request, result
+    @staticmethod
+    def _backup_identity(scope):
+        return dict(pid=scope["pid"], process_created=scope["process_created"],
+                    instance_id=scope["admission"]["instance_id"], namespace_id=scope["namespace_id"])
 
-    def _confirm_native_backup(self, current, request, scope, namespace, run, result):
-        if (not current.get("ready") or request.get("pid")!=scope["pid"]
-                or request.get("process_created")!=str(scope["process_created"])
-                or request.get("instance_id")!=scope["admission"].get("instance_id")
-                or request.get("namespace")!=namespace or self.namespace!=namespace or run.returncode
-                or result.get("state")!="complete"):
+    def _confirm_native_backup(self, current, expected, result):
+        if (not current.get("ready") or self.namespace != expected["namespace_id"]
+                or self._backup_identity(current) != expected or result.get("identity") != expected
+                or result.get("state") != "complete" or not isinstance(result.get("basename"), str)):
             raise RuntimeError('Native backup not confirmed; retained archives remain available. No retry was made.')
 
-    def create_backup(self) -> dict:
-        scope=self.observe()
+    def create_backup(self, namespace, request_backup) -> dict:
+        scope = self.observe()
         if os.name != "nt" or not scope.get("ready"):
             raise RuntimeError('Native AP backup requires a fresh qualified game session')
-        namespace=self.namespace
-        run=subprocess.run([str(self._runtime / "sentinel_probe.exe"),"--native-backup",
-            "--pid",str(scope["pid"]),"--namespace",namespace,"--campaign","game","--slot","0","--json"],
-            capture_output=True,timeout=18,creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-        request, result = self._native_backup_result(run)
-        current=self.observe()
-        self._confirm_native_backup(current, request, scope, namespace, run, result)
-        self.verify_backup(result["basename"],namespace=namespace)
+        if self.namespace != namespace or scope.get("namespace_id") != namespace:
+            raise RuntimeError('The live AP session belongs to a different room')
+        expected = self._backup_identity(scope)
+        result = request_backup(expected)
+        self._confirm_native_backup(self.observe(), expected, result)
+        self.verify_backup(result["basename"], namespace=namespace)
         return result
 
     def _admission_status(self, state, *, ready=False, **details):
         self.status.pop("reason", None)
         self.status.update(state=state, ready=ready, **details)
 
-    def _observed_game_process(self, processes):
-        path_matches = False
-        path_error = None
-        if len(processes) == 1:
-            try:
-                path_matches = same_executable_path(processes[0]["path"], self._game_exe)
-            except OSError as error:
-                path_error = error
-        if not path_matches:
-            self._admission_status("process_ambiguous")
-            self._capture_admission_failure(error=path_error or 'Game process count or executable does not match',
-                                            processes=processes)
-            return dict(self.status)
-
-    def _admission_identity_matches(self, admission, process):
-        expected = {"namespace_id": self.namespace, "build_id": self._build,
-                    "target_pid": process["pid"], "server_pid": process["pid"], "process_created": str(process["created"])}
-        return all(admission.get(key) == value for key, value in expected.items())
-
-    def _admission_matches(self, admission, process):
-        matches = (admission.get("state") == "admitted" and admission.get("accepting_requests") is True
-                   and self._admission_identity_matches(admission, process))
-        instance = admission.get("instance_id")
-        expected = self._instance if self._instance is not None else self._loading_instance
-        matches = matches and instance is not None and (expected is None or instance == expected)
-        if matches:
-            self._instance = instance
-        return matches
-
-    def _loading_identity_matches(self, admission, process):
-        instance = admission.get("instance_id")
-        if not isinstance(instance, str) or not re.fullmatch("[0-9a-f]{32}", instance) or instance == "0" * 32:
-            return False
-        pids = process["pid"], admission.get("target_pid"), admission.get("server_pid")
-        if not all(type(pid) is int and pid > 0 for pid in pids):
-            return False
-        return self._loading_instance in (None, instance) and self._admission_identity_matches(admission, process)
-
-    def _game_loading(self, admission, process):
-        if (self._instance is not None or admission.get("result") != "ok" or admission.get("state") != "binding"
-                or admission.get("fault") != "none" or admission.get("accepting_requests") is not False):
-            return False
-        created = process["created"]
-        if type(created) is not int or not self._loading_identity_matches(admission, process):
-            return False
-        age = _UNIX_EPOCH_FILETIME + time.time_ns() // 100 - created
-        return 0 <= age < 120 * _FILETIME_TICKS_PER_SECOND
-
-    def _observe_remote_session(self):
-        remote = self._remote
-        self.status = remote.observe()
-        process = remote.process
-        game_exited = self.status.get("state") == "game_exited"
-        if process is not None and remote.closable and (game_exited or process.poll() is not None or process.stdin.closed):
-            remote.retire(reason="game_exited" if game_exited else "session_reset")
-        return dict(self.status)
-
-    def _unknown_game_process(self, processes):
-        if processes is None:
-            self._admission_status("process_unknown")
-            self._capture_admission_failure(error='Game process identity query failed', processes=None)
-            return dict(self.status)
-
-    def _observe_admission(self, processes):
-        process = processes[0]
-        identity = process["pid"], process["created"]
-        if self._process is not None and identity != self._process:
+    def _observe_core(self, process):
+        health = self._health()
+        if not health.get("core_connected"):
+            reason = health.get("refusal_reason")
+            if reason:
+                self._admission_status("admission_refused", reason=reason)
+            else:
+                self._admission_status("awaiting_admission", reason="game_loading")
+            return
+        identity = health["pid"], health["process_created"]
+        if os.name == "nt" and identity != (process["pid"], process["created"]):
             self._admission_status("process_changed")
-            self._capture_admission_failure(error='The prepared game process identity changed', processes=processes)
-            return dict(self.status)
-        self._process = identity
-        self.status.update(pid=process["pid"], process_created=process["created"])
+            return
+        state = health.get("admission_state")
+        admission = dict(namespace_id=self.namespace, build_id=self.status["build_id"],
+                         instance_id=health["instance_id"], state=state, fault=health.get("admission_fault"))
+        self.status.update(pid=identity[0], process_created=identity[1], admission=admission)
+        if state == "refused":
+            self._admission_status("admission_refused", reason="save_refused")
+        elif state == "admitted":
+            self._admission_status("admitted", ready=True)
+            self._observe_checkpoint(True)
+        else:
+            self._admission_status("awaiting_admission", reason="game_loading")
+            self._observe_checkpoint(False)
+
+    def _windows_process_matches(self, process):
         try:
-            admission = self._probe("--pid", str(process["pid"]), "--save-admission", "--json")
-        except (RuntimeError, OSError, subprocess.SubprocessError) as error:
-            self._admission_status("awaiting_admission")
-            self._capture_admission_failure(process, error=error)
-            return dict(self.status)
-        if self._game_loading(admission, process):
-            self._loading_instance = admission["instance_id"]
-            self._admission_status("awaiting_admission", reason="game_loading", admission=admission)
-            return dict(self.status)
-        matches = self._admission_matches(admission, process)
-        self._admission_status("admitted" if matches else "admission_refused", ready=matches, admission=admission)
-        self._observe_checkpoint(matches)
-        if not matches:
-            self._capture_admission_failure(process, admission)
-        return dict(self.status)
+            if not same_executable_path(process["path"], self._game_exe):
+                self._admission_status("process_ambiguous")
+                return False
+        except OSError:
+            self._admission_status("process_unknown")
+            return False
+        self.status.update(pid=process["pid"], process_created=process["created"])
+        return True
+
+    def _observe_process(self, processes):
+        if len(processes) != 1:
+            self._admission_status("process_ambiguous")
+            return
+        process = processes[0]
+        if os.name == "nt" and not self._windows_process_matches(process):
+            return
+        identity = process["pid"], process.get("created")
+        if self._process is not None and self._process != identity:
+            self._admission_status("process_changed")
+            return
+        self._process = identity
+        self._observe_core(process)
 
     def observe(self, processes=_UNSET) -> dict:
         with self._lock:
-            if self._remote is not None:
-                return self._observe_remote_session()
-            if not self._handle:
+            if self._control is None:
                 return dict(self.status)
-            processes = windows_game_processes() if processes is _UNSET else processes
+            processes = self.game_processes() if processes is _UNSET else processes
+            exited = None
+            self.status.pop("admission", None)
             if processes is None:
-                return self._unknown_game_process(processes)
-            if not processes:
-                if self._process is not None:
-                    self.retire(processes)
-                    self.status.update(state="game_exited", ready=False)
+                self._admission_status("process_unknown")
+            elif processes:
+                self._observe_process(processes)
+            elif self._health().get("core_connected"):
+                self._admission_status("process_unknown")
+            elif self._process is not None:
+                exited = self._control, self._control_bytes
+            if exited is None:
                 return dict(self.status)
-            observed = self._observed_game_process(processes)
-            if observed is not None:
-                return observed
-            return self._observe_admission(processes)
+        return self._finish_exit(*exited)
+
+    def _finish_exit(self, control, marker):
+        from .launcher_core_install import game_write_lock
+
+        with game_write_lock(control.parent), self._lock:
+            if self._control == control and self._control_bytes == marker:
+                if self.game_processes() == () and not self._health().get("core_connected"):
+                    self._retire(())
+                    self.status.update(state="game_exited", ready=False)
+            return dict(self.status)
 
     def _observe_checkpoint(self, admitted):
         if self.status.get("intent") not in {"resume", "recover"}:
@@ -1281,12 +1036,7 @@ class APSessionOwner:
             self.status.update(state="awaiting_resume", ready=False)
 
     def can_close(self) -> bool:
-        if self._remote is not None:
-            return self._remote.process is None or self._remote.closable
-        if not self._handle:
-            return True
-        processes = windows_game_processes()
-        return processes == ()
+        return self._control is None or (self.game_processes() == () and not self._health().get("core_connected"))
 
     def retire(self, processes=_UNSET, *, reason="session_reset") -> bool:
         from .launcher_core_install import game_write_lock
@@ -1301,22 +1051,17 @@ class APSessionOwner:
 
     def _retire(self, processes=_UNSET, *, reason="session_reset") -> bool:
         with self._lock:
-            if self._remote is not None:
-                stopped = self._remote.retire(reason=reason)
-                self.status = {"state": "not_prepared", "ready": False}
-                return stopped
-            if not self._handle:
+            if self._control is None:
                 return False
-            processes = windows_game_processes() if processes is _UNSET else processes
-            if processes != ():
+            processes = self.game_processes() if processes is _UNSET else processes
+            if processes != () or self._health().get("core_connected"):
                 raise PlayerError('launcher.ui', 'close_doom_eternal_before_closing_this_launcher')
-            self._api.CloseHandle(self._handle)
-            self._handle = None
             if self._control.exists() and self._control.read_bytes() == self._control_bytes:
                 self._control.unlink()
             self._control = None
             self._process = None
-            self._instance = None
-            self._loading_instance = None
+            if self._marker_lock:
+                self._marker_lock.close()
+                self._marker_lock = None
             self.status = {"state": "not_prepared", "ready": False}
             return True

@@ -24,9 +24,11 @@ def _run_bridge_worker(arguments: list[str]) -> int:
     if not getattr(sys, 'frozen', False) and archipelago_source and archipelago_source not in sys.path:
         sys.path.insert(0, archipelago_source)
 
+    from doom_eap.launcher.launcher_native_health import bridge_health
     from doom_eap.runtime.bridge_client import launch
 
-    launch(*(argument for argument in arguments if argument != "--bridge-worker"))
+    with bridge_health():
+        launch(*(argument for argument in arguments if argument != "--bridge-worker"))
     return 0
 
 
@@ -315,8 +317,6 @@ def _self_test_assembled_package(is_assembled, mode_launcher_only, app_dir):
                 print('    [OK] Package APWorld -> {value_0}'.format(value_0=f"{app_dir / 'doometernal.apworld'}"))
             if (client_dir / "resources" / "room_payload_manifest.json").is_file():
                 print('    [OK] Package room resources -> {value_0}'.format(value_0=f"{client_dir / 'resources' / 'room_payload_manifest.json'}"))
-            if (client_dir / "ap_client.exe").is_file():
-                print('    [OK] Package native client -> {value_0}'.format(value_0=f"{client_dir / 'ap_client.exe'}"))
         except (OSError, RuntimeError, ValueError, KeyError, ImportError) as e:
             print('  [FAIL] Assembled package check failed: {value_0}'.format(value_0=f'{e}'), file=sys.stderr)
             return 1

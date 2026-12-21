@@ -5,9 +5,13 @@ from pathlib import Path
 
 
 def diagnostics_directory(config):
+    return sentinel_directory(config, "diagnostics")
+
+
+def sentinel_directory(config, leaf):
     if os.name == "nt":
         local = os.environ.get("LOCALAPPDATA")
-        return Path(local) / "SentinelCore/diagnostics" if local else None
+        return Path(local) / "SentinelCore" / leaf if local else None
     selected = config.get("game_root") or config.get("doom_base_dir")
     prefix = config.get("proton_compat_data_dir")
     if not prefix:
@@ -17,7 +21,7 @@ def diagnostics_directory(config):
         if game.name.casefold() == "base":
             game = game.parent
         prefix = game.parent.parent / "compatdata/782330"
-    return Path(prefix).expanduser() / "pfx/drive_c/users/steamuser/AppData/Local/SentinelCore/diagnostics"
+    return Path(prefix).expanduser() / "pfx/drive_c/users/steamuser/AppData/Local/SentinelCore" / leaf
 
 
 def _read_diagnostic_tail(path):

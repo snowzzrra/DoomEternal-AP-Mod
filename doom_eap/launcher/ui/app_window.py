@@ -1336,7 +1336,7 @@ class LauncherUI(QMainWindow):
         'integration_status': '_on_integration_status', 'doctor_report': '_on_doctor_report',
         'repair_preview_result': '_on_repair_preview_result', 'doctor_failed': '_on_doctor_failed',
         'integration_repair_result': '_on_integration_repair_result', 'ui_repair_result': '_on_ui_repair_result',
-        'log': '_on_log', 'native_client_start_failed': '_on_native_client_start_failed',
+        'log': '_on_log',
         'item_history_status': '_on_item_history_status', 'inventory_resync': '_on_inventory_resync',
         'ammo_refill': '_on_ammo_refill', 'ammo_refill_keybind_status': '_on_ammo_refill_keybind_status',
         'uninstall_queued': '_on_uninstall_queued', 'uninstall_started': '_on_uninstall_started',
@@ -1747,10 +1747,10 @@ class LauncherUI(QMainWindow):
             return self._notification_activity(kind, event)
         if kind in {"ammo_refill", "stage_restart"}:
             return self._action_activity(event, kind)
-        if kind in {"setup_ready", "native_client_stopped_for_install"}:
+        if kind == "setup_ready":
             return (
                 player_text('launcher.support', 'activity_installation'), self.COLORS['accent'],
-                player_text('launcher.app_window', {'setup_ready': 'installation_complete'}.get(kind, kind)),
+                player_text('launcher.app_window', 'installation_complete'),
             )
         return self._room_install_activity(event)
 
@@ -1881,8 +1881,21 @@ class LauncherUI(QMainWindow):
                 + '{value_1}'.format(value_1=f"{proton['executable']}")
             )
 
+    def _show_connection(self, event):
+        if event.get("core_connected"):
+            key = "core_connected"
+        elif event.get("last_handshake") == "failed":
+            key = "connection_refused"
+        else:
+            key = "waiting_for_core"
+        status = key, event.get("refusal_reason")
+        if self._room_connected and status != self._native_health_presentation:
+            self._native_health_presentation = status
+            self._append_log(player_text("launcher.ui", key))
+
     def _render_native_health(self, event) -> None:
         self._render_proton_runtime(event)
+        self._show_connection(event)
         if self._setup_state in {"game_link_needed", "game_link_update_needed"}:
             if event["meathook_ok"]:
                 self._native_health_presentation = None
@@ -2032,10 +2045,6 @@ class LauncherUI(QMainWindow):
     def _on_log(self, event):
         self._append_log(str(event.get("message", "")))
         return
-
-    def _on_native_client_start_failed(self, event):
-        QMessageBox.warning(self, player_text("launcher.controller", "game_connection_could_not_start"),
-                            self._operation_failure("install_core", event))
 
     def _on_item_history_status(self, event):
         message = str(event.get("message", ""))

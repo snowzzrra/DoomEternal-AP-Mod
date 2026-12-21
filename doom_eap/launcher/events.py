@@ -281,7 +281,7 @@ def _session_event(context, kind, data, session) -> SessionChanged:
             or state == "admitted",
         confirmed=confirmed,
         blocked=state in {"process_unknown", "process_ambiguous", "process_changed",
-                          "supervisor_unavailable", "admission_refused", "save_interrupted", "recovery_blocked"},
+                          "admission_refused", "save_interrupted", "recovery_blocked"},
         recovery_state=session.get("recovery_state", "none"),
         recovery_reason=session.get("recovery_reason", session.get("checkpoint_state", "")),
         new_save_available=session.get("new_save_available") is True,

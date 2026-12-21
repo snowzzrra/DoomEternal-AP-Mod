@@ -70,7 +70,7 @@ def _validate_manifest_base_version(base, channel, key, require_compatible, valu
         raise ValueError("Inconsistent version fields")
     if value["architecture"] != "x64" or value["platform"] != "windows":
         raise ValueError("Incompatible runtime")
-    if require_compatible and (key[:2] != (2, 0) or not mod_compatible(value)):
+    if require_compatible and (key[:2] != (2, 1) or not mod_compatible(value)):
         raise ValueError("Incompatible runtime")
 
 

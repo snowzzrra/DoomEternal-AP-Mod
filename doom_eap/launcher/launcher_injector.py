@@ -27,7 +27,7 @@ from pathlib import Path, PurePosixPath
 from typing import Protocol
 
 from doom_eap.launcher.launcher_platform import (
-    REQUIRED_DLL_OVERRIDE,
+    SteamLaunchOptionsManager,
     _acquire_windows_mutex,
     _atomic_write_bytes,
     _dependency_mutex_name,
@@ -276,21 +276,29 @@ def probe_runtime_prerequisites(
             ))
 
     if os.name != "nt" and config is not None:
-        launch_opts = str(config.get("steam_launch_options") or "")
-        if REQUIRED_DLL_OVERRIDE in launch_opts:
-            checks.append(PrerequisiteCheck(
-                key='linux_steam_override', status=PrerequisiteStatus.OK,
-                message='Steam launch option configured with msimg32 override', details={'configured': True},
-            ))
-        else:
-            checks.append(PrerequisiteCheck(
-                key="linux_steam_override",
-                status=PrerequisiteStatus.NEEDS_USER_ACTION,
-                message='Set Steam launch option: WINEDLLOVERRIDES="{value_0}" %command%'.format(value_0=f'{REQUIRED_DLL_OVERRIDE}'),
-                details={"required_override": REQUIRED_DLL_OVERRIDE, "configured": False},
-            ))
+        checks.append(steam_option_check(config))
 
     return RuntimePrerequisiteReport(tuple(checks))
+
+
+def steam_option_check(config):
+    return check_launch_option(SteamLaunchOptionsManager.current(config))
+
+
+def check_launch_option(current):
+    options = SteamLaunchOptionsManager
+    configured = current == options.required
+    outdated = options.outdated(current)
+    if configured:
+        message = player_text("launcher.ui", "steam_option_ready")
+    else:
+        key = "steam_option_outdated" if outdated else "steam_option_required"
+        message = player_text("launcher.ui", key, option=options.required)
+    return PrerequisiteCheck(
+        key="linux_steam_override",
+        status=PrerequisiteStatus.OK if configured else PrerequisiteStatus.NEEDS_USER_ACTION,
+        message=message, details=dict(configured=configured, outdated=outdated, required=options.required),
+    )
 
 
 @dataclass(frozen=True)

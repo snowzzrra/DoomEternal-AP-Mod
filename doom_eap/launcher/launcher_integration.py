@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import shutil
-import sys
 import threading
 import time
 import zipfile
@@ -25,6 +24,7 @@ from doom_eap.launcher.launcher_injector import (
     AdapterResult,
     DependencyManager,
     GameLinkResult,
+    check_launch_option,
     finalize_mod_installation,
     idfile_decompressor_spec,
     install_core,
@@ -45,6 +45,7 @@ from doom_eap.launcher.launcher_platform import (
 )
 from doom_eap.launcher.ui.strings import text as player_text
 from doom_eap.runtime.observers import SlotAdmissionError, admit_slot_data
+from doom_eap.strings import PlayerError
 
 from .install_journal import InstallationRecoveryRequired, InstallJournal, InstallPhase, file_digest
 from .installation import InstallationActions, InstallationOutcome, InstallationPlan, InstallationService
@@ -107,6 +108,8 @@ def _setup_failure_code(error):
 
 
 def specific_setup_failure_message(error):
+    if isinstance(error, PlayerError):
+        return str(error)
     code = _setup_failure_code(error)
     if code == "checkpoint_recovery_blocked":
         code = "ap_save_prep_failed"
@@ -129,14 +132,8 @@ def _campaign_failure_message(error):
     if getattr(error, "code", None) == "save_interrupted":
         return player_text('launcher.save', 'interrupted')
     processes = getattr(error, "processes", None)
-    channel_failure = isinstance(error, BrokenPipeError | EOFError) or getattr(error, "code", None) == "session_supervisor_failed"
     if processes:
         return player_text('launcher.ui', 'inspect_backups_help')
-    elif channel_failure:
-        guidance = ("Check that the selected Proton version matches DOOM Eternal in Steam. "
-                    if sys.platform != 'win32' else '')
-        return ('The game connection helper stopped. ' + guidance
-                + 'Select Help -> SAVE SUPPORT REPORT before trying again. Save changes are blocked until the game connection can be confirmed.')
     elif processes is not None:
         return 'Open AP SAVE to inspect backups, then select Help -> SAVE SUPPORT REPORT before trying again.'
     else:
@@ -322,14 +319,14 @@ class IntegratedLaunchWorkflow:
         confirmation: ConfirmationCallback | None = None,
         uninstall_confirmation: ConfirmationCallback | None = None,
         session_owner: APSessionOwner | None = None,
-        stop_native_client: Callable[[], None] | None = None,
+        publish_session: Callable[[dict], None] | None = None,
     ):
         self.base_workflow = LaunchWorkflow()
         self.application_dir = application_dir
         self.state_dir = state_dir
         self.data_dir = data_dir or state_dir.parent / "data"
         self.session_owner = session_owner or APSessionOwner(application_dir, self.data_dir, state_dir)
-        self.stop_native_client = stop_native_client or (lambda: None)
+        self.publish_session = publish_session
         self.config_path = config_path
         self.platform_name = platform_name or ("windows" if os.name == "nt" else "linux")
         self.event_sink = event_sink or (lambda _kind, _payload: None)
@@ -356,7 +353,7 @@ class IntegratedLaunchWorkflow:
             confirmation=interactions.confirmation,
             uninstall_confirmation=interactions.uninstall_confirmation,
             session_owner=self.session_owner,
-            stop_native_client=self.stop_native_client,
+            publish_session=self.publish_session,
         )
         workflow._configuration_snapshot = configuration
         workflow._job = job
@@ -366,6 +363,13 @@ class IntegratedLaunchWorkflow:
     def check_cancelled(self) -> None:
         if self._job is not None:
             self._job.check()
+
+    def prepare_session(self, snapshot, config, **options):
+        status = self.session_owner.prepare(snapshot, config, **options)
+        if self.publish_session:
+            self.check_cancelled()
+            self.publish_session(status)
+        return status
 
     def _publish_client_config(self, **kwargs) -> Path:
         def write():
@@ -432,39 +436,9 @@ class IntegratedLaunchWorkflow:
         return root
 
     def _steam_plan(self, config: dict[str, object]):
-        current = str(config.get("steam_launch_options") or "%command%")
-        remote = config.get("steam_remote_dir")
-        if remote:
-            remote_path = Path(str(remote)).expanduser()
-            try:
-                localconfig = remote_path.parents[1] / "config" / "localconfig.vdf"
-            except IndexError:
-                localconfig = Path()
-            if localconfig.is_file():
-                try:
-                    current = SteamLaunchOptionsManager.detect(localconfig)
-                except ValueError as error:
-                    message = str(error)
-                    self._emit(
-                        "warning",
-                        message=message,
-                        field="steam_launch_options",
-                        path=str(localconfig),
-                    )
-                    (self.state_dir / "steam_launch_option.txt").write_text("", encoding="utf-8")
-                    (self.state_dir / "steam_launch_option.diff").write_text(
-                        message + "\n", encoding="utf-8"
-                    )
-                    return type(
-                        SteamLaunchOptionsManager.plan_bridge(
-                            "%command%", self.application_dir / "run_bridge.sh"
-                        )
-                    )("", "", message)
-        plan = SteamLaunchOptionsManager.plan_bridge(
-            current,
-            self.application_dir / "run_bridge.sh",
-            delay=5,
-        )
+        current = SteamLaunchOptionsManager.current(config)
+        plan = SteamLaunchOptionsManager.plan(current)
+        self._warn_launch_option(current)
         (self.state_dir / "steam_launch_option.txt").write_text(
             plan.proposed + "\n", encoding="utf-8"
         )
@@ -473,6 +447,20 @@ class IntegratedLaunchWorkflow:
             encoding="utf-8",
         )
         return plan
+
+    def _warn_launch_option(self, current):
+        check = check_launch_option(current)
+        if not check.ok:
+            self._emit("warning", field="steam_launch_options", message=check.message)
+
+    def _receipt_option(self, receipt):
+        if self.platform_name != "linux":
+            return ""
+        current = SteamLaunchOptionsManager.current(self._config())
+        if current == "%command%" and SteamLaunchOptionsManager.outdated(str(receipt.get("steam_launch_option"))):
+            current = str(receipt["steam_launch_option"])
+        self._warn_launch_option(current)
+        return SteamLaunchOptionsManager.required
 
     def _acquire(self, manager: DependencyManager, spec, local_artifact: Path | None):
         installed = manager.acquire(
@@ -646,7 +634,7 @@ class IntegratedLaunchWorkflow:
             expected_sha = str(receipt["staged_sha256"])
             recorded_manifest = str(receipt["manifest_hash"])
             adapter_state = str(receipt.get("adapter_state", ""))
-            steam_option = str(receipt.get("steam_launch_option", ""))
+            steam_option = self._receipt_option(receipt)
         except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
             return InstallState("update_required", manifest.manifest_hash, reason='invalid install record: {value_0}'.format(value_0=f'{error}'))
         if adapter_state in UNINSTALL_OWNED_STATES:
@@ -894,7 +882,7 @@ class IntegratedLaunchWorkflow:
             adapter_command=adapter_command,
             injector_command=injector_command,
             steam_launch_option=state.steam_launch_option,
-            steam_launch_option_diff=str(receipt.get("steam_launch_option_diff", "")),
+            steam_launch_option_diff="",
             installation_mode=str(receipt.get("installation_mode", "automatic")),
             user_confirmed=bool(receipt.get("user_confirmed", False)),
             new_install=False,
@@ -964,12 +952,12 @@ class IntegratedLaunchWorkflow:
                 manifest_hash=cached.manifest_hash, runtime_config=config)
             self._emit("runtime_config_ready", path=str(path))
             self._failure_phase = "campaign_session"
-            self.session_owner.prepare(snapshot, config)
+            self.prepare_session(snapshot, config)
         return cached
 
     def _execute_installation(self, snapshot, endpoint, config, game_root, pre_install_state,
                               *, manual=False, transaction_id=None, retry=False):
-        self.stop_native_client()
+        self.session_owner.retire()
         manifest = self._manifest_for(snapshot)
         plan = self._installation_plan(manifest, snapshot, game_root, pre_install_state)
         self._prepared_injector = None
@@ -1207,7 +1195,7 @@ class IntegratedLaunchWorkflow:
         path = self._publish_client_config(endpoint=endpoint or str(config.get("server_address") or ""),
             manifest_hash=plan.identity["manifest_hash"], runtime_config=config, journal=journal)
         self._emit("runtime_config_ready", path=str(path))
-        self.session_owner.prepare(snapshot, config)
+        self.prepare_session(snapshot, config)
 
     @staticmethod
     def _installation_configuration(config):
@@ -1413,8 +1401,8 @@ class IntegratedLaunchWorkflow:
                 "adapter_message": 'Room mod intentionally uninstalled.',
                 "adapter_command": list(injector.command),
                 "installation_mode": "uninstalled",
-                "steam_launch_option": steam_option or str(receipt.get("steam_launch_option", "")),
-                "steam_launch_option_diff": steam_diff or str(receipt.get("steam_launch_option_diff", "")),
+                "steam_launch_option": steam_option,
+                "steam_launch_option_diff": steam_diff,
                 "uninstall_quarantine": str(quarantine),
             }
         )
@@ -1452,7 +1440,7 @@ class IntegratedLaunchWorkflow:
         config = self._config()
         game_root = self._game_root(config)
         with installation_write(game_root):
-            self.stop_native_client()
+            self.session_owner.retire()
             require_doom_closed(player_text('launcher.installation', 'uninstalling_a_room_mod'))
 
             receipt_path = self.state_dir / "launcher_setup.json"

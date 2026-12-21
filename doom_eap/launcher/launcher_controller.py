@@ -14,7 +14,8 @@ import threading
 import time
 import uuid
 from collections import deque
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import Future, ProcessPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import asdict
@@ -55,7 +56,7 @@ from doom_eap.strings import PlayerError, load_catalog
 from .connection_errors import enrich_connection_failure, validate_server_address
 from .events import EventOrigin, LauncherEvent, adapt_event, is_game_loading
 from .install_journal import InstallationRecoveryRequired
-from .launcher_core import ROOM_SLOT_DEFAULTS, LaunchWorkflow, RoomSnapshot, release_identity
+from .launcher_core import ROOM_SLOT_DEFAULTS, RoomSnapshot, release_identity
 from .launcher_integration import (
     IntegratedLaunchWorkflow,
     IntegratedSetupRecord,
@@ -64,7 +65,7 @@ from .launcher_integration import (
     setup_failure_payload,
 )
 from .launcher_interactions import LauncherInteractions
-from .launcher_native_health import NativeHealthReader, doom_base_dir_from_config
+from .launcher_native_health import connection_health, doom_base_dir_from_config
 from .launcher_repairs import apply_repair, install_game_link
 from .launcher_reporting import (
     ScopedSupportReport,
@@ -179,6 +180,7 @@ class LauncherController:
         self._physical_check_status = None
         self.supervisor: BridgeSupervisor | None = None
         self._lifecycle_lock = threading.Lock()
+        self._tcp_requests = {}
         self._condump_lock = threading.Lock()
         self._condump_pending = None
         self._pending_connect: dict[str, str] | None = None
@@ -202,20 +204,14 @@ class LauncherController:
             confirmation=self._request_installation_confirmation,
             uninstall_confirmation=self._request_uninstall_confirmation,
             session_owner=APSessionOwner(self.client_dir, self.user_paths.data_dir, self.state_dir,
-                                         config_path=self.config_path, archipelago_source=self._archipelago_source())
-            if os.name != "nt" else None,
-            stop_native_client=self._stop_native_client_for_installation,
+                                         config_path=self.config_path, archipelago_source=self._archipelago_source(),
+                                         health=self._socket_health),
+            publish_session=self._publish_tcp,
         )
         self.setup = RoomSetupCoordinator(
             self.workflow, self._setup_event, self._setup_result, self.workers, self.interactions,
         )
-        self._native_health_reader: NativeHealthReader | None = None
-        self._last_native_health: dict[str, object] | None = None
-        self._native_client_process: subprocess.Popen | None = None
-        self._native_helper_startup: dict[str, object] = {
-            'process_start_status': 'not_attempted', 'winerror': None, 'normalized_category': None,
-            'disappeared_after_validation': False, 'latest_startup_error': None,
-        }
+        self._tcp_health = {}
         self._last_game_running: bool = False
         self._game_lifecycle_sample: bool | None = None
         self._game_lifecycle_sample_lock = threading.Lock()
@@ -481,6 +477,44 @@ class LauncherController:
     def is_game_running(self) -> bool:
         return any(str(item.get("name", "")).casefold() in {"doometernalx64vk", "doometernalx64vk.exe"} for item in self.game_processes())
 
+    def _publish_tcp(self, status):
+        if status["state"] not in {"prelaunch_ready", "awaiting_recovery", "awaiting_admission",
+                                   "admitted", "recovering", "awaiting_resume"}:
+            return
+        message = {name: status[name] for name in ("namespace_id", "control_sha256", "build_id")}
+        message["type"] = "sentinel_listen"
+        if self._tcp_request(message, "sentinel_listening", 5).get("ready") is not True:
+            raise PlayerError("launcher.controller", "game_connection_could_not_start")
+
+    def _request_native_backup(self, identity):
+        message = {"type": "sentinel_backup", "identity": identity}
+        return self._tcp_request(message, "sentinel_backup_result", 18)
+
+    def _tcp_request(self, message, reply_type, timeout):
+        request = uuid.uuid4().hex
+        key = reply_type, request
+        reply = Future()
+        with self._lifecycle_lock:
+            supervisor = self.supervisor
+            if supervisor is None:
+                return {}
+            self._tcp_requests[key] = reply
+        try:
+            supervisor.send_command("AP_CONTROL " + json.dumps(dict(message, request=request)))
+            return reply.result(timeout=timeout)
+        except FutureTimeout:
+            return {}
+        finally:
+            with self._lifecycle_lock:
+                self._tcp_requests.pop(key, None)
+
+    def _tcp_reply(self, event):
+        reply = self._tcp_requests.pop((event["type"], event.get("request")), None)
+        if reply is not None:
+            if event["type"] == "sentinel_listening" and event.get("ready") is True:
+                self._tcp_health = event
+            reply.set_result(dict(event))
+
     def _prepare_launch_session(self, job, configuration, snapshot):
         root = validate_game_root(Path(str(configuration.get("game_root") or configuration.get("doom_base_dir"))))
         prerequisites = probe_runtime_prerequisites(root, self.client_dir, configuration)
@@ -492,8 +526,7 @@ class LauncherController:
             raise RuntimeError('Prepare the room package before playing')
         workflow.ensure_game_link(root)
         configuration.update(workflow._config())
-        status = workflow.session_owner.prepare(snapshot, configuration)
-        return status
+        return workflow.prepare_session(snapshot, configuration)
 
     def launch_game(self, *, platform: str | None = None) -> str:
         """Prepare process-session admission on the shared worker before opening Steam."""
@@ -513,8 +546,6 @@ class LauncherController:
                 return
             if status["state"] not in {"prelaunch_ready", "awaiting_recovery"}:
                 raise RuntimeError('An AP game process is already active or requires attention')
-            if (platform or os.name) == "nt" and not self._ensure_native_client(generation=generation):
-                raise RuntimeError('The game integration helper could not start')
             self.emit("ap_session_status", **status)
             url = launch_doom_via_steam()
             self.emit("steam_launch_requested", url=url)
@@ -597,6 +628,7 @@ class LauncherController:
         )
         with self._lifecycle_lock:
             self.supervisor = supervisor
+            self._tcp_health = {}
             self._physical_check_status = None
             self._supervisor_attempt = self.connection_attempt_id
             self.state = LauncherState.CONNECTING
@@ -675,6 +707,8 @@ class LauncherController:
             self._setup_event("integration_status", job.event({
                 'meathook_ok': meathook.ok, 'meathook_status': meathook.status.value,
                 'meathook_message': meathook.message, 'native_state': state, 'reason': health.get('reason'),
+                'core_connected': health.get('core_connected'), 'last_handshake': health.get('last_handshake'),
+                'refusal_reason': health.get('refusal_reason'),
                 'session': health.get('session', {}),
             }))
 
@@ -721,7 +755,7 @@ class LauncherController:
                     root = workflow._game_root(configuration)
                     workflow.ensure_game_link(root)
                     configuration.update(workflow._config())
-                    status = workflow.session_owner.prepare(snapshot, configuration)
+                    status = workflow.prepare_session(snapshot, configuration)
                 except (RuntimeError, OSError, ValueError) as error:
                     self._emit_room_session_failure(emit, state, error)
                     return
@@ -897,14 +931,12 @@ class LauncherController:
         def operation(job):
             job.check()
             if restore is not None:
-                self.workflow.session_owner.prepare(snapshot,configuration,recovery_basename=restore)
+                self.workflow.prepare_session(snapshot, configuration, recovery_basename=restore)
                 message=player_text('launcher.controller', 'backup_restore_ready')
             else:
                 expected=namespace_id(snapshot.seed_name,snapshot.team,snapshot.slot,
                                       snapshot.slot_data["native_generation_fingerprint"])
-                if self.workflow.session_owner.namespace != expected:
-                    raise RuntimeError('The live AP session belongs to a different room')
-                result=self.workflow.session_owner.create_backup()
+                result = self.workflow.session_owner.create_backup(expected, self._request_native_backup)
                 message=player_text('launcher.controller', 'backup_verified', value_0=f"{result['basename']}")
             job.check()
             self.emit("ap_backup_result",**job.event({"message":message}))
@@ -930,7 +962,6 @@ class LauncherController:
         with self._lifecycle_lock:
             self.setup.invalidate()
         self.interactions.cancel_all()
-        self._stop_native_client()
         supervisor: BridgeSupervisor | None
         with self._lifecycle_lock:
             if self.state is LauncherState.DISCONNECTING:
@@ -945,7 +976,7 @@ class LauncherController:
                 self.state = LauncherState.IDLE
             else:
                 self.state = LauncherState.DISCONNECTING
-        if os.name != "nt" and self.workflow.session_owner.can_close():
+        if self.workflow.session_owner.can_close():
             try:
                 self.workflow.session_owner.retire(reason="room_disconnected")
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
@@ -1011,7 +1042,6 @@ class LauncherController:
         lifecycle_thread = self._game_lifecycle_thread
         if lifecycle_thread is not None and lifecycle_thread.is_alive():
             lifecycle_thread.join(timeout=1.0)
-        self._stop_native_client()
         self.disconnect()
         return True
 
@@ -1067,7 +1097,7 @@ class LauncherController:
             event = {**event, "attempt_id": self.connection_attempt_id}
         return event
 
-    def _worker_connection_state(self, kind, supervisor, emit_event, stop_failed_worker, pending, intentional_disconnect, stop_native):
+    def _worker_connection_state(self, kind, supervisor, emit_event, stop_failed_worker, pending, intentional_disconnect):
         if kind in {"client_started", "connecting"}:
             if self.state is not LauncherState.DISCONNECTING:
                 self.state = LauncherState.CONNECTING
@@ -1075,14 +1105,13 @@ class LauncherController:
             emit_event = self._worker_connected()
         elif kind in {"error", "setup_failed"}:
             emit_event, stop_failed_worker = self._worker_failed(supervisor)
-            stop_native = True
         elif kind in {"client_stopping", "disconnected"}:
             emit_event = self._worker_disconnecting(kind)
         elif kind == "worker_stopped":
             pending, intentional_disconnect = self._worker_stopped()
             emit_event = False
-            stop_native = True
-        return emit_event, stop_failed_worker, pending, intentional_disconnect, stop_native
+            self._tcp_health = {}
+        return emit_event, stop_failed_worker, pending, intentional_disconnect
 
     def _worker_connected(self):
         if self.state is LauncherState.DISCONNECTING:
@@ -1108,6 +1137,9 @@ class LauncherController:
 
     def _worker_stopped(self):
         self.supervisor = None
+        for reply in self._tcp_requests.values():
+            reply.set_result({})
+        self._tcp_requests.clear()
         pending = None
         intentional_disconnect = False
         if self._pending_connect is not None:
@@ -1121,24 +1153,32 @@ class LauncherController:
             self.state = LauncherState.FAILED
         return pending, intentional_disconnect
 
+    def _bridge_status(self, kind, event):
+        if kind in {"sentinel_listening", "sentinel_backup_result"}:
+            self._tcp_reply(event)
+        elif kind == "sentinel_health":
+            self._tcp_health = event
+        elif kind == "physical_check_status":
+            self._physical_check_status = {name: event.get(name) for name in (
+                "last_scan_ms", "pending_files", "blocked_reason")}
+        else:
+            return False
+        return True
+
     def _worker_event(self, supervisor: BridgeSupervisor, event: dict[str, object]) -> None:
         kind = str(event.get("type", ""))
         stop_failed_worker = False
         pending: dict[str, str] | None = None
         emit_event = True
         intentional_disconnect = False
-        stop_native = False
         with self._lifecycle_lock:
             if supervisor is not self.supervisor:
                 return
-            if kind == "physical_check_status":
-                self._physical_check_status = {name: event.get(name) for name in (
-                    "last_scan_ms", "pending_files", "blocked_reason")}
+            if self._bridge_status(kind, event):
                 return
             event = self._normalize_worker_event(kind, event)
-            emit_event, stop_failed_worker, pending, intentional_disconnect, stop_native = self._worker_connection_state(kind, supervisor, emit_event, stop_failed_worker, pending, intentional_disconnect, stop_native)
-        if stop_native:
-            self._stop_native_client()
+            emit_event, stop_failed_worker, pending, intentional_disconnect = self._worker_connection_state(
+                kind, supervisor, emit_event, stop_failed_worker, pending, intentional_disconnect)
         if emit_event:
             self._queue_event(event, origin=EventOrigin.BRIDGE)
         if stop_failed_worker:
@@ -1234,7 +1274,6 @@ class LauncherController:
                     supervisor.send_command('AP_CONTROL {"type":"core_runtime_reload"}')
                 except (OSError, RuntimeError) as error:
                     self.emit("core_runtime_rebind_pending", message=str(error))
-            self._stop_native_client()
 
     def _setup_progress_context(self, payload):
         if "launcher_job_generation" not in payload:
@@ -1250,216 +1289,22 @@ class LauncherController:
         if record.adapter_state == "applied":
             self.ensure_ammo_refill_config()
 
-    def _native_start_failure(
-        self,
-        *,
-        reason: str,
-        technical_message: str,
-        executable_path: Path,
-        exit_code: int | None = None,
-    ) -> None:
-        if reason == "native_helper_missing":
-            message = (
-                'A required DoomEAP file is missing. Check Windows Security -> Protection history, then reinstall DoomEAP from its official download. If it happens again, select Help -> SAVE SUPPORT REPORT.'
-            )
-        elif reason == "native_helper_application_control_blocked":
-            message = (
-                'Windows blocked DoomEAP from starting its game connection. Select Help -> SAVE SUPPORT REPORT and ask your device administrator or DoomEAP support for help.'
-            )
-        elif reason == "native_helper_removed_after_validation":
-            message = (
-                'DoomEAP could not start its game connection. Check Windows Security -> Protection history, retry once, then select Help -> SAVE SUPPORT REPORT if it continues.'
-            )
-        elif reason == "native_helper_access_denied":
-            message = (
-                'DoomEAP could not start its game connection. Check Windows Security -> Protection history, retry once, then select Help -> SAVE SUPPORT REPORT if it continues.'
-            )
-        elif reason == "immediate_exit":
-            message = (
-                'DoomEAP could not start its game connection. Check Windows Security -> Protection history, retry once, then select Help -> SAVE SUPPORT REPORT if it continues.'
-            )
-        else:
-            message = (
-                'DoomEAP could not start its game connection. Check Windows Security -> Protection history, retry once, then select Help -> SAVE SUPPORT REPORT if it continues.'
-            )
-        detail = (
-            'Game integration helper startup failed: reason={value_0} path={value_1} detail={value_2}'.format(value_0=f'{reason}', value_1=f'{executable_path}', value_2=f'{technical_message}')
-        )
-        if exit_code is not None:
-            detail += f" exit_code={exit_code}"
-        self._record_diagnostic(detail)
-        self.emit(
-            'native_client_start_failed', title=player_text('launcher.controller', 'game_connection_could_not_start'),
-            message=message, reason=reason, executable_path=str(executable_path), technical_message=technical_message,
-            exit_code=exit_code,
-        )
-
-    @staticmethod
-    def _classify_native_start_error(error: Exception, *, helper_exists: bool) -> tuple[str, bool]:
-        winerror = getattr(error, "winerror", None)
-        disappeared = (isinstance(error, FileNotFoundError) or winerror in {2, 3}) and not helper_exists
-        if winerror == 4556:
-            return "native_helper_application_control_blocked", False
-        if disappeared:
-            return "native_helper_removed_after_validation", True
-        if isinstance(error, PermissionError) or winerror == 5:
-            return "native_helper_access_denied", False
-        return "native_helper_process_creation_failed", False
-
-    def _native_helper_path(self):
-        client_exe = self.client_dir / "ap_client.exe"
-        if not client_exe.is_file():
-            self._native_helper_startup.update({
-                'expected_path': str(client_exe), 'present': False, 'sha256': None, 'process_start_status': 'failed',
-                'winerror': None, 'normalized_category': 'native_helper_missing', 'disappeared_after_validation': False,
-                'latest_startup_error': 'expected helper is missing; it may have been quarantined',
-            })
-            self._native_start_failure(
-                reason="native_helper_missing",
-                technical_message='file not found: {value_0}; it may have been quarantined'.format(value_0=f'{client_exe}'),
-                executable_path=client_exe,
-            )
-            return False
-        return client_exe
-
-    def _launch_native_helper(self, client_exe, root):
-        command = [str(client_exe), str(root)]
-        creationflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000)
-        try:
-            self._native_client_process = subprocess.Popen(command, cwd=str(root), creationflags=creationflags)
-            time.sleep(0.15)
-            exit_code = self._native_client_process.poll()
-            if exit_code is not None:
-                health = self.read_native_health(force=True)
-                self._native_client_process = None
-                if health.get("native_state") in {"starting", "ready", "unavailable"}:
-                    self.emit(
-                        'native_client_already_running', pid=health.get('pid'), native_state=health.get('native_state'),
-                    )
-                    return True
-                self._native_helper_startup.update({
-                    'process_start_status': 'failed', 'normalized_category': 'immediate_exit',
-                    'latest_startup_error': 'process exited before publishing current native health',
-                })
-                self._native_start_failure(
-                    reason='immediate_exit', technical_message='process exited before publishing current native health',
-                    executable_path=client_exe, exit_code=exit_code,
-                )
-                return False
-            self.emit("native_client_started", path=str(client_exe), game_root=str(root))
-            self._native_helper_startup["process_start_status"] = "started"
-            return True
-        except (OSError, subprocess.SubprocessError) as error:
-            self._native_client_process = None
-            winerror = getattr(error, "winerror", None)
-            category, disappeared = self._classify_native_start_error(error, helper_exists=client_exe.is_file())
-            technical_message = (f'{type(error).__name__}: {error}' + (f' (winerror={winerror})' if winerror is not None else '')).replace('\r', ' ').replace(
-                '\n', ' ',
-            )[:512]
-            self._native_helper_startup.update({
-                'present': client_exe.is_file(), 'process_start_status': 'failed', 'winerror': winerror,
-                'normalized_category': category, 'disappeared_after_validation': disappeared,
-                'latest_startup_error': technical_message,
-            })
-            self._native_start_failure(reason=category, technical_message=technical_message, executable_path=client_exe)
-            return False
-
-    def _reuse_native_client(self):
-        if self._native_client_process is not None:
-            if self._native_client_process.poll() is None:
-                return True
-            exit_code = self._native_client_process.poll()
-            self._native_client_process = None
-            self.emit("native_client_exited", returncode=exit_code)
-
-    def _native_game_root(self):
-        game_root = self.config.get("game_root") or self.config.get("doom_base_dir")
-        if not game_root:
-            return False
-        try:
-            root = validate_game_root(Path(str(game_root)))
-        except (OSError, ValueError) as error:
-            logger.warning("Native client game directory rejected: %s", error)
-            return False
-        return root
-
-    def _native_helper_identity(self, client_exe):
-        try:
-            helper_sha256 = hashlib.sha256(client_exe.read_bytes()).hexdigest()
-        except OSError:
-            helper_sha256 = None
-        self._native_helper_startup.update({
-            'expected_path': str(client_exe), 'present': True, 'sha256': helper_sha256,
-            'process_start_status': 'validated', 'winerror': None, 'normalized_category': None,
-            'disappeared_after_validation': False, 'latest_startup_error': None,
-        })
-
-    def _ensure_native_client(self, *, platform: str | None = None, generation: int | None = None) -> bool:
-        target_platform = platform if platform is not None else os.name
-        if target_platform != "nt":
-            return False
-        with self._lifecycle_lock:
-            if generation is not None and not self.workers.accepts(generation):
-                return False
-            if not self.connected_room:
-                return False
-            if self._reuse_native_client():
-                return True
-
-            root = self._native_game_root()
-            if not root:
-                return False
-            client_exe = self._native_helper_path()
-            if client_exe is None:
-                return False
-
-            self._native_helper_identity(client_exe)
-
-            meathook = probe_core(root)
-            if not meathook.ok:
-                return False
-
-            LaunchWorkflow.write_client_config(self.client_dir, runtime_config=self.config)
-            return self._launch_native_helper(client_exe, root)
-
-    def _stop_native_client_for_installation(self) -> None:
-        if self.game_running_or_unknown():
-            return
-        stopped = self._stop_native_client()
-        if os.name != "nt":
-            stopped = self.workflow.session_owner.retire() or stopped
-        if stopped:
-            self.emit("native_client_stopped_for_install")
-
-    def _stop_native_client(self) -> bool:
-        from .launcher_session import stop_native_client
-
-        if not self.workflow.session_owner.can_close():
-            return False
-        with self._lifecycle_lock:
-            stopped = stop_native_client(self._native_client_process)
-            self._native_client_process = None
-        if stopped:
-            self.emit("native_client_stopped")
-        return stopped
+    def _socket_health(self):
+        supervisor = self.supervisor
+        active = supervisor is not None and supervisor.running
+        return connection_health(self._tcp_health, self.workflow.session_owner.status, active)
 
     def read_native_health(self, *, force: bool = False) -> dict[str, object]:
         """Return normalized native AP health without emitting launcher activity."""
-        base = doom_base_dir_from_config(self.config)
-        if base is None:
-            result = {'state': 'not_ready', 'ready': False, 'degraded': False, 'reason': 'base_directory_unconfigured'}
-            return result
-        path = base / "ap_rpc_health.state"
-        if self._native_health_reader is None or self._native_health_reader.path != path:
-            self._native_health_reader = NativeHealthReader(path)
-        result = self._native_health_reader.read(force=force).document()
+        result = self._socket_health()
+        admitted = result["core_connected"] and result.get("admission_state") == "admitted"
+        result.update(state="ready" if admitted else "not_ready", ready=admitted, degraded=False,
+                      reason="ok" if admitted else result["refusal_reason"] or "core_unavailable")
         session = dict(self.workflow.session_owner.status)
         result["session"] = session
-        if result.get("ready") and not session.get("ready"):
+        if result["core_connected"] and not session.get("ready"):
             reason = "game_loading" if is_game_loading(session) else session["state"]
             result.update(state="not_ready", ready=False, reason=reason)
-        if result.get("native_state") is not None:
-            self._last_native_health = dict(result)
         return result
 
     def native_health(self, *, force: bool = False) -> dict[str, object]:
@@ -1493,9 +1338,8 @@ class LauncherController:
             current_running = None if processes is None else bool(processes)
             with self._game_lifecycle_sample_lock:
                 self._game_lifecycle_sample = current_running
-            status = owner.observe(processes) if os.name == 'nt' else owner.observe()
-            warning_status = status if os.name == 'nt' or owner.status is not previous_status else {}
-            self._warn_if_game_started_early(identities, previous, warning_status)
+            status = owner.observe(processes)
+            self._warn_if_game_started_early(identities, previous, status)
             self._observe_game_lifecycle(current_running, status)
             self._game_lifecycle_stop.wait(1.0)
 
@@ -1557,11 +1401,6 @@ class LauncherController:
                 self.emit('doom_started_too_early', pid=pid, process_created=created, setup_progress_room=room)
 
     def _observe_game_lifecycle(self, current_running, status):
-        if current_running:
-            try:
-                self._ensure_native_client()
-            except InstallationRecoveryRequired:
-                pass
         semantic = (current_running, status.get("state"), status.get("pid"), status.get("namespace_id"),
                     status.get("process_created"), status.get("reason"),
                     status.get("admission", {}).get("instance_id"), status.get("ready"),
@@ -1571,7 +1410,6 @@ class LauncherController:
             self.emit("process_state_changed", running=current_running)
             self.emit("ap_session_status", **status)
             if status.get("state") == "game_exited" and current_running is False:
-                self._stop_native_client()
                 with self._lifecycle_lock:
                     event = self.setup.current_event
                     if event is not None:
@@ -1596,25 +1434,7 @@ class LauncherController:
         """Expose live ownership/process facts without bridge credentials."""
         supervisor_details = self._supervisor_support_details()
         direct = self.read_native_health(force=True)
-        expected_native_path = None
-        base = doom_base_dir_from_config(self.config)
-        if base is not None:
-            expected_native_path = str(base / "ap_rpc_health.state")
-        last_known = self._last_native_health
-        if (
-            last_known is not None
-            and (
-                expected_native_path is None
-                or str(last_known.get("path", "")) != expected_native_path
-            )
-        ):
-            last_known = None
-        if direct.get("native_state") is not None:
-            native = {'source': 'direct', 'evidence': 'direct', 'health': direct, 'direct': direct}
-        elif last_known is not None:
-            native = {'source': 'last_known', 'evidence': 'last_known', 'health': dict(last_known), 'direct': direct}
-        else:
-            native = {'source': 'unknown', 'evidence': 'unavailable', 'health': direct, 'direct': direct}
+        native = {"source": "bridge", "evidence": "direct", "health": direct}
         return {
             "supervisor": supervisor_details,
             "last_operation_failure": self.last_operation_failure,
@@ -1623,7 +1443,6 @@ class LauncherController:
             "native_rpc": native,
             "ap_session": dict(self.workflow.session_owner.status),
             "native_diagnostics": self._native_diagnostics(),
-            "native_helper_startup": dict(self._native_helper_startup),
             "config_paths": {
                 'application_dir': str(self.application_dir), 'client_dir': str(self.client_dir),
                 'config_file': str(self.config_path), 'state_dir': str(self.state_dir),
@@ -1696,14 +1515,12 @@ class LauncherController:
             from .launcher_core_install import rollback_core
             self.save_config({"core_auto_update": False})
             workflow.session_owner.retire()
-            self._stop_native_client()
             rollback_core(root, self.state_dir)
             self.save_config({"core_auto_update": False, "core_runtime_manifest": None, "selected_core_runtime_manifest": None})
             workflow.core_runtime.checked = False
             message = 'Previous game connection version restored. Automatic updates are off. Reconnect to the same room.'
         elif action_key == "repair_core":
             workflow.session_owner.retire()
-            self._stop_native_client()
             message = workflow.ensure_game_link(root, force_repair=True).message
         else:
             if not repair_event:
@@ -1720,7 +1537,7 @@ class LauncherController:
         if action_key != "rollback_core" and repair_event:
             job.check()
             config.update(workflow._config())
-            status = workflow.session_owner.prepare(RoomSnapshot.from_event(repair_event), config, recover_prelaunch=True)
+            status = workflow.prepare_session(RoomSnapshot.from_event(repair_event), config, recover_prelaunch=True)
             job.check()
             with self._lifecycle_lock:
                 job.check()
@@ -2053,14 +1870,7 @@ class LauncherController:
 
     def _condump_availability(self, supervisor_available, requested_at):
         native_health = self.read_native_health(force=True)
-        native_stopped = native_health.get("native_state") == "stopped"
-        if native_stopped:
-            return {
-                'status': 'unavailable', 'reason': 'game_closed',
-                'message': 'diagnostic condump unavailable: game not running', 'requested_at': requested_at,
-            }
-        # use fresh native readiness on proton; diagnostics don't need to wait for the host process-name check
-        game_running = bool(native_health.get("ready")) if supervisor_available else self.game_running_or_unknown()
+        game_running = self.game_running_or_unknown()
         if not game_running:
             return {
                 'status': 'unavailable', 'reason': 'game_closed',
@@ -2068,6 +1878,8 @@ class LauncherController:
             }
         if not supervisor_available:
             return {'status': 'unavailable', 'reason': 'bridge_worker_unavailable', 'requested_at': requested_at}
+        if not native_health["ready"]:
+            return {"status": "unavailable", "reason": native_health["reason"], "requested_at": requested_at}
 
     def _capture_support_condump(self, *, job=None) -> dict[str, object]:
         if job is not None:

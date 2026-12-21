@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -1039,16 +1038,12 @@ class ProcessInspectionError(RuntimeError):
 
 
 def require_doom_closed(operation: str) -> None:
-    processes = detect_doom_processes(include_clients=True)
-    clients = [item for item in processes if str(item["name"]).startswith("ap_client")]
-    processes = [item for item in processes if item not in clients]
+    processes = detect_doom_processes()
     if processes:
         detected = ", ".join('{value_0} (PID {value_1})'.format(value_0=f"{item['name']}", value_1=f"{item['pid']}") for item in processes)
         error = RuntimeError('Close DOOM Eternal before {value_0}. Detected: {value_1}'.format(value_0=f'{operation}', value_1=f'{detected}'))
         error.processes = processes
         raise error
-    if clients:
-        raise PlayerError("launcher.setup", "another_session_running")
 
 
 def _running_processes():
@@ -1099,15 +1094,12 @@ def _matching_processes(process_list, supported_names, basename, rows):
 def detect_doom_processes(
     *,
     process_list: Sequence[Sequence[str]] | None = None,
-    include_clients: bool = False,
 ) -> tuple[dict[str, object], ...]:
     """Return bounded process facts suitable for diagnostics."""
     supported_names = {
         'doometernalx64vk.exe': 'doometernalx64vk.exe', 'doometernalx64vk': 'doometernalx64vk',
         'doometernalx64v': 'doometernalx64vk.exe',
     }
-    if include_clients:
-        supported_names.update({"ap_client.exe": "ap_client.exe", "ap_client": "ap_client"})
 
     def basename(value: object) -> str:
         text = str(value).strip().strip("\"'")
@@ -1239,116 +1231,28 @@ class SteamLaunchOptionsManager:
         options = cls._get(current, "LaunchOptions")
         return str(options) if options else "%command%"
 
-    ASSIGNMENT = re.compile(r"(?:^|\s)WINEDLLOVERRIDES=(?:\"([^\"]*)\"|'([^']*)'|(\S+))")
+    required = f'WINEDLLOVERRIDES="{REQUIRED_DLL_OVERRIDE}" %command%'
 
     @classmethod
-    def compose(cls, current: str) -> str:
-        if "%command%" not in current:
-            raise ValueError('Keep exactly one %command% in the launch option.')
-        match = cls.ASSIGNMENT.search(current)
-        values: list[str] = []
-        if match:
-            raw = next(value for value in match.groups() if value is not None)
-            values = [value for value in raw.split(";") if value]
-            current = f"{current[: match.start()]} {current[match.end() :]}".strip()
-        filtered = [value for value in values if value.split("=", 1)[0].casefold() not in {"xinput1_3", REQUIRED_DLL_OVERRIDE.split("=", 1)[0].casefold()}]
-        filtered.append(REQUIRED_DLL_OVERRIDE)
-        override = 'WINEDLLOVERRIDES="{value_0}"'.format(value_0=f"{';'.join(filtered)}")
-        return f"{override} {current}".strip()
-
-
-    @classmethod
-    def _bridge_environment(cls, bridge_script, tokens):
-        script = str(bridge_script)
-        override_tokens = [token for token in tokens if token.startswith("WINEDLLOVERRIDES=")]
-        delay_tokens = [token for token in tokens if token.startswith("AP_CLIENT_DELAY=")]
-        script_tokens = [token for token in tokens if Path(token).name == "run_bridge.sh"]
-
-        def override_values() -> list[str]:
-            values: list[str] = []
-            for token in override_tokens:
-                values.extend(value for value in token.split("=", 1)[1].split(";") if value)
-            return values
-
-        existing_overrides = override_values()
-        return script, override_tokens, delay_tokens, script_tokens, existing_overrides
-
-    @classmethod
-    def _bridge_option_matches(cls, existing_overrides, override_tokens, delay_tokens, script_tokens, delay, script, tokens, current):
-        core_overrides = [value.casefold() for value in existing_overrides
-                          if value.split("=", 1)[0].casefold() in {"xinput1_3", REQUIRED_DLL_OVERRIDE.split("=", 1)[0].casefold()}]
-        if (
-            len(override_tokens) == 1
-            and len(delay_tokens) == 1
-            and delay_tokens[0] == f"AP_CLIENT_DELAY={delay}"
-            and script_tokens == [script]
-            and tokens.index(script) < tokens.index("%command%")
-            and core_overrides == [REQUIRED_DLL_OVERRIDE.casefold()]
-        ):
-            return True
-        return False
-
-    @classmethod
-    def _bridge_remaining_tokens(cls, tokens):
-        remaining = [
-            token
-            for token in tokens
-            if not token.startswith(('WINEDLLOVERRIDES=', 'AP_CLIENT_DELAY='))
-            and Path(token).name != "run_bridge.sh"
-        ]
-        return remaining
-
-    @classmethod
-    def _render_bridge_option(cls, existing_overrides, tokens, delay, script):
-        filtered_overrides = [
-            value
-            for value in existing_overrides
-            if value.split("=", 1)[0].casefold() not in {"xinput1_3", REQUIRED_DLL_OVERRIDE.split("=", 1)[0].casefold()}
-        ]
-        filtered_overrides.append(REQUIRED_DLL_OVERRIDE)
-        remaining = cls._bridge_remaining_tokens(tokens)
-        command_index = remaining.index("%command%")
-        before_command = remaining[:command_index]
-        after_command = remaining[command_index:]
-        leading_environment: list[str] = []
-        while before_command and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", before_command[0]):
-            leading_environment.append(before_command.pop(0))
-        rendered = [
-            'WINEDLLOVERRIDES="{value_0}"'.format(value_0=f"{';'.join(filtered_overrides)}"),
-            'AP_CLIENT_DELAY={value_0}'.format(value_0=f'{delay}'),
-            *(shlex.quote(token) for token in leading_environment), shlex.quote(script),
-            *(shlex.quote(token) for token in before_command), *(shlex.quote(token) for token in after_command),
-        ]
-        return " ".join(rendered)
-
-    @classmethod
-    def compose_bridge(cls, current: str, bridge_script: Path, *, delay: int = 5) -> str:
-        """Place Linux bridge wrapper before %command% while preserving command arguments."""
-        if delay < 0:
-            raise ValueError('Enter a launch delay of 0 or more.')
+    def current(cls, config):
+        remote = config.get("steam_remote_dir")
+        fallback = str(config.get("steam_launch_options") or "%command%")
+        if not remote:
+            return fallback
         try:
-            tokens = shlex.split(current, posix=True)
-        except ValueError as error:
-            raise ValueError('The Steam launch option has unmatched quotation marks. Check the option or select Help -> SAVE SUPPORT REPORT.') from error
-        if tokens.count("%command%") != 1:
-            raise ValueError('Keep exactly one %command% in the launch option.')
-        script, override_tokens, delay_tokens, script_tokens, existing_overrides = cls._bridge_environment(bridge_script, tokens)
-        if cls._bridge_option_matches(existing_overrides, override_tokens, delay_tokens, script_tokens, delay, script, tokens, current):
-            return current
+            path = Path(str(remote)).expanduser()
+            localconfig = path.parents[1] / "config" / "localconfig.vdf"
+            return cls.detect(localconfig) if localconfig.is_file() else fallback
+        except (IndexError, OSError, RuntimeError, ValueError):
+            return fallback
 
-        return cls._render_bridge_option(existing_overrides, tokens, delay, script)
-
-    @classmethod
-    def plan_bridge(cls, current: str, bridge_script: Path, *, delay: int = 5) -> LaunchOptionPlan:
-        proposed = cls.compose_bridge(current, bridge_script, delay=delay)
-        diff = "\n".join(
-            difflib.unified_diff([current + '\n'], [proposed + '\n'], fromfile='current', tofile='proposed')
-        )
-        return LaunchOptionPlan(current, proposed, diff)
+    @staticmethod
+    def outdated(current):
+        return any(token in current.casefold() for token in ("run_bridge.sh", "waitforexitandrun"))
 
     @classmethod
     def plan(cls, current: str) -> LaunchOptionPlan:
-        proposed = cls.compose(current)
+        proposed = cls.required
         diff = "\n".join(
             difflib.unified_diff([current + '\n'], [proposed + '\n'], fromfile='current', tofile='proposed')
         )
@@ -1376,6 +1280,7 @@ class SteamLaunchOptionsManager:
 def redact_secrets(text: str, secrets: Sequence[str] = ()) -> str:
     for secret in sorted((value for value in secrets if value), key=len, reverse=True):
         text = text.replace(secret, "[REDACTED]")
+    text = re.sub(r"""(?i)(["']?\bkey["']?\s*[=:]\s*["']?)[a-f0-9]{64}""", r"\1[REDACTED]", text)
     text = re.sub('(?i)(password|passwd|token|secret|authorization)(\\s*[=:]\\s*)([^\\s&]+)', '\\1\\2[REDACTED]', text)
     return text
 
