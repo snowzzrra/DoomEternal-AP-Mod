@@ -189,7 +189,10 @@ BACKUP_WORK_MS = 10_000
 
 
 def current_core_sample():
-    sample = _core_sample
+    return _fresh_core_sample(_core_sample)
+
+
+def _fresh_core_sample(sample):
     if sample is None or sample.identity != native_tcp.game_identity():
         return None
     return sample if 0 <= time.time_ns() - sample.timestamp < 3_000_000_000 else None
@@ -676,17 +679,27 @@ class SaveRuntime:
         self._core_load = None
         self._transition_source = None
         self._menu_details = None
+        self._resume_menu = None
 
     def invalidate_core_sample(self):
         global _core_sample
         _core_sample = None
+        self._resume_menu = None
         self._core_proof = None
         self.invalidate_active_save_proof()
+
+    def _resume_menu_sample(self, link, page):
+        if not page["menu"] or self.ctx._checkpoint_recovery.state is not CheckpointRecoveryState.RESUME_PENDING:
+            return None
+        menu = GameplaySaveEvidence("menu", page["lifecycle_generation"], "", "", namespace=link.namespace)
+        return CoreSample(link._process_identity, menu, time.time_ns())
 
     async def refresh_core(self, link, page):
         global _core_sample
         work = self.ctx.items._native_work_identity()
-        if not await self.checkpoint_recovery_ready(link):
+        ready = await self.checkpoint_recovery_ready(link)
+        self._resume_menu = self._resume_menu_sample(link, page)
+        if not ready:
             _core_sample = None
             return
         root = await self.ctx.items._native_call(link, "admitted_save_root")
@@ -1081,10 +1094,28 @@ class SaveRuntime:
                 or self.ctx.exit_event.is_set()):
             return None
         room = self.ctx.get_ap_state_key()
+        recovery = getattr(self.ctx, "_checkpoint_recovery", None)
+        if not room or recovery is None:
+            return None
+        if recovery.state is CheckpointRecoveryState.READY:
+            return self._gameplay_menu_scope(room)
+        if recovery.state is CheckpointRecoveryState.RESUME_PENDING:
+            return self._resume_menu_scope(room, recovery)
+        return None
+
+    def _resume_menu_scope(self, room, recovery):
+        sample = _fresh_core_sample(self._resume_menu)
+        if sample is None:
+            return None
+        return (room, sample.identity, recovery.token), sample.evidence.epoch, None
+
+    def _gameplay_menu_scope(self, room):
+        if getattr(read_gameplay_save_evidence(), "state", None) != "gameplay":
+            return None
         lifecycle = self.ctx.runtime_lifecycle
         epoch = lifecycle.materialization_lease(None)
         identity = lifecycle.map_identity
-        if (not room or not epoch or not identity.current_map
+        if (not epoch or not identity.current_map
                 or identity.current_map != identity.cached_marker.get("runtime_map")):
             return None
         return room, epoch, identity.current_map
@@ -1120,8 +1151,6 @@ class SaveRuntime:
         async with self._menu_lock:
             self._require_menu_scope(scope, work)
             if first and scope == self._committed_menu:
-                return
-            if getattr(read_gameplay_save_evidence(), "state", None) != "gameplay":
                 return
             link = await self.ctx.items._native_game_link_async()
             self._require_menu_scope(scope, work)
