@@ -21,7 +21,9 @@ def sentinel_directory(config, leaf):
         if game.name.casefold() == "base":
             game = game.parent
         prefix = game.parent.parent / "compatdata/782330"
-    return Path(prefix).expanduser() / "pfx/drive_c/users/steamuser/AppData/Local/SentinelCore" / leaf
+    # home folders, Steam libraries and compatdata are often symlinks, which discovery refuses
+    pfx = (Path(prefix).expanduser() / "pfx").resolve()
+    return pfx / "drive_c/users/steamuser/AppData/Local/SentinelCore" / leaf
 
 
 def _read_diagnostic_tail(path):
