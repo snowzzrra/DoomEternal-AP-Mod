@@ -850,7 +850,15 @@ def _entrance_landings(recipes, records, *, map_key=None):
     if map_key == 'e4m1_rig':
         portal_floors['traversal_section_target_spawn_154'] = 'traversal_section_target_spawn_153'
     floor_overrides = {
-        'e1m3_cult': dict.fromkeys(('game_target_spawn_950', 'game_target_spawn_340'), 'game_target_spawn_735'),
+        'e1m3_cult': {
+            **dict.fromkeys(('game_target_spawn_950', 'game_target_spawn_340'), 'game_target_spawn_735'),
+            'game_target_spawn_611': 'masterlevel_target_spawn_cageroom_zombie_9',
+            'game_target_spawn_843': 'masterlevel_target_spawn_cageroom_zombie_7',
+            'game_target_spawn_1155': 'masterlevel_target_spawn_cageroom_zombie_5',
+            'game_target_spawn_1156': 'masterlevel_target_spawn_cageroom_zombie_2',
+            'masterlevel_target_spawn_611': 'masterlevel_target_spawn_cageroom_zombie_9',
+            'masterlevel_target_spawn_843': 'masterlevel_target_spawn_cageroom_zombie_7',
+        },
         'e2m2_base': {'rooftop_target_spawn_hub_arachnotron': 'rooftop_target_spawn_hub_zomb9',
                       'rooftop_target_spawn_hub_pinky3': 'rooftop_target_spawn_hub_zomb8',
                       'rooftop_target_spawn_hub_imp1': 'rooftop_target_spawn_hub_prowler_4',
@@ -885,13 +893,20 @@ def _entrance_landings(recipes, records, *, map_key=None):
         'e5m1_spear': dict.fromkeys(('ai_combat_target_spawn_348', 'ai_combat_target_spawn_353',
                                     'ai_combat_target_spawn_371'), 'ai_combat_target_spawn_189'),
     }.get(map_key, {})
-    replacement_floors = floor_overrides
-    if map_key == 'e4m2_swamp':
-        replacement_floors = {
-            **floor_overrides,
+    replacement_floors = {**floor_overrides, **{
+        'e1m3_cult': {
+            'game_target_spawn_1194': 'masterlevel_target_spawn_cageroom_zombie_10',
+            'game_target_spawn_1195': 'masterlevel_target_spawn_cageroom_zombie_11',
+            'game_target_spawn_1196': 'masterlevel_target_spawn_cageroom_zombie_12',
+            'masterlevel_target_spawn_784': 'masterlevel_target_spawn_cageroom_zombie_10',
+            'masterlevel_target_spawn_839': 'masterlevel_target_spawn_cageroom_zombie_11',
+        },
+        'e3m2_hell_b': {'ai_target_spawn_136': 'precombat_target_spawn_zombies_3'},
+        'e4m2_swamp': {
             'ai_target_spawn_137': 'ai_target_spawn_58',
             'ai_target_spawn_challange_2': 'ai_target_spawn_challange_5',
-        }
+        },
+    }.get(map_key, {})}
     areas, uses = _point_areas(recipes, points)
     floors.difference_update(portal_floors, replacement_floors)
     origins = _animated_origins(positions, records)
