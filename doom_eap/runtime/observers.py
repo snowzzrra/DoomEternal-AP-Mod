@@ -198,7 +198,6 @@ class RuntimeObservationLease:
         evidence_state: str,
         current_map: str,
         mission_map: str,
-        save_mtime_ns: int,
     ) -> tuple[bool, str]:
         """Validate a replay without trusting stale campaign game.details."""
         if not self.process_probe():
@@ -209,8 +208,6 @@ class RuntimeObservationLease:
             return False, "gameplay_not_loaded"
         if evidence_mtime_ns < self.started_ns:
             return False, "stale_runtime_proof"
-        if save_mtime_ns and save_mtime_ns < self.started_ns:
-            return False, "mission_select_save_not_fresh"
         def canonical(value):
             return str(value or "").replace("\\", "/").rstrip("/")
         if not canonical(current_map) or canonical(current_map) != canonical(mission_map):

@@ -1534,7 +1534,6 @@ class SaveRuntime:
                 evidence_state=evidence.state if evidence else "gameplay",
                 current_map=active_map,
                 mission_map=active_map,
-                save_mtime_ns=selected.mtime_ns,
             )
         if mission_select_live:
             self._accept_mission_select_lease(active_map, lease, selected)
@@ -1807,6 +1806,18 @@ class SaveObserverBaselineStore:
 
 
 
+def _read_diagnostics(path):
+    # Windows denies the open while the Core swaps in a new file
+    for pause in (0.005, 0.02, None):
+        try:
+            with path.open("rb") as stream:
+                return stream.read(131073)
+        except PermissionError:
+            if pause is None:
+                raise
+            time.sleep(pause)
+
+
 def _read_startup_record(config, process_identity, namespace):
     from doom_eap.launcher.sentinel_diagnostics import diagnostics_directory
 
@@ -1814,8 +1825,7 @@ def _read_startup_record(config, process_identity, namespace):
     directory = diagnostics_directory(config)
     if directory is None:
         raise ValueError("native diagnostics directory unavailable")
-    with (directory / f"{int(pid)}-{int(created)}.latest.json").open("rb") as stream:
-        raw = stream.read(131073)
+    raw = _read_diagnostics(directory / f"{int(pid)}-{int(created)}.latest.json")
     if len(raw) > 131072:
         raise ValueError("checkpoint diagnostics too large")
     record = json.loads(raw)
