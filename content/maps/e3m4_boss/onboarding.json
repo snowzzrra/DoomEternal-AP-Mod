@@ -103,17 +103,17 @@
       "reason": "boss-state relay preserved unchanged; not a location"
     },
     {
-      "entity": "icon_of_sin_death_target_relay_post_destruction_idle",
-      "class": "idTarget_Count",
+      "entity": "e3m4_endoflevel_transition",
+      "class": "idTarget_LevelTransition",
       "transform": [
-        793.299988,
-        -602.400024,
-        28.2000008
+        815.5,
+        -572.5,
+        31.5
       ],
       "target_chain": [],
-      "vanilla_reward": "native post-Icon terminal",
+      "vanilla_reward": "native level exit after the death cinematic",
       "decision": "include",
-      "reason": "native terminal after Icon of Sin destruction; publisher emits Mission Complete before the separate goal; map transforms bypass credits and return to the Fortress"
+      "reason": "Completing or skipping the Icon of Sin death cinematic activates this exit. The outro checkpoint relay only fires on respawn."
     }
   ],
   "vanilla_guards": {
@@ -121,10 +121,6 @@
       "cinematic light",
       "boss-state relay"
     ],
-    "required_source_edge": {
-      "from": "player_start_boss_outro",
-      "to": "icon_of_sin_death_target_relay_post_destruction_idle"
-    },
     "excluded_entities": [
       "icon_of_sin_death_light_point_1",
       "icon_arena_target_relay_7",
@@ -138,7 +134,7 @@
     "event_filename": "ap_mission_final_sin_complete.txt",
     "marker": "AP_MISSION_EVENT_FINAL_SIN_COMPLETE",
     "event_target": "ap_campaign_goal_event",
-    "owner": "icon_of_sin_death_target_relay_post_destruction_idle",
+    "owner": "e3m4_endoflevel_transition",
     "source": "vanillamaps/e3m4_boss.map",
     "runtime_map": "game/sp/e3m4_boss/e3m4_boss",
     "destination_map": "game/sp/e3m4_boss/e3m4_boss/end_game"
@@ -147,7 +143,7 @@
     "source and owner payload hashes recorded",
     "packagemapspec priority proven; lower files-array index wins",
     "native Mission Challenges and Secret Encounters absent",
-    "map transforms preserve Icon phases, checkpoints and cinematics; credits are bypassed and the terminal returns to the Fortress; runtime confirmation is pending",
+    "Verify both cinematic settings in game. Preserve Icon phases and checkpoints and return to the Fortress after the credits or their bypass.",
     "Mission Complete publishes before the separate campaign goal"
   ],
   "source_evidence": {

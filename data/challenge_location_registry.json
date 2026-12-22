@@ -1389,7 +1389,7 @@
       "order": 61,
       "signal": {
         "kind": "map_terminal",
-        "owner": "icon_of_sin_death_target_relay_post_destruction_idle",
+        "owner": "e3m4_endoflevel_transition",
         "runtime_map": "game/sp/e3m4_boss/e3m4_boss"
       },
       "strategy": "map_terminal"
