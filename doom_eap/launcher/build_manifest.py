@@ -98,6 +98,7 @@ def _load_libcrypto():
         executable_dir / "lib" / "libcrypto-3-x64.dll",
         executable_dir / "libcrypto-3-x64.dll",
         executable_dir / "libcrypto.dll",
+        "libcrypto-3.dll",
         ctypes.util.find_library("crypto"),
         "libcrypto.so.3",
         "libcrypto.so",
