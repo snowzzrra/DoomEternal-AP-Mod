@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 import time
 from zipfile import ZipFile
@@ -20,6 +21,40 @@ def entity(text, index, name):
     bounds = find_entity_block_bounds(text, name, index=index)
     assert bounds is not None, name
     return text[bounds[0]:bounds[1] + 1]
+
+
+def read_map(archive, compiler, tmp_path, map_key):
+    member = compiler.payload_manifest["maps"][map_key]["target_member"]
+    compressed = tmp_path / f"{map_key}.entities"
+    decoded = tmp_path / f"{map_key}.txt"
+    compressed.write_bytes(archive.read(member))
+    result = subprocess.run([str(compiler.decompressor), "--decompress", str(compressed), str(decoded)],
+                            capture_output=True, timeout=60)
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+    return decoded.read_text(encoding="utf-8")
+
+
+def assert_final_sin_exit(text):
+    index = entity_definition_index(text)
+
+    def actions(name, elapsed=0.0):
+        block = entity(text, index, name)
+        if 'class = "idTarget_Count";' in block:
+            delay = re.search(r"\bdelay\s*=\s*([\d.]+);", block)
+            elapsed += float(delay[1]) if delay else 0
+            for target in extract_target_names(block):
+                yield from actions(target, elapsed)
+        else:
+            yield elapsed, block
+
+    events = sorted(actions("e3m4_endoflevel_transition"))
+    assert len(events) == 3
+    (mark_at, marker), (dump_at, dump), (exit_at, transition) = events
+    assert mark_at < dump_at < exit_at
+    assert "echo AP_MISSION_EVENT_FINAL_SIN_COMPLETE;" in marker
+    assert "condump ap_mission_final_sin_complete.txt;" in dump
+    assert 'class = "idTarget_LevelTransition";' in transition
+    assert 'nextMapName = "maps/game/hub/hub.map";' in transition
 
 
 def samples(manifest):
@@ -84,15 +119,10 @@ def test_room_generation_and_compile(case, generated, compiled_room, compiler, t
         emitted = json.loads(archive.read("seed_manifest.json"))
         assert emitted["active_location_ids"] == slot["world"]["active_ids"]
         assert emitted["options"]["campaign"] == slot["connected"]["slot_data"]["campaign"]
+        if 7770414 in manifest.active_location_ids:
+            assert_final_sin_exit(read_map(archive, compiler, tmp_path, "e3m4_boss"))
         for map_key, code, relay_name, trigger_name, layer in checks:
-            member = compiler.payload_manifest["maps"][map_key]["target_member"]
-            compressed = tmp_path / f"{code}.entities"
-            decoded = tmp_path / f"{code}.txt"
-            compressed.write_bytes(archive.read(member))
-            result = subprocess.run([str(compiler.decompressor), "--decompress", str(compressed), str(decoded)],
-                                    capture_output=True, timeout=60)
-            assert result.returncode == 0, result.stderr.decode(errors="replace")
-            text = decoded.read_text(encoding="utf-8")
+            text = read_map(archive, compiler, tmp_path, map_key)
             index = entity_definition_index(text)
             assert_chain(text, index, code, relay_name, trigger_name, layer)
             if trigger_name is None:
