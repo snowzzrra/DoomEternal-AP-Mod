@@ -404,6 +404,7 @@
   "launcher.save.previous_restored": "Checkpoint anterior restaurado. O progresso após esse checkpoint pode ter sido perdido.",
   "launcher.save.recovered": "Save interrompido recuperado.",
   "launcher.save.recovering": "Recuperando checkpoint…",
+  "launcher.save.refused": "O jogo não conseguiu abrir o save desta sala. Feche o DOOM Eternal e abra de novo. Se acontecer outra vez, selecione Ajuda -> Salvar relatório de suporte.",
   "launcher.save.restart_ready": "Backup do save anterior salvo em {path}. Reconecte-se a esta sala para preparar o novo save.",
   "launcher.save.setup_failed": "Não foi possível preparar o save. Não o carregue por enquanto. Selecione Ajuda -> Salvar relatório de suporte.",
   "launcher.save.unverified": "Arquivos preservados. Não foi possível verificar um checkpoint completo: {reason}.",

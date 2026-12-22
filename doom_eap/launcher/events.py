@@ -282,7 +282,8 @@ def _session_event(context, kind, data, session) -> SessionChanged:
         confirmed=confirmed,
         blocked=state in {"process_unknown", "process_ambiguous", "process_changed",
                           "admission_refused", "save_interrupted", "recovery_blocked"},
-        recovery_state=session.get("recovery_state", "none"),
+        recovery_state="refused" if state == "admission_refused" and session.get("reason") == "save_refused"
+            else session.get("recovery_state", "none"),
         recovery_reason=session.get("recovery_reason", session.get("checkpoint_state", "")),
         new_save_available=session.get("new_save_available") is True,
         game_loading=is_game_loading(session))

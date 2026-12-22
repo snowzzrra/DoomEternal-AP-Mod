@@ -136,7 +136,8 @@ class PlayPresenter:
             self.model = replace(self.model, tone=Tone.SUCCESS if event.ok else Tone.ATTENTION)
 
     def _session(self, event: SessionChanged) -> None:
-        message = {"recovering": player_text('launcher.save', 'recovering'), "interrupted_save_recovered": player_text('launcher.save', 'recovered'),
+        message = {"refused": player_text('launcher.save', 'refused'),
+                   "recovering": player_text('launcher.save', 'recovering'), "interrupted_save_recovered": player_text('launcher.save', 'recovered'),
                    "previous_checkpoint_restored": player_text('launcher.save', 'previous_restored')}.get(event.recovery_state, "")
         if event.recovery_state == "blocked" and event.recovery_reason:
             message = checkpoint_blocked(event.recovery_reason)
@@ -165,4 +166,6 @@ class PlayPresenter:
             return player_text("launcher.play", "connecting_guidance", server=model.server)
         if model.room_connected and model.installation is InstallationState.REQUIRED:
             return player_text("launcher.play", "install_guidance")
+        if model.room_connected and model.installation is InstallationState.VERIFIED:
+            return player_text("launcher.play", "ready_guidance")
         return player_text("launcher.play", "connect_guidance")

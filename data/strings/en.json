@@ -512,6 +512,7 @@
   "launcher.save.previous_restored": "Previous checkpoint restored. Progress after that checkpoint may be lost.",
   "launcher.save.recovered": "Interrupted save recovered.",
   "launcher.save.recovering": "Recovering checkpoint…",
+  "launcher.save.refused": "The game could not open this room's save. Close DOOM Eternal and start it again. If it happens again, select Help -> SAVE SUPPORT REPORT.",
   "launcher.save.restart_ready": "Previous save backed up to {path}. Reconnect to this room to prepare the new save.",
   "launcher.save.setup_failed": "Save setup failed. Do not load the save yet. Select Help -> SAVE SUPPORT REPORT.",
   "launcher.save.unverified": "Files preserved. No complete checkpoint could be verified: {reason}.",
