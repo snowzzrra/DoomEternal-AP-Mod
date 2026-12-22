@@ -2829,7 +2829,7 @@ def _apply_runtime_map_correctives_bounds(text):
 
     text = append_target_to_named_entity(
         text,
-        "slayergate_target_relay_destroy_nest",
+        "slayergate_target_relay_slayergate_4_combat_end",
         "AP_CHECK_SLAYERGATE_PROGRESS_SUPPORT_RUNE_MCITY",
     )
 
@@ -2878,7 +2878,7 @@ def apply_runtime_map_correctives(text: str, map_key: str) -> str:
 
         text = append_target_to_named_entity(
             text,
-            "slayer_gate_target_relay_slayergate_3_chest_activate1",
+            "slayer_gate_target_relay_slayergate_4_combat_end1",
             "AP_CHECK_SLAYER_GATE_PROGRESS_SUPPORT_RUNE_1",
         )
 
