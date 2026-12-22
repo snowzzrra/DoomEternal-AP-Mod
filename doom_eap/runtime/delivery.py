@@ -1137,17 +1137,18 @@ class RoomDelivery:
         ownership = ownership_from_ledger(receipts, self.bridge.receipt_session.resolved_starting_ownership, live_receipt_indices=live)
         effective = self.bridge.items.effective_delivery_ownership(receipts)
         ownership = replace(ownership, reconciliation_item_ids=tuple(i for i in effective.reconciliation_item_ids
-                                                                     if i in self.definitions and not self._gate_checked(i)),
+                                                                     if i in self.definitions and not self._gate_completed(i)),
                             blood_punch_upgrades=effective.blood_punch_upgrades,
                             acquisitions=tuple(a for a in ownership.acquisitions if a.item_id in self.definitions))
         return receipts, ownership
 
-    def _gate_checked(self, item):
+    def _gate_completed(self, item):
         if item not in GATE_KEY_TO_MAP:
             return False
         from doom_eap.runtime.bridge_config import SLAYER_GATE_COMPLETIONS
         title = STAGES[GATE_KEY_TO_MAP[item]]["name"]
-        return SLAYER_GATE_COMPLETIONS.get(title) in self.bridge.checked_locations
+        # the server can check a gate the player still has to beat
+        return SLAYER_GATE_COMPLETIONS.get(title) in self.bridge.session_state.get("physical_slayer_gates", ())
 
     async def _snapshot(self, context, evidence):
         scope = self.coordinator._evidence_scope(self.coordinator.context, self.namespace)
@@ -1301,7 +1302,7 @@ class RoomDelivery:
         return tuple(obligations)
 
     async def _obligation_applies(self, epoch, row, value, contexts):
-        visit_only = (value.item_id in GATE_KEY_TO_MAP and value.state is CommandState.CONFIRMED
+        visit_only = (value.item_id in GATE_KEY_TO_MAP and value.state in TERMINAL
                       and not (self.restart_visit and value.item_id == self.restart_visit[0]))
         projected_mastery = value.item_id in MASTERY_BASE_MODS and value.state is CommandState.CONFIRMED
         if epoch is None and not (visit_only or projected_mastery):
@@ -1320,7 +1321,7 @@ class RoomDelivery:
         commands, local_sources = compiler.compile(plan, selected=selected, hook_authorized=hook_authorized,
                                                    hook_retry=_hook_retry(compiler.context, rows))
         commands = restore_confirmed(commands, rows)
-        commands = _link_restoration(commands, _stale_gate_keys(rows) | replacements)
+        commands = _link_restoration(commands, _undelivered_gate_keys(rows) | replacements)
         commands = await self._unpaid_capacity(commands)
         self.planned_ids = tuple(c.command_id for c in commands)
         batteries = await self._store_plan(commands, local_sources)
@@ -1643,7 +1644,7 @@ class RoomDelivery:
             return False
         if plan.effect_key.startswith(GATE_KEY_PREFIXES):
             item, _ = effect_identity(plan)
-            return self._gate_checked(item) or not observation.is_proven_missing(item)
+            return self._gate_completed(item) or not observation.is_proven_missing(item)
         return plan.effect_key.startswith(f"{MEAT_HOOK}:") and not observation.is_owned(SUPER_SHOTGUN)
 
     async def _execution_row(self, command, existing, local_sources):
@@ -1971,10 +1972,11 @@ def _core_loss_candidate(row, superseded):
     return True
 
 
-def _stale_gate_keys(rows):
+def _undelivered_gate_keys(rows):
     superseded = {row.plan.supersedes_id for row in rows}
     return {row.plan.command_id: row.plan.effect_key for row in rows
-            if row.state is CommandState.STALE and row.plan.required and row.plan.effect_key.startswith(GATE_KEY_PREFIXES)
+            if row.state in TERMINAL - {CommandState.CONFIRMED} and row.plan.required
+            and row.plan.effect_key.startswith(GATE_KEY_PREFIXES)
             and row.plan.command_id not in superseded and not row.plan.realization_key.startswith("restart:")}
 
 
