@@ -85,6 +85,17 @@ def _create_windows_directory(path, sid):
         free(name)
 
 
+def _own_windows_file(path):
+    # an elevated process creates files owned by the Administrators group
+    api = ctypes.windll.advapi32
+    descriptor = ctypes.create_string_buffer(64)
+    sid = ctypes.c_void_p.from_buffer(_user_token())
+    if not (api.InitializeSecurityDescriptor(descriptor, 1)
+            and api.SetSecurityDescriptorOwner(descriptor, sid, 0)
+            and api.SetFileSecurityW(str(path), 1, descriptor)):
+        raise ctypes.WinError()
+
+
 class _SecurityAttributes(ctypes.Structure):
     _fields_: ClassVar[list] = [("length", ctypes.c_ulong), ("descriptor", ctypes.c_void_p), ("inherit", ctypes.c_int)]
 
@@ -162,6 +173,8 @@ def _file(path, *, create=False, exclusive=False):
             _private(path, stat.S_ISREG, 0o600)
     fd = os.open(path, flags, 0o600)
     with os.fdopen(fd, "r+b" if create else "rb") as stream:
+        if create and os.name == "nt":
+            _own_windows_file(path)
         info = _private(path, stat.S_ISREG, 0o600)
         if info.st_nlink != 1 or not os.path.samestat(info, os.fstat(fd)):
             raise PermissionError("Unexpected Sentinel file identity")
