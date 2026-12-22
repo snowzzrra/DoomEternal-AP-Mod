@@ -656,6 +656,7 @@
   "launcher.ui.save_player_file_5b2a83": "Salvar arquivo de jogador",
   "launcher.ui.save_setup_failed": "FALHA NA PREPARAÇÃO DO SAVE",
   "launcher.ui.save_support_report": "Salvar relatório de suporte",
+  "launcher.ui.saving_support_report": "Salvando o relatório de suporte…",
   "launcher.ui.saved_to": "Salvo em:",
   "launcher.ui.select_all": "Selecionar tudo",
   "launcher.ui.select_check_setup_to_collect_details": "Selecione Verificar instalação para coletar detalhes.",

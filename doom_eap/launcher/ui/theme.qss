@@ -106,3 +106,5 @@ QWidget#stepper QPushButton { min-height:34px; max-height:34px; }
 QWidget#compactStepper QSpinBox { min-height:26px; max-height:26px; border-left:0; border-right:0; padding:0; font-size:9pt; }
 QWidget#compactStepper QSpinBox[keyboardFocus="true"] { min-height:24px; max-height:24px; }
 QWidget#compactStepper QPushButton { min-height:26px; max-height:26px; font-size:9pt; }
+QProgressBar { background:@line@; border:0; }
+QProgressBar::chunk { background:@accent@; }

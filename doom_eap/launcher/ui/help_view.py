@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
+    QProgressBar,
     QScrollArea,
     QVBoxLayout,
     QWidget,
@@ -67,6 +68,12 @@ class HelpView(QScrollArea):
         hint = "" if model.can_fix else player_text("launcher.help", "check_first")
         self.fix_button.setToolTip(readable_tooltip(hint))
 
+    def show_report_status(self, message, *, busy=False):
+        self.report_button.setEnabled(not busy)
+        self.report_status.setText(message)
+        self.report_status.setVisible(bool(message))
+        self.report_progress.setVisible(busy)
+
     def _button(self, label, action, kind="secondary"):
         button = QPushButton(label)
         button.setObjectName(kind)
@@ -103,12 +110,24 @@ class HelpView(QScrollArea):
         layout.addSpacing(12)
         reports = QHBoxLayout()
         reports.setSpacing(12)
-        reports.addWidget(self._button(player_text('launcher.ui', 'save_support_report'), ActionId.SAVE_REPORT))
+        self.report_button = self._button(player_text('launcher.ui', 'save_support_report'), ActionId.SAVE_REPORT)
+        reports.addWidget(self.report_button)
         reports.addWidget(self._button(player_text('launcher.ui', 'open_github_issue'), ActionId.OPEN_ISSUE, 'link'))
         reports.addStretch()
         sections = QVBoxLayout()
         sections.setSpacing(24)
         sections.addLayout(reports)
+        self.report_status = self._label("")
+        self.report_progress = QProgressBar()
+        self.report_progress.setRange(0, 0)
+        self.report_progress.setTextVisible(False)
+        self.report_progress.setFixedSize(320, 4)
+        activity = QVBoxLayout()
+        activity.setSpacing(8)
+        activity.addWidget(self.report_status)
+        activity.addWidget(self.report_progress)
+        sections.addLayout(activity)
+        self.show_report_status("")
         sections.addWidget(session_card)
         log = session_log.findChild(QPlainTextEdit)
         session_log.setVisible(not log.document().isEmpty())

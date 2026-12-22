@@ -1681,6 +1681,7 @@ class LauncherController:
                 self._setup_event("support_bundle_started", job.event({"queue_wait_ms": round((time.monotonic() - requested) * 1000)}))
                 self.create_support_bundle(destination, logs=logs, job=job)
             except LauncherWorkCancelled:
+                self.emit("support_bundle_cancelled")
                 raise
             except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
                 self._setup_event("support_bundle_failed", job.event({"message": str(error)}))

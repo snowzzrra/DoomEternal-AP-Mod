@@ -1108,9 +1108,10 @@ class LauncherUI(QMainWindow):
             self._append_log('Report draft: {value_0}'.format(value_0=f'{error}'))
 
     def _save_support_bundle(self) -> None:
-        self.controller.request_support_bundle(
+        if self.controller.request_support_bundle(
             Path.home() / 'DOOM-Eternal-Archipelago-support.zip', logs=list(self._support_log),
-        )
+        ):
+            self.help_view.show_report_status(player_text("launcher.ui", "saving_support_report"), busy=True)
 
     def _preview_repairs(self) -> None:
         if self._setup_state in {"package_failed", "package_incompatible"}:
@@ -1338,6 +1339,7 @@ class LauncherUI(QMainWindow):
         'deathlink_progress': '_on_deathlink_progress',
         'core_update_status': '_on_core_update_status', 'core_runtime_selected': '_on_core_update_status',
         'support_bundle_ready': '_on_support_bundle_ready', 'support_bundle_failed': '_on_support_bundle_failed',
+        'support_bundle_cancelled': '_on_support_bundle_cancelled',
         'problem_report_ready': '_on_problem_report_ready', 'ap_backup_result': '_on_ap_backup_result',
         'ap_save_inspection': '_on_ap_save_inspection', 'ap_save_error': '_on_ap_save_error',
         'problem_report_submitted': '_on_problem_report_submitted', 'problem_report_retry': '_on_problem_report_retry',
@@ -2006,13 +2008,16 @@ class LauncherUI(QMainWindow):
         return
 
     def _on_support_bundle_ready(self, event):
-        self.help_view.doctor_action.setText(
+        self.help_view.show_report_status(
             player_text("launcher.ui", "support_report_saved_value_0", value_0=f"{event.get('path', '')}")
         )
         return
 
     def _on_support_bundle_failed(self, event):
-        self.help_view.doctor_action.setText(self._operation_failure("report", event))
+        self.help_view.show_report_status(self._operation_failure("report", event))
+
+    def _on_support_bundle_cancelled(self, event):
+        self.help_view.show_report_status("")
 
     def _on_problem_report_ready(self, event):
         self._present_problem_report(event)

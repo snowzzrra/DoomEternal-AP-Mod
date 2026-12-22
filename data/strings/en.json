@@ -764,6 +764,7 @@
   "launcher.ui.save_player_file_5b2a83": "Save player file",
   "launcher.ui.save_setup_failed": "SAVE SETUP FAILED",
   "launcher.ui.save_support_report": "Save support report",
+  "launcher.ui.saving_support_report": "Saving the support report…",
   "launcher.ui.saved_to": "Saved to:",
   "launcher.ui.select_all": "Select all",
   "launcher.ui.select_check_setup_to_collect_details": "Select Check Setup to collect details.",
