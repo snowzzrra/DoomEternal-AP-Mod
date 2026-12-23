@@ -1,20 +1,20 @@
 {
   "base_mod": {
-    "sha256": "9bbe964b836553eed4fbf36d5b31bb4bb32f5999ea049bb991f47263cf329fca",
-    "size": 13996933
+    "sha256": "142a33488837320b14220f37302a5d8e5e237c0906138d5be5f27268f22a028e",
+    "size": 13996831
   },
   "compiler_input_byte_contract": "first_party_utf8_lf_v1",
   "inputs_count": 436,
   "release_version": "0.8.1",
   "room_payload_manifest": {
-    "sha256": "490f00509f62f76977e618e9bf8d18ac32cdc08086fdf2310a25ba203ac3848c",
+    "sha256": "b15060ca8d1f8a6804d77ab1bab079c4c9e680eddc147802df01786137171987",
     "size": 30786
   },
   "room_payloads": {
     "sha256": "d705e0ffcd6445e4c32b150cd3094276df07f62a008e682085364408a5f913ad",
     "size": 18714002
   },
-  "room_resource_input_fingerprint": "5b36d35d48e7109e2158ff98a217f111c5aaaf08b164bb03b3cfe028b4a67b5b",
+  "room_resource_input_fingerprint": "dc76fd4fe323be89f6fc446007049bf1bbb3cd2feeab689d23d366df01eba927",
   "schema_version": 1,
   "source_hashes": {
     "content/catalog/actorpopulation/default_iconofsin-282d6be564ae.decl": "77c53e5b6b92d5f242bc219957fab4860f6d7e57ddba35e0d202350859ad1903",
@@ -427,7 +427,7 @@
     "tools/decls/rune_slot_builder.py": "63f4f1f5ca43ab2f7ade6ef5ab93a3fc3ba96f6cf8046ddc9a8472de0912e943",
     "tools/decls/weapon_stripping_builder.py": "e541a8c3af419bb37f3844542e6db0f8ca68149d753140738abb1d0b755c2997",
     "tools/maps/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "tools/maps/ap_map_generator.py": "4c5bb0f0a6109752f4a5d6d654b5d2ddec81e43b9cf05129755876e28e8f4297",
+    "tools/maps/ap_map_generator.py": "4659b41c29fa70ea99f14404b01aeae198693e114acf810951bf2e4c70b9a6d0",
     "tools/maps/arena_checks.py": "6db81ac8d433f32891f27d3db632103eaf6726322f7987dc54d35de07fc2ade0",
     "tools/maps/automap_baseline_guard.py": "726099b4427a47f7017f9bb9294f00bf5fe51c1456a30453f16d0a8c46d07043",
     "tools/maps/automap_native_decl_builder.py": "885e6d23b863e13e8ae9624c457c5b7e7cd18f4e6e558bf1271440aeaf1342f6",
@@ -459,15 +459,15 @@
       "base_commit_sha": "6680f81bbfd9b7410c4579a33372e6b9fad330e4",
       "source_state": {
         "byte_contract": "exact_file_bytes",
-        "fingerprint": "8e53d6f1e8b075ccdccda595b7d6960ca6423277989347960409a51378868366",
+        "fingerprint": "e749820d76f73bf67e440603e1d1998ab497b28ce53c01b1d8322c9733ad3d0c",
         "kind": "working_tree_snapshot"
       }
     },
     "mod": {
-      "base_commit_sha": "e483f075f213a97736b48c78624e86cb9efec91e",
+      "base_commit_sha": "1e67032a528c94167aef4167d88120fc2b978926",
       "source_state": {
         "byte_contract": "exact_file_bytes",
-        "fingerprint": "54f2bb68ba0afebdf5c0fd3be1de66d94c26a53897175f761c7f859dcb210ae8",
+        "fingerprint": "6212810b4a2a4e0308cf687ba5141aaa1d95683a88f5c89436f0216a0b5f2a3c",
         "kind": "working_tree_snapshot"
       }
     }
