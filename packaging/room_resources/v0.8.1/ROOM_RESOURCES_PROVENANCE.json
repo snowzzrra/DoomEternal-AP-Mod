@@ -14,7 +14,7 @@
     "sha256": "d705e0ffcd6445e4c32b150cd3094276df07f62a008e682085364408a5f913ad",
     "size": 18714002
   },
-  "room_resource_input_fingerprint": "dc76fd4fe323be89f6fc446007049bf1bbb3cd2feeab689d23d366df01eba927",
+  "room_resource_input_fingerprint": "50922b06a37c51a8dec8be9f78099537ef1b1e8d5ebc39ea748206d5684666d1",
   "schema_version": 1,
   "source_hashes": {
     "content/catalog/actorpopulation/default_iconofsin-282d6be564ae.decl": "77c53e5b6b92d5f242bc219957fab4860f6d7e57ddba35e0d202350859ad1903",
@@ -118,7 +118,7 @@
     "content/maps/e3m4_boss/assets.json": "d5a5b17e739d51433f329a87e994b4778a2f552f73c8f591b38354a8618711c5",
     "content/maps/e3m4_boss/descriptor.json": "1f26cf43e97b5adcf7e5390e775c5717d079744b735294a5e9ec86fd5ed7735b",
     "content/maps/e3m4_boss/locations.json": "855a9ff25daafe6a9a9ba79060e3de8731433483ef04d17346541ba6ba9566f1",
-    "content/maps/e3m4_boss/onboarding.json": "019d5b315d881e2f3ca640fed5e448aba296e90c5acc664c7c29c4b8f3034b19",
+    "content/maps/e3m4_boss/onboarding.json": "c3472649b2de0dc7d9c73e9cc956b8966131f0bed8d83bf4be678880aaa4b556",
     "content/maps/e3m4_boss/publishers.json": "f03dae47ff7e57cf939bc6da17a43ba95d4c206105896ae594f56c245df04f82",
     "content/maps/e3m4_boss/runtime.json": "9c589d260016dbaae5c9b9b2a5d69a26d358f80908b570d04a8983d617ae1bdc",
     "content/maps/e4m1_rig/assets.json": "d5a5b17e739d51433f329a87e994b4778a2f552f73c8f591b38354a8618711c5",
@@ -174,7 +174,7 @@
     "data/automap_native_decl_sources/e1m1_intro/generated/decls/propitem/propitem/collectible/default.decl": "3a7b87f0a274863538a142d0708353b796b4f6b18bdc10f904e9990e8f9469fa",
     "data/automap_native_decl_sources/e1m1_intro/generated/decls/propitem/propitem/collectible/toys/default.decl": "e571e82a3059d05d734a78bf5320b4f0ac0360b22ad921d57282536b88743fe5",
     "data/automap_native_decl_sources/e1m1_intro/generated/decls/propitem/propitem/collectible/toys/doom_slayer.decl": "1c221458498ddde1df81ab8cf50a24d5c4d3671fd1227a819bd696cd5881230b",
-    "data/campaign_goal_contract.json": "f9d7e551830614f09ab482e2fa1320339548a7231083bb88b686554312f74f21",
+    "data/campaign_goal_contract.json": "a8a2d80ef81ce317440637b63c77050731fe6649c519329a33f35b41048aea64",
     "data/campaign_sources/blood_punch_ai_charge_rate.decl": "af4d4439dba8d55bee27a51cf9c967729bd296a7aacf2541b3d054ab927fceeb",
     "data/campaign_sources/blood_punch_area_of_effect.decl": "9903dd723f785f44bb794a9a8d4b88de6cf08368fbe850d9ddd600e9b61331cf",
     "data/campaign_sources/blood_punch_max_charges.decl": "dd40730279ab161d7133a0c21899205dbb8ceba0b60af1ca32ef4244d4b50e6b",
@@ -190,7 +190,7 @@
     "data/campaign_stages.json": "7e496ff35d663a436f908025245e053db2155b1d57efbdb4ec889c1cc7e4b754",
     "data/challenge_location_registry.json": "8b00e6a40246f923acd8f0c5cd63e525f3db374add13f75d5395cd6e1dd6395e",
     "data/checked_location_visuals.json": "c295da0b7b40e4c5d720c952c950afe7baa12dca814ffff1a8bd79a9d14a1903",
-    "data/content_identity.json": "f6fa67d1253b71a2792476e32c7ad0077ae02f1df2fe904b58132253fe35d38b",
+    "data/content_identity.json": "72d01e984ce2d9d7273a0c9126e06ffb2f47580f3eceb91a48be0a9ebc88835b",
     "data/contextual_location_names.json": "d94cb728d64d006d32af93e4600685b6b4b32c96766fba97fc78e495c36ce6a3",
     "data/devinv_sources/tag/e4m1_rig.decl": "bddcb02c136895c470bbd88a03216086a2e00406bd6fe1d80f347d7f0a797660",
     "data/devinv_sources/tag/e4m2_swamp.decl": "843cdf89f2a48936f7b40ba4bf3ec90a4d73da8368de373d769145cdfa491094",
@@ -222,9 +222,9 @@
     "data/scripted_location_contracts.json": "9c29f77d5267fd9be3718b05acc7078ec8f7f55019cf5f38c6f4b5f01c791ef2",
     "data/snapshots/ice_logic_decl_patch.json": "930096474b7e67c4011575c4e04d47ee8607adb09c8f7dc99113b4df69db5fb8",
     "data/start_inventory_catalog.json": "3feb6d6c4706c34d4309f0fcaf6edcac53d691cebed65ec3338aab64287049bb",
-    "data/strings/en.json": "b47cbcc535966c0fe63d40f5121ae7f4615f90697dabe92c2cd74a959ea2b121",
+    "data/strings/en.json": "a31ab87deadc4a3a4e80875efcd3e217fe7f790bb31d7686dec7cce4c2c1dd19",
     "data/strings/languages.json": "554056781083fe115c1d914862a460a0504e2c38063e6ecbc62d99eee709bbca",
-    "data/strings/pt-BR.json": "d1b7ebd3217766965167850afcea8c4fbcca87a0ba8339df1b0ac3dc4ccfb1fe",
+    "data/strings/pt-BR.json": "fff8af058de25dd393e75ad6122e04b7336e1a40152fff7950b34e51e680e043",
     "doom_eap/content/__init__.py": "b8dbf0cbfa7f820a23cbfb4f86902a7bacf21ed8ec714ccafd76391caff5c77a",
     "doom_eap/content/arena_checks.py": "b3150faa20f9eb6870488915d25cfcbb8221235994648ccb06ad69836482f20a",
     "doom_eap/content/automap_visual_registry.py": "2aa7167dab3502763f45dbeb3a4ac0fb242fa43561f422535ac45388695865e1",
@@ -242,14 +242,14 @@
     "doom_eap/content/map_registry.py": "5d110361b306e4303251592c985f5b0bd1cb511422d26546a500b82927dfd3fb",
     "doom_eap/content/master_levels.py": "586d1e3456e4e7042887434b6d1cf5ed69f9ec41240441bca1bcef2d05b1e01b",
     "doom_eap/content/mastery_requirements.py": "fa209951211b53b9069c5a76a1168738ca81375fad644ebfd7975a6dc8af8779",
-    "doom_eap/content/native_enemy_balance.py": "5a80d623b1f4253cf5bd5e8392ca2fe73cc67fe40a708df7f1a4faf02cf73f39",
+    "doom_eap/content/native_enemy_balance.py": "412a1a06132c9f57edd17e3e91d72ebc320a8cae70e652bdeb016eba692f2e2f",
     "doom_eap/content/native_enemy_catalog.json": "1c7dbe7fd31e65a89f97b066b16051baf6f0a464fdf6bd996e7880ec0d7b369b",
     "doom_eap/content/native_enemy_plan.py": "10c7425d9284353342ce4c9041606b573e5edfd790be97236faa2e9f39a89d3d",
     "doom_eap/content/native_enemy_safety.py": "4802020c8aaee870019800c84a7b361e7ca78545d6be99f83bec2eb375744dfa",
     "doom_eap/content/option_text.py": "a5e979bc11e67414bca549eaddf5ba8c947293205f211cdd120ef5e22ecb6084",
     "doom_eap/content/options_foundation.py": "f3758d185208877aba5612cefa002d906f4d5eaab07b28c7d6d77a39fe572ab0",
     "doom_eap/content/physical_options.py": "7a1405263a26cd966d9ca78628bef2ca0ffb3b926089c5ef891ea449de051716",
-    "doom_eap/content/projection_manifest.json": "1500d4e23efaf28385ebb6baba36ba9f00d05868c3d4ab8acdab7b1dd4cf10e6",
+    "doom_eap/content/projection_manifest.json": "f432370eb07878127ed14f00d6854578d49d6c659e3290cef79d4e269de44c1c",
     "doom_eap/content/recipe_codec.py": "cd8e7a236e1a95a3f40b49a438d1ee0d24bdc72fae3f24ff88ac4486b93c7d50",
     "doom_eap/content/secret_encounter_timers.json": "376397784d5378a6d2c1f1578e4a1999230c20f87c1ff7ba00e4f7c428bd0806",
     "doom_eap/content/slot_catalog.json": "0782f9baf22c985e664d77aae6579006aced63e15f03afab637b9cf6c5f97200",
@@ -459,15 +459,15 @@
       "base_commit_sha": "6680f81bbfd9b7410c4579a33372e6b9fad330e4",
       "source_state": {
         "byte_contract": "exact_file_bytes",
-        "fingerprint": "e749820d76f73bf67e440603e1d1998ab497b28ce53c01b1d8322c9733ad3d0c",
+        "fingerprint": "ab13c8b04d6bf2813dd4f4d67373a610f820b6f515a8fffceb315c17e502a0f5",
         "kind": "working_tree_snapshot"
       }
     },
     "mod": {
-      "base_commit_sha": "1e67032a528c94167aef4167d88120fc2b978926",
+      "base_commit_sha": "a9a1feaa67c3549ecef116b08035a614751e3506",
       "source_state": {
         "byte_contract": "exact_file_bytes",
-        "fingerprint": "6212810b4a2a4e0308cf687ba5141aaa1d95683a88f5c89436f0216a0b5f2a3c",
+        "fingerprint": "b3989e8fae0259d0c176207fc86f6591e65ab1ccb4ccfc517f88814886a6c6da",
         "kind": "working_tree_snapshot"
       }
     }
