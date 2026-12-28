@@ -35,12 +35,12 @@ class InstallPhase(str, Enum):
 class InstallationRecoveryRequired(RuntimeError):
     code = "installation_recovery_required"
 
-    def __init__(self, reason: str, *, reason_code: str):
+    def __init__(self, reason: str, *, reason_code: str, player_message: str | None = None):
         if reason_code in {"game_files_changed", "installer_unconfirmed", "setup_record_damaged"}:
             message = player_text('launcher.setup', 'reason_' + reason_code)
         else:
             message = player_text('launcher.setup', 'reason_safety_check_failed', code=reason_code)
-        super().__init__(player_text('launcher.setup', 'protection_reason', reason=message))
+        super().__init__(player_message or player_text('launcher.setup', 'protection_reason', reason=message))
         self.details = {"recovery_required": True, "recovery_error": reason, "recovery_code": reason_code}
 
 

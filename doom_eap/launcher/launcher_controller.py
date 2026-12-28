@@ -63,6 +63,7 @@ from .launcher_integration import (
     RoomSetupCoordinator,
     installed_package_issue_payload,
     setup_failure_payload,
+    specific_setup_failure_message,
 )
 from .launcher_interactions import LauncherInteractions
 from .launcher_native_health import connection_health, doom_base_dir_from_config
@@ -190,6 +191,7 @@ class LauncherController:
         self._retry_on_close = None
         self._items_status = {}
         self._last_ap_session_status = None
+        self._last_spent_control = None
         self._observed_room_processes = set()
         self._warned_early_processes = set()
         self.last_operation_failure = None
@@ -1104,7 +1106,7 @@ class LauncherController:
         for key in (
             'endpoint', 'slot', 'seed_name', 'state', 'code', 'reason', 'message', 'raw_message', 'technical_message',
             'failure_domain', 'recovery_action', 'category', 'attempt_id', 'reason_codes', 'meathook_ok',
-            'meathook_status', 'meathook_message', 'native_state',
+            'meathook_status', 'meathook_message', 'native_state', 'recovery_reason', 'spent_control',
         ):
             if key in event and event[key] not in (None, ""):
                 fields.append(f"{key}={event[key]}")
@@ -1457,7 +1459,7 @@ class LauncherController:
 
     def _observe_game_lifecycle(self, current_running, status):
         semantic = (current_running, status.get("state"), status.get("pid"), status.get("namespace_id"),
-                    status.get("process_created"), status.get("reason"),
+                    status.get("process_created"), status.get("reason"), status.get("spent_control"),
                     status.get("admission", {}).get("instance_id"), status.get("ready"),
                     status.get("recovery_state"), status.get("resume_verified"), status.get("recovery_reason"))
         changed = semantic != self._last_ap_session_status
@@ -1466,9 +1468,12 @@ class LauncherController:
             self.emit("process_state_changed", running=current_running)
             self.emit("ap_session_status", **status)
         if current_running is False and status.get("state") in {"game_exited", "not_prepared"}:
-            self._prepare_after_exit(changed and status["state"] == "game_exited")
+            self._prepare_after_exit(changed and status["state"] == "game_exited", status.get("spent_control"))
 
-    def _prepare_after_exit(self, exited):
+    def _prepare_after_exit(self, exited, spent_control=None):
+        if spent_control:
+            exited = spent_control != self._last_spent_control
+            self._last_spent_control = spent_control
         if not exited and self._retry_on_close is None:
             return
         with self._lifecycle_lock:
@@ -1655,7 +1660,8 @@ class LauncherController:
         except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
             self._setup_event(
                 'integration_repair_result' if integration_only else 'ui_repair_result',
-                job.event({'message': 'Repair error: {value_0}'.format(value_0=f'{error}'), 'success': False}),
+                job.event({'message': 'Repair error: {value_0}'.format(value_0=f'{error}'), 'success': False,
+                           'user_message': specific_setup_failure_message(error)}),
             )
 
     def request_repair(self, action_key: str, *, integration_only: bool = False, generation: int | None = None) -> bool:

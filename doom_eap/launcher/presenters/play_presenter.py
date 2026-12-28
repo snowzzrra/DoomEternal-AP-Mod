@@ -21,9 +21,46 @@ from ..events import (
     Tone,
 )
 from ..setup_progress import SetupAction, SetupProgress, SetupProgressView
-from ..ui.strings import (
-    checkpoint_blocked,
-)
+
+
+def _refusal_key(reason):
+    if reason in {
+        "recovery_external_payload_change", "recovery_target_extra_payload_conflict",
+        "recovery_auxiliary_pair_incomplete", "recovery_selection_changed", "remote_unknown_payload",
+    }:
+        return "files_changed"
+    if reason in {
+        "recovery_concurrent_target_change", "remote_changed_during_read", "remote_size_mismatch",
+        "remote_cache_size_mismatch", "remote_cache_entry_missing", "remote_sdk_entry_missing",
+        "remote_missing", "remote_size_unavailable", "remote_short_read", "remote_scan_deadline",
+        "remote_payload_deadline", "remote_directory_unavailable", "remote_read_failed",
+    }:
+        return "steam_sync"
+    if reason in {
+        "invalid", "recovery_archive_verification_failed", "recovery_previous_archive_verification_failed",
+        "recovery_archive_checkpoint_mismatch", "remote_parse_error", "remote_empty_payload",
+    }:
+        return "checkpoint_damaged"
+    return "refused"
+
+
+def _session_message(event):
+    if event.mod_not_started:
+        return player_text("launcher.save", "mod_not_started")
+    if event.recovery_state in {"refused", "blocked"}:
+        return player_text("launcher.save", _refusal_key(event.recovery_reason))
+    if event.recovery_state == "recovering":
+        return player_text("launcher.save", "recovering")
+    key = {"interrupted_save_recovered": "recovered",
+           "previous_checkpoint_restored": "previous_restored"}.get(event.recovery_state)
+    if event.confirmed and event.recovery_reason == "recovery_native_payload_verified":
+        key = "previous_restored"
+    if not key:
+        return ""
+    message = player_text("launcher.save", key)
+    if event.files_preserved:
+        message += " " + player_text("launcher.save", "copy_kept")
+    return message
 
 
 @dataclass(frozen=True)
@@ -136,11 +173,7 @@ class PlayPresenter:
             self.model = replace(self.model, tone=Tone.SUCCESS if event.ok else Tone.ATTENTION)
 
     def _session(self, event: SessionChanged) -> None:
-        message = {"refused": player_text('launcher.save', 'refused'),
-                   "recovering": player_text('launcher.save', 'recovering'), "interrupted_save_recovered": player_text('launcher.save', 'recovered'),
-                   "previous_checkpoint_restored": player_text('launcher.save', 'previous_restored')}.get(event.recovery_state, "")
-        if event.recovery_state == "blocked" and event.recovery_reason:
-            message = checkpoint_blocked(event.recovery_reason)
+        message = _session_message(event)
         self.model = replace(self.model, session_prepared=event.prepared, game_confirmed=event.confirmed,
                              game_loading=event.game_loading,
                              tone=Tone.ATTENTION if event.blocked else self.model.tone,
@@ -158,6 +191,8 @@ class PlayPresenter:
 
     @staticmethod
     def guidance(model):
+        if model.recovery_message:
+            return model.recovery_message
         if model.game_confirmed or model.game_loading:
             return ""
         if model.ready_to_play:

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import csv
+import io
 import os
 import shutil
 import signal
 import subprocess
+import time
 import zipfile
 from collections.abc import Callable, Sequence
 from enum import Enum
@@ -31,7 +33,7 @@ def injector_state(evidence):
     try:
         if injector_processes(evidence):
             return InjectorState.RUNNING
-    except (OSError, subprocess.SubprocessError, KeyError, ValueError):
+    except (OSError, subprocess.SubprocessError, KeyError, ValueError, csv.Error):
         return InjectorState.UNKNOWN
     result = evidence.get("injector_outcome", {}).get("adapter", {})
     if result.get("returncode") is None or result.get("details", {}).get("recovery_required"):
@@ -57,22 +59,37 @@ def _record_command(journal, command):
         journal.save()
 
 
-def injector_processes(evidence, *, process_list=None):
-    if process_list is None:
-        process_list = _read_processes()
+def _injector_names(evidence):
     tool = Path(evidence.get("tool", {}).get("path", "")).name.casefold()
     names = {Path(name).name.casefold() for name in launcher_injector.WINDOWS_INJECTOR_REQUIRED_MEMBERS}
-    names.update({tool, "injectorshell", "eternalmodinjector", "eternalmodinjector.exe"})
+    names.update({tool, "injectorshell", "eternalmodinjector", "eternalmodinjector.exe",
+                  "eternalmodinjectorshell.sh"})
     names.update(Path(name).stem for name in tuple(names))
-    parents = {str(evidence.get("injector_pid", ""))}
+    names.discard("")
+    if os.name != "nt":
+        # Linux can truncate the executable name in the process table
+        names.update(name[:15] for name in tuple(names))
+    return names
+
+
+def injector_processes(evidence, *, process_list=None, known_pids=()):
+    if process_list is None:
+        process_list = _read_processes()
+    names = _injector_names(evidence)
+    parents = set(known_pids)
+    if evidence.get("injector_pid"):
+        parents.add(str(evidence["injector_pid"]))
     parents.update(str(process["pid"]) for process in process_list if _injector_process(process, evidence, names))
     active = _injector_descendants(process_list, parents)
     return tuple(process for process in process_list if str(process["pid"]) in active)
 
 
 def _injector_process(process, evidence, names):
+    name = process["name"].casefold()
+    if name == "cmd.exe" and "eternalmodinjector.bat" in (process.get("command_line") or "").casefold():
+        return True
     group = evidence.get("injector_group")
-    return process["name"].casefold() in names or (group is not None and process.get("group_id") == str(group))
+    return name in names or (group is not None and process.get("group_id") == str(group))
 
 
 def _injector_descendants(processes, parents):
@@ -83,13 +100,18 @@ def _injector_descendants(processes, parents):
         parents.update(children)
 
 
-def _read_processes():
+def _read_processes(*, timeout=10):
     if os.name == "nt":
         command = (
             "powershell.exe",
             "-NoProfile",
+            "-NonInteractive",
             "-Command",
-            'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name | ConvertTo-Csv -NoTypeInformation',
+            "$ErrorActionPreference = 'Stop'; "
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(); "
+            "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,"
+            "@{Name='CommandLine';Expression={if ($_.Name -eq 'cmd.exe') { $_.CommandLine }}} "
+            "| ConvertTo-Csv -NoTypeInformation",
         )
     else:
         command = ("ps", "-eo", "pid=,ppid=,pgid=,comm=")
@@ -97,18 +119,30 @@ def _read_processes():
         command,
         capture_output=True,
         text=True,
-        timeout=10,
+        encoding="utf-8" if os.name == "nt" else None,
+        timeout=timeout,
         check=True,
         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
     )
     if not completed.stdout.strip():
         raise ValueError('empty injector process inspection')
     if os.name == "nt":
-        return [
-            {"pid": row["ProcessId"], "parent_pid": row["ParentProcessId"], "name": row["Name"]}
-            for row in csv.DictReader(completed.stdout.splitlines())
-        ]
+        return _windows_processes(completed.stdout)
     return [_process_row(line) for line in completed.stdout.splitlines()]
+
+
+def _windows_processes(output):
+    rows = []
+    for row in csv.DictReader(io.StringIO(output), strict=True):
+        pid = row["ProcessId"] or ""
+        parent = row["ParentProcessId"] or ""
+        if not pid.isdecimal() or not parent.isdecimal() or not row["Name"]:
+            raise ValueError("incomplete injector process inspection")
+        rows.append({"pid": pid, "parent_pid": parent, "name": row["Name"],
+                     "command_line": row["CommandLine"] or ""})
+    if not rows:
+        raise ValueError("empty injector process inspection")
+    return rows
 
 
 def _process_row(line):
@@ -116,12 +150,65 @@ def _process_row(line):
     return {"pid": pid, "parent_pid": parent_pid, "group_id": group_id, "name": name}
 
 
+def _hold_predates_boot(modified):
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            ticks = ctypes.WinDLL("kernel32").GetTickCount64
+            ticks.restype = ctypes.c_ulonglong
+            uptime = ticks() / 1000
+        else:
+            uptime = time.clock_gettime(time.CLOCK_BOOTTIME)
+        return modified < time.time() - uptime - 2
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def _inspection_failure(error):
+    from .install_journal import InstallationRecoveryRequired
+
+    return InstallationRecoveryRequired(
+        f"injector process inspection failed: {error}",
+        reason_code="installer_unconfirmed",
+        player_message=player_text("launcher.setup", "check_installer"),
+    )
+
+
+def _running_failure(running):
+    from .install_journal import InstallationRecoveryRequired
+
+    names = ", ".join(sorted({process["name"] for process in running}))
+    error = InstallationRecoveryRequired(
+        f"injector processes still running: {names}",
+        reason_code="installer_unconfirmed",
+        player_message=player_text("launcher.setup", "close_installer"),
+    )
+    error.details["injector_state"] = "running"
+    return error
+
+
+def require_hold_stopped(root, evidence):
+    modified = (root / launcher_injector.INJECTOR_HOLD / "journal.json").stat().st_mtime
+    previous_boot = _hold_predates_boot(modified)
+    try:
+        processes = _read_processes()
+        running = injector_processes({} if previous_boot else evidence or {}, process_list=processes)
+    except (OSError, subprocess.SubprocessError, KeyError, ValueError, csv.Error) as error:
+        if previous_boot:
+            return
+        raise _inspection_failure(error) from error
+    if running:
+        raise _running_failure(running)
+    # between tools, the batch interpreter can be the only installer process
+    if not previous_boot and any(row["name"].casefold() == "cmd.exe" and not row.get("command_line", "").strip()
+                                 for row in processes):
+        raise _inspection_failure("unreadable cmd.exe command line")
+
+
 def recover_external_execution(journal):
-    require_injector_stopped(journal)
-    if (journal.root / launcher_injector.INJECTOR_HOLD).exists():
-        record = launcher_injector._read_injector_hold(journal.root)
-        launcher_injector.InjectorResourceHold(journal.root, record).finish_injector()
-        launcher_injector.recover_injector_resources(journal.root)
+    if not launcher_injector.recover_injector_resources(journal.root, evidence=journal.document["evidence"]):
+        require_injector_stopped(journal)
     record_injector_settings(journal)
 
 
@@ -129,15 +216,42 @@ def require_injector_stopped(journal):
     check_injector_processes(journal.document["evidence"])
 
 
+def _inspect_injector(evidence, known_pids, timeout):
+    try:
+        processes = _read_processes(timeout=timeout)
+        return injector_processes(evidence, process_list=processes, known_pids=known_pids)
+    except (OSError, subprocess.SubprocessError, KeyError, ValueError, csv.Error) as error:
+        raise _inspection_failure(error) from error
+
+
 def check_injector_processes(evidence):
+    running = _inspect_injector(evidence, (), 10)
+    if running:
+        raise _running_failure(running)
+
+
+def _wait_for_injector(evidence, check_cancelled):
     from .install_journal import InstallationRecoveryRequired
 
-    try:
-        running = injector_processes(evidence)
-    except (OSError, subprocess.SubprocessError, KeyError, ValueError) as error:
-        raise InstallationRecoveryRequired('injector process inspection failed: {value_0}'.format(value_0=f'{error}'), reason_code='installer_unconfirmed') from error
-    if running:
-        raise InstallationRecoveryRequired('injector or a child process is still running', reason_code='installer_unconfirmed')
+    deadline = time.monotonic() + 15
+    known_pids = set()
+    running = ()
+    while True:
+        check_cancelled()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise _running_failure(running)
+        try:
+            running = _inspect_injector(evidence, known_pids, min(10, remaining))
+        except InstallationRecoveryRequired as error:
+            if running and isinstance(error.__cause__, subprocess.TimeoutExpired):
+                raise _running_failure(running) from error
+            raise
+        check_cancelled()
+        if not running:
+            return
+        known_pids.update(str(row["pid"]) for row in running)
+        time.sleep(min(0.5, max(0, deadline - time.monotonic())))
 
 
 class WindowsModInjectorAdapter:
@@ -151,12 +265,14 @@ class WindowsModInjectorAdapter:
         opener: Callable[[Sequence[str], Path], Any] | None = None,
         confirmer: Callable[[], bool] | None = None,
         event_sink: Callable[..., None] | None = None,
+        check_cancelled: Callable[[], None] | None = None,
     ):
         self.dependency = dependency
         self.state_dir = state_dir
         self.opener = opener or self._default_opener
         self.confirmer = confirmer or (lambda: False)
         self.event_sink = event_sink
+        self.check_cancelled = check_cancelled or (lambda: None)
 
     @staticmethod
     def _default_opener(command: Sequence[str], cwd: Path) -> subprocess.Popen:
@@ -186,16 +302,12 @@ class WindowsModInjectorAdapter:
                 launcher_injector.AdapterResult(state="failed", message="", command=command), error, "injector", self.event_sink
             )
 
-        try:
+        with launcher_injector.installation_step("injector"):
             if hasattr(process, "wait"):
                 process.wait()
             returncode = getattr(process, "returncode", 0)
-            check_injector_processes(evidence)
+            _wait_for_injector(evidence, self.check_cancelled)
             hold.finish_injector()
-        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
-            return launcher_injector._installation_failure(
-                launcher_injector.AdapterResult(state="failed", message="", command=command), error, "injector", self.event_sink
-            )
 
         if self.event_sink is not None:
             self.event_sink("injector_closed", command=list(command), returncode=returncode)
@@ -402,10 +514,12 @@ class LinuxModManagerAdapter:
         *,
         state_dir: Path | None = None,
         event_sink: Callable[..., None] | None = None,
+        check_cancelled: Callable[[], None] | None = None,
     ):
         self.dependency = dependency
         self.state_dir = state_dir
         self.event_sink = event_sink
+        self.check_cancelled = check_cancelled or (lambda: None)
 
     def _prepare_tools(self, game_root: Path, *, journal=None) -> Path:
         source_root = Path(self.dependency.root)
@@ -551,7 +665,7 @@ class LinuxModManagerAdapter:
             raise
         finally:
             self._close_output(process)
-        check_injector_processes(evidence)
+        _wait_for_injector(evidence, self.check_cancelled)
         return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
     @staticmethod

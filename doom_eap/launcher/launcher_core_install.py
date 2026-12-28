@@ -122,8 +122,19 @@ def _backup_core_pair(root, incoming, backup):
                 target.write_bytes(data)
     (backup / "record.json").write_text(json.dumps(record))
 
+
+def _publish_core_file(path, data):
+    from doom_eap.launcher.launcher_platform import _atomic_write_bytes
+
+    try:
+        _atomic_write_bytes(path, data)
+    except OSError as error:
+        error.destination_path = str(path)
+        raise
+
+
 def replace_pair(root, state_dir, incoming, *, journal=None):
-    from doom_eap.launcher.launcher_injector import probe_core
+    from doom_eap.launcher.launcher_injector import CoreFileError, probe_core
     from doom_eap.launcher.launcher_platform import _atomic_write_bytes, detect_doom_processes, require_doom_closed
     require_doom_closed('replacing Core')
     directory = backup_root(root, state_dir)
@@ -137,9 +148,11 @@ def replace_pair(root, state_dir, incoming, *, journal=None):
         for name in NAMES:
             if detect_doom_processes():
                 raise RuntimeError('DOOM Eternal started while connection files were being replaced. Close the game before retrying recovery.')
-            _atomic_write_bytes(root / name, incoming[name])
-        if not probe_core(root).ok:
-            raise RuntimeError('Game connection files could not be checked after installation. Close DOOM Eternal and select Help -> SAVE SUPPORT REPORT.')
+            _publish_core_file(root / name, incoming[name])
+        checked = probe_core(root)
+        if not checked.ok:
+            failure = CoreFileError if checked.details.get("code") == CoreFileError.code else RuntimeError
+            raise failure(checked.message)
     except (OSError, RuntimeError, ValueError):
         if not detect_doom_processes():
             restore(root, backup)

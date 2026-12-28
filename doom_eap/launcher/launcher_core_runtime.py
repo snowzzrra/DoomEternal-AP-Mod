@@ -13,11 +13,20 @@ import zipfile
 from pathlib import Path
 
 from doom_eap.contracts.core_distribution import validate_manifest, verify_bytes, verify_runtime, version_key
-from doom_eap.launcher.launcher_injector import UrlDownloadTransport, probe_core
+from doom_eap.launcher.launcher_injector import CoreFileError, UrlDownloadTransport, _core_file_error, probe_core
 from doom_eap.launcher.launcher_platform import ProcessInspectionError, detect_doom_processes
 from doom_eap.launcher.ui.strings import text as player_text
 
 RELEASES_URL = "https://api.github.com/repos/snowzzrra/Sentinel-Core/releases?per_page=100"
+
+
+@contextlib.contextmanager
+def _runtime_file(path):
+    try:
+        yield
+    except OSError as error:
+        failed = getattr(error, "filename2", None) or error.filename or path
+        raise _core_file_error(Path(failed), error) from error
 
 
 class CoreRuntime:
@@ -27,6 +36,7 @@ class CoreRuntime:
         self.emit = emit or (lambda *args, **kwargs: None)
         self._lock = threading.RLock()
         self.checked = False
+        self._download_error = None
 
     def _record_rate_limit(self, error):
         if error.code in (403, 429, 503):
@@ -76,14 +86,17 @@ class CoreRuntime:
             temporary.replace(saved)
             return value, next_url
 
-    def cached(self):
+    def cached(self, *, errors=None):
         result = []
         for path in self.root.glob("*/distribution.json"):
             try:
-                manifest, _ = verify_runtime(path)
+                manifest, _ = verify_runtime(path, bootstrap_from_archive=True)
                 if manifest["channel"] == "stable":
                     result.append((manifest, path))
-            except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile):
+            except OSError as error:
+                if errors is not None:
+                    errors.append((path, error))
+            except (ValueError, KeyError, TypeError, zipfile.BadZipFile):
                 continue
         return sorted(result, key=lambda row: version_key(row[0]["version"]), reverse=True)
 
@@ -122,30 +135,43 @@ class CoreRuntime:
             self._stable_release(assets, candidates, release)
         return candidates
 
+    def _update_deferred(self):
+        retry = self.root / "retry.json"
+        try:
+            deferred_until = json.loads(retry.read_text()).get("after", 0) if retry.exists() else 0
+        except (OSError, ValueError):
+            return False
+        return isinstance(deferred_until, int | float) and deferred_until > time.time()
+
+    def _download_releases(self, preferred_build):
+        candidates = self._release_candidates(self._release_pages())
+        if not candidates:
+            return
+        manifest, assets = max(candidates, key=lambda row: version_key(row[0]["version"]))
+        self._download(manifest, assets)
+        for manifest, assets in candidates:
+            if manifest["build_id"] == preferred_build:
+                self._download(manifest, assets)
+                break
+
     def check(self, *, preferred_build=None):
         with self._lock:
-            self.root.mkdir(parents=True, exist_ok=True)
             self.checked = True
-            retry = self.root / "retry.json"
-            try:
-                deferred_until = json.loads(retry.read_text()).get("after", 0) if retry.exists() else 0
-            except (OSError, ValueError):
-                deferred_until = 0
-            if isinstance(deferred_until, int | float) and deferred_until > time.time():
+            if self._update_deferred():
                 self.emit("core_update_status", state="deferred", message='Update service is busy. Try again later.')
                 return
+            self._download_error = None
             self.emit("core_update_status", state="checking", message=player_text("launcher.core_runtime", "checking_for_game_connection_updates"))
             try:
-                releases = self._release_pages()
-                candidates = self._release_candidates(releases)
-                if candidates:
-                    manifest, assets = max(candidates, key=lambda row: version_key(row[0]["version"]))
-                    self._download(manifest, assets)
-                    for manifest, assets in candidates:
-                        if manifest["build_id"] == preferred_build:
-                            self._download(manifest, assets)
-                            break
+                with _runtime_file(self.root):
+                    self.root.mkdir(parents=True, exist_ok=True)
+                self._download_releases(preferred_build)
                 self.emit("core_update_status", state="checked", message=player_text("launcher.core_runtime", "update_check_finished"))
+            except CoreFileError as error:
+                self._download_error = error
+                self.emit("core_update_status", state="deferred", code=error.code,
+                          message=str(error), user_message=str(error),
+                          technical_message=str(error.__cause__ or error))
             except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as error:
                 self.emit("core_update_status", state="deferred", message='Update check failed. Retry later.', technical_message=str(error))
 
@@ -154,44 +180,76 @@ class CoreRuntime:
         destination = self.root / identity
         if (destination / "distribution.json").exists():
             try:
-                verify_runtime(destination / "distribution.json")
+                verify_runtime(destination / "distribution.json", bootstrap_from_archive=True)
                 return
-            except (OSError, ValueError, zipfile.BadZipFile):
+            except (FileNotFoundError, ValueError, zipfile.BadZipFile):
                 pass
+            except OSError as error:
+                raise _core_file_error(Path(error.filename or destination / "distribution.json"), error) from error
         self.emit("core_update_status", state="downloading", message=player_text("launcher.core_runtime", "downloading_game_connection_files_value_0", value_0=str(manifest["version"])))
-        with tempfile.TemporaryDirectory(dir=self.root) as directory:
+        with _runtime_file(self.root):
+            temporary = tempfile.TemporaryDirectory(dir=self.root)
+        with temporary as directory:
             stage = Path(directory)
             archive = stage / "sentinel-runtime.zip"
-            self.transport.fetch(assets[archive.name], archive)
-            records = {item["path"]: item for item in manifest["artifacts"]}
-            verify_bytes(archive.name, archive.read_bytes(), records[archive.name])
-            with zipfile.ZipFile(archive) as package:
-                if set(package.namelist()) != set(records) - {archive.name} or len(package.namelist()) != len(records) - 1:
+            self._fetch_archive(assets[archive.name], archive)
+            with _runtime_file(archive):
+                self._extract_runtime(manifest, stage, archive)
+                self._publish_runtime(stage, destination)
+
+    def _fetch_archive(self, url, archive):
+        try:
+            self.transport.fetch(url, archive)
+        except urllib.error.URLError:
+            raise
+        except OSError as error:
+            if not error.filename:
+                raise
+            raise _core_file_error(archive, error) from error
+
+    @staticmethod
+    def _extract_runtime(manifest, stage, archive):
+        records = {item["path"]: item for item in manifest["artifacts"]}
+        verify_bytes(archive.name, archive.read_bytes(), records[archive.name])
+        with zipfile.ZipFile(archive) as package:
+            if set(package.namelist()) != set(records) - {archive.name} or len(package.namelist()) != len(records) - 1:
+                raise ValueError('The game connection download could not be checked. Retry later. If it continues, select Help -> SAVE SUPPORT REPORT.')
+            for name in package.namelist():
+                if package.getinfo(name).file_size != records[name]["size"]:
                     raise ValueError('The game connection download could not be checked. Retry later. If it continues, select Help -> SAVE SUPPORT REPORT.')
-                for name in package.namelist():
-                    if package.getinfo(name).file_size != records[name]["size"]:
-                        raise ValueError('The game connection download could not be checked. Retry later. If it continues, select Help -> SAVE SUPPORT REPORT.')
-                    data = package.read(name)
-                    verify_bytes(name, data, records[name])
-                    path = stage / name
+                data = package.read(name)
+                verify_bytes(name, data, records[name])
+                if name == "msimg32.dll":
+                    continue
+                path = stage / name
+                with _runtime_file(path):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(data)
-            (stage / "distribution.json").write_text(json.dumps(manifest), encoding="utf-8")
-            verify_runtime(stage / "distribution.json")
-            destination.mkdir(parents=True, exist_ok=True)
-            for path in stage.rglob("*"):
-                if path.is_file():
-                    target = destination / path.relative_to(stage)
+        path = stage / "distribution.json"
+        with _runtime_file(path):
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            verify_runtime(path, bootstrap_from_archive=True)
+
+    @staticmethod
+    def _publish_runtime(stage, destination):
+        destination.mkdir(parents=True, exist_ok=True)
+        for path in stage.rglob("*"):
+            if path.is_file():
+                target = destination / path.relative_to(stage)
+                with _runtime_file(target):
                     target.parent.mkdir(parents=True, exist_ok=True)
                     os.replace(path, target)
 
-    def _verified_selection(self, selected, installed):
+    def _verified_selection(self, selected, installed, errors):
         if selected:
             try:
                 manifest, _ = verify_runtime(Path(str(selected)), bootstrap_from_archive=True)
                 if not installed.ok or manifest["build_id"] != installed.details["build_id"]:
                     selected = None
-            except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile):
+            except OSError as error:
+                errors.append((Path(str(selected)), error))
+                selected = None
+            except (ValueError, KeyError, TypeError, zipfile.BadZipFile):
                 selected = None
         return selected
 
@@ -216,7 +274,8 @@ class CoreRuntime:
             path = Path(str(override)).expanduser().resolve()
             if path.is_dir():
                 path /= "distribution.json"
-            verify_runtime(path, bootstrap_from_archive=True)
+            with _runtime_file(path):
+                verify_runtime(path, bootstrap_from_archive=True)
             return path
 
     def _hold_installed_runtime(self, installed, config, refresh):
@@ -227,14 +286,19 @@ class CoreRuntime:
         hold = installed.ok and (running or (not config.get("core_auto_update", True) and not refresh))
         return hold
 
-    def _select_cached_runtime(self, available, installed, hold, selected):
+    def _select_cached_runtime(self, available, installed, hold, selected, errors):
         with self._lock if not available else contextlib.nullcontext():
-            candidates = self.cached()
+            candidates = self.cached(errors=errors)
         candidates = self._matching_runtime_candidates(installed, hold, candidates)
         if candidates:
             return candidates[0][1]
         if selected:
             return Path(str(selected))
+        if self._download_error is not None:
+            raise self._download_error
+        if errors:
+            path, error = errors[-1]
+            raise _core_file_error(Path(error.filename or path), error) from error
         raise RuntimeError('Game connection files are unavailable. Open Help and select Repair Game Connection.')
 
     def resolve(self, config, game_root, *, refresh=False):
@@ -243,7 +307,8 @@ class CoreRuntime:
             return override
         installed = probe_core(game_root)
         selected = config.get("selected_core_runtime_manifest")
-        selected = self._verified_selection(selected, installed)
+        errors = []
+        selected = self._verified_selection(selected, installed, errors)
         hold = self._hold_installed_runtime(installed, config, refresh)
         if hold and selected and not refresh:
             return Path(str(selected))
@@ -251,4 +316,4 @@ class CoreRuntime:
         available = self._cached_runtime_available(selected, installed, hold)
         if refresh or (not self.checked and not available):
             self.check(preferred_build=preferred_build)
-        return self._select_cached_runtime(available, installed, hold, selected)
+        return self._select_cached_runtime(available, installed, hold, selected, errors)

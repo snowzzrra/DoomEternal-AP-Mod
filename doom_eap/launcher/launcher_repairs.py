@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from doom_eap.launcher.launcher_injector import GameLinkResult, probe_core
+from doom_eap.launcher.launcher_injector import CoreFileError, GameLinkResult, probe_core
 from doom_eap.launcher.launcher_platform import validate_game_root
 
 
@@ -62,6 +62,8 @@ def _repair_game_link(config, workflow, emit, action_key):
             state=result.state,
             message='post-repair probe failed: {value_0}'.format(value_0=f'{post_probe.message}'),
         )
+        if post_probe.details.get("code") == "core_file_error":
+            raise CoreFileError(post_probe.message)
         raise RuntimeError('Game connection repair could not be checked. Select Help -> SAVE SUPPORT REPORT.')
     emit(
         "repair_complete",

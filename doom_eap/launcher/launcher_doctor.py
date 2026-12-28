@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import time
 import zipfile
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
@@ -21,6 +22,7 @@ from doom_eap.launcher.launcher_injector import (
     idfile_decompressor_spec,
     installation_error_details,
     probe_core,
+    recover_injector_resources,
     steam_option_check,
     verify_linux_mod_installation,
 )
@@ -49,7 +51,8 @@ from doom_eap.launcher.launcher_support import (
 from doom_eap.launcher.ui.strings import text as player_text
 
 from .events import is_game_loading
-from .install_journal import InstallJournal, InstallPhase
+from .install_journal import InstallationRecoveryRequired, InstallJournal, InstallPhase
+from .installation_adapters import recover_external_execution
 from .launcher_integration import UNINSTALL_OWNED_STATES
 from .launcher_native_health import client_present, doom_base_dir_from_config
 from .sentinel_diagnostics import diagnostics_directory
@@ -841,15 +844,32 @@ def _read_native_startup_record(path, identity):
     return data
 
 
+def _startup_room(data, session, current, path):
+    namespace = data.get("admission", {}).get("namespace_id")
+    if not namespace:
+        recent = time.time() - path.stat().st_mtime < 2 * 24 * 60 * 60
+        return "without_room" if current or recent else None
+    if session.get("namespace_id") in (None, "", namespace):
+        return "room"
+    return None
+
+
 def _matching_startup_record(data, build, session, identity, records, path):
     if data.get("build_id") != build:
         return
-    namespace = session.get("namespace_id")
-    if namespace and data.get("admission", {}).get("namespace_id") != namespace:
-        return
     current = [str(session.get("pid")), str(session.get("process_created"))] == identity
-    records.append({"source_filename": path.name, "evidence": "current_process" if current else "last_known",
-                    "diagnostic": sanitize_support_value(data)})
+    room = _startup_room(data, session, current, path)
+    if room is None:
+        return
+    record = {"source_filename": path.name, "evidence": "current_process" if current else "last_known",
+              "without_room": room == "without_room", "diagnostic": sanitize_support_value(data)}
+    startup = record["diagnostic"].get("tcp_startup")
+    if isinstance(startup, str):
+        record["tcp_startup"] = startup[:160]
+    discovery = record["diagnostic"].get("client_discovery")
+    if isinstance(discovery, dict):
+        record["client_discovery"] = f"{discovery.get('check')} (error {discovery.get('win32_error')})"
+    records.append(record)
 
 
 def _collect_startup_records(candidates, build, session, records, errors):
@@ -884,6 +904,8 @@ def _native_startup_diagnostics(config, session, install):
         return {"status": "unavailable", "reason": "installed_build_unknown"}
     try:
         candidates = sorted(directory.glob("*.latest.json"), key=lambda path: path.stat().st_mtime, reverse=True)
+        current = f"{session.get('pid')}-{session.get('process_created')}.latest.json"
+        candidates.sort(key=lambda path: path.name != current)
     except (OSError, ValueError, KeyError, TypeError) as error:
         return {"status": "unavailable", "reason": f"native_log_inspection_failed: {type(error).__name__}"}
 
@@ -1088,7 +1110,7 @@ def _installation_receipt_message(receipt):
 
 
 class LauncherDoctor:
-    VERSION = "0.9.0"
+    VERSION = "0.9.1"
 
     def __init__(
         self,
@@ -1328,6 +1350,16 @@ class LauncherDoctor:
 
         return self._receipt_repairs(game_root, state_dir, actions, issue)
 
+    @staticmethod
+    def _release_unfinished_install(journal):
+        try:
+            journal.load()
+        except InstallationRecoveryRequired:
+            # a record with unusable file entries can still be archived
+            recover_injector_resources(journal.root)
+            return
+        recover_external_execution(journal)
+
     def archive_unfinished_install_record(self) -> Path:
         from .launcher_core_install import game_write_lock
 
@@ -1336,6 +1368,7 @@ class LauncherDoctor:
             journal = InstallJournal(root)
             with game_write_lock(root):
                 if _unfinished_installation(journal.summary()):
+                    self._release_unfinished_install(journal)
                     return journal.archive()
         raise ValueError(player_text('launcher.doctor', 'unfinished_install_record_unavailable'))
 

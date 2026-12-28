@@ -22,8 +22,10 @@ from doom_eap.launcher.launcher_injector import (
     LINUX_MOD_INJECTOR,
     WINDOWS_MOD_INJECTOR,
     AdapterResult,
+    CoreFileError,
     DependencyManager,
     GameLinkResult,
+    _core_file_error,
     check_launch_option,
     finalize_mod_installation,
     idfile_decompressor_spec,
@@ -31,6 +33,7 @@ from doom_eap.launcher.launcher_injector import (
     installation_write,
     probe_core,
     probe_runtime_prerequisites,
+    recover_injector_resources,
     stage_room_mod,
     verify_linux_mod_installation,
     verify_mod_installation,
@@ -49,7 +52,7 @@ from doom_eap.strings import PlayerError
 
 from .install_journal import InstallationRecoveryRequired, InstallJournal, InstallPhase, file_digest
 from .installation import InstallationActions, InstallationOutcome, InstallationPlan, InstallationService
-from .installation_adapters import LinuxModManagerAdapter, WindowsModInjectorAdapter
+from .installation_adapters import LinuxModManagerAdapter, WindowsModInjectorAdapter, recover_external_execution
 from .launcher_core import CLIENT_CONFIG_FIELDS, LaunchWorkflow, RoomCompiler, RoomSnapshot, SeedManifest
 from .launcher_core_runtime import CoreRuntime
 from .launcher_interactions import LauncherInteractions, ScopedInteractions
@@ -107,9 +110,24 @@ def _setup_failure_code(error):
     return error.get("code") if isinstance(error, dict) else getattr(error, "code", None)
 
 
+def _runtime_failure_message(error):
+    if isinstance(error, CoreFileError):
+        return str(error)
+    if not isinstance(error, dict):
+        return None
+    if error.get("code") == "core_file_error":
+        return error.get("user_message")
+    missing = player_text("launcher.core_runtime", "bootstrap_missing")
+    if missing in (error.get("meathook_message"), error.get("readiness_reason")):
+        return missing
+    return None
+
+
 def specific_setup_failure_message(error):
     if isinstance(error, PlayerError):
         return str(error)
+    if message := _runtime_failure_message(error):
+        return message
     code = _setup_failure_code(error)
     if code == "checkpoint_recovery_blocked":
         code = "ap_save_prep_failed"
@@ -722,6 +740,7 @@ class IntegratedLaunchWorkflow:
                 state_dir=self.state_dir,
                 confirmer=self.confirmation,
                 event_sink=self._emit_injector,
+                check_cancelled=self.check_cancelled,
             )
             return adapter, adapter.prepare(game_root, journal=journal), "", ""
         if self.platform_name == "linux":
@@ -740,7 +759,8 @@ class IntegratedLaunchWorkflow:
                     plan.proposed,
                     plan.diff,
                 )
-            adapter = LinuxModManagerAdapter(dependency, state_dir=self.state_dir, event_sink=self._emit_injector)
+            adapter = LinuxModManagerAdapter(dependency, state_dir=self.state_dir, event_sink=self._emit_injector,
+                                             check_cancelled=self.check_cancelled)
             return adapter, adapter.prepare(game_root, journal=journal), plan.proposed, plan.diff
         raise RuntimeError('unsupported platform: {value_0}'.format(value_0=f'{self.platform_name}'))
 
@@ -768,6 +788,7 @@ class IntegratedLaunchWorkflow:
                 state_dir=self.state_dir,
                 confirmer=lambda: True,
                 event_sink=self._emit,
+                check_cancelled=self.check_cancelled,
             ).run(
                 game_root,
                 staged_mod=staged_mod,
@@ -781,7 +802,8 @@ class IntegratedLaunchWorkflow:
             local_artifact = Path(str(local_value)).expanduser() if local_value else None
             dependency = self._acquire(manager, LINUX_MOD_INJECTOR, local_artifact)
             self._emit("injector_started", command=[str(dependency.executable)], operation="uninstall")
-            result = LinuxModManagerAdapter(dependency, state_dir=self.state_dir, event_sink=self._emit).run(game_root)
+            result = LinuxModManagerAdapter(dependency, state_dir=self.state_dir, event_sink=self._emit,
+                                            check_cancelled=self.check_cancelled).run(game_root)
             self._emit(
                 "injector_finished",
                 state=result.state,
@@ -811,7 +833,10 @@ class IntegratedLaunchWorkflow:
         config["selected_core_runtime_manifest"] = str(selected)
         self._configuration_snapshot = config
         from ..contracts.core_distribution import read_manifest
-        selected_manifest = read_manifest(selected)
+        try:
+            selected_manifest = read_manifest(selected)
+        except OSError as error:
+            raise _core_file_error(selected, error) from error
         self._emit("core_runtime_selected", path=str(selected), development_override=bool(config.get("core_runtime_manifest")),
                    message='Core {value_0} selected (build {value_1}).'.format(value_0=f"{selected_manifest['version']}", value_1=f"{selected_manifest['build_id']}"))
         if journal is not None:
@@ -829,6 +854,8 @@ class IntegratedLaunchWorkflow:
             self.session_owner.retire()
             post_probe = probe_core(game_root)
             if not post_probe.ok:
+                if post_probe.details.get("code") == "core_file_error":
+                    raise CoreFileError(post_probe.message)
                 return GameLinkResult(
                     state="failed",
                     message='Game Link runtime installation could not be verified after installation: {value_0}'.format(value_0=f'{post_probe.message}'),
@@ -946,6 +973,7 @@ class IntegratedLaunchWorkflow:
         from .launcher_core_install import game_write_lock
         with game_write_lock(game_root):
             self.check_cancelled()
+            recover_injector_resources(game_root)
             self.ensure_game_link(game_root)
             config = self._config()
             path = self._publish_client_config(endpoint=endpoint or str(config.get("server_address") or ""),
@@ -985,7 +1013,8 @@ class IntegratedLaunchWorkflow:
         from .installation_adapters import injector_state
 
         journal = plan.journal()
-        journal.load()
+        if not journal.load():
+            raise error
         external = journal.phase is InstallPhase.INJECTING or journal.document["evidence"].get("external_uncertain")
         if not external:
             raise error
@@ -1005,6 +1034,7 @@ class IntegratedLaunchWorkflow:
                 if tuple(pending[key] for key in ("manifest_hash", "seed_name", "team", "slot")) == expected_room:
                     identity = dict(pending)
                 else:
+                    recover_external_execution(journal)
                     journal.archive()
                     self._emit("log", message=(
                         f"Archived unfinished installation for room {pending['seed_name']!r} "
@@ -1085,6 +1115,8 @@ class IntegratedLaunchWorkflow:
                     message=meathook.message,
                     details=meathook.details,
                 )
+                if meathook.details.get("code") == "core_file_error":
+                    raise CoreFileError(meathook.message)
                 raise RuntimeError(
                     'Sentinel Core runtime is not installed. Repair Game Link before preparing the room mod.'
                 )

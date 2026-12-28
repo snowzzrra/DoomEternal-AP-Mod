@@ -214,6 +214,14 @@ def _verify_core_file(path, name, record, build_id, verify_build_identity):
     _CORE_FILE_CHECKS[key] = True
 
 
+class CoreFileError(RuntimeError):
+    code = "core_file_error"
+
+
+def _missing_bootstrap(root):
+    return (root / "sentinel_core.dll").is_file() and not (root / "msimg32.dll").is_file()
+
+
 def probe_core(game_root: Path | None) -> PrerequisiteCheck:
     """Verify the Core runtime pair used by Game Link."""
     from ..contracts.core_distribution import read_manifest, verify_build_identity
@@ -221,6 +229,10 @@ def probe_core(game_root: Path | None) -> PrerequisiteCheck:
         return PrerequisiteCheck("meathook", PrerequisiteStatus.MISSING, 'Choose the game folder.')
     try:
         root = validate_game_root(game_root)
+        if _missing_bootstrap(root):
+            return PrerequisiteCheck(
+                "meathook", PrerequisiteStatus.MISSING, player_text("launcher.core_runtime", "bootstrap_missing"),
+                {"code": "core_file_error", "path": str(root / "msimg32.dll")})
         value = read_manifest(root / "sentinel-distribution.json")
         records = {item["path"]: item for item in value["artifacts"]}
         for name in ("sentinel_core.dll", "msimg32.dll"):
@@ -395,15 +407,41 @@ def _defender_detection_error(events, candidates, message):
         return RuntimeError(f"{message} Defender detected {data.get('Threat Name', 'this file')} at {event['time']}. {detail}")
 
 
+def _security_block(error):
+    number = getattr(error, "cause_errno", None) or getattr(error, "errno", None)
+    winerror = getattr(error, "cause_winerror", None) or getattr(error, "winerror", None)
+    return number == 22 or winerror == 225
+
+
 def _core_file_error(path: Path, error: Exception) -> RuntimeError:
+    path = Path(getattr(error, "destination_path", None) or path)
     if is_windows_path_error(error, path):
-        failure = RuntimeError(player_text("launcher.failures", "windows_path_too_long"))
+        failure = CoreFileError(player_text("launcher.failures", "windows_path_too_long"))
         failure.code = "windows_path_too_long"
         return failure
-    message = 'Core runtime file could not be read or installed: {value_0}. {value_1}'.format(value_0=f'{path}', value_1=f'{error}')
-    if sys.platform != "win32":
-        return RuntimeError(message)
-    script = ''.join(("$ErrorActionPreference = 'Stop'", '\n', '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()', '\n', "Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational'; Id=1116,1117,5007; StartTime=(Get-Date).AddDays(-7)} -MaxEvents 200 | ForEach-Object {", '\n', '    $xml = [xml]$_.ToXml(); $data = @{{}}', '\n', "    foreach ($item in $xml.Event.EventData.Data) {{ $data[$item.Name] = $item.'#text' }}", '\n', "    @{{time=$_.TimeCreated.ToUniversalTime().ToString('o'); id=$_.Id; data=$data}}", '\n', '}} | ConvertTo-Json -Depth 4 -Compress', '\n', ''))
+    message = player_text("launcher.core_runtime", "file_error", file=path.name)
+    blocked = _security_block(error)
+    if sys.platform == "win32":
+        detection = _core_defender_detection(path, error, message)
+        blocked = blocked or detection is not None
+    if blocked:
+        message = player_text("launcher.core_runtime", "file_blocked", file=path.name)
+    failure = CoreFileError(message)
+    failure.details = {"path": str(path), "error": str(error)}
+    return failure
+
+
+def _core_defender_detection(path, error, message):
+    script = (
+        "$ErrorActionPreference = 'Stop'\n"
+        "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()\n"
+        "Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational'; "
+        "Id=1116,1117,5007; StartTime=(Get-Date).AddDays(-7)} -MaxEvents 200 | ForEach-Object {\n"
+        "    $xml = [xml]$_.ToXml(); $data = @{}\n"
+        "    foreach ($item in $xml.Event.EventData.Data) { $data[$item.Name] = $item.'#text' }\n"
+        "    @{time=$_.TimeCreated.ToUniversalTime().ToString('o'); id=$_.Id; data=$data}\n"
+        "} | ConvertTo-Json -Depth 4 -Compress\n"
+    )
     try:
         result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
                                 capture_output=True, encoding="utf-8", errors="replace", timeout=5,
@@ -416,12 +454,9 @@ def _core_file_error(path: Path, error: Exception) -> RuntimeError:
         candidates = {str(candidate).casefold() for candidate in
                       (path, getattr(error, "filename", None), getattr(error, "cause_filename", None),
                        getattr(error, "source_path", None)) if candidate}
-        detection = _defender_detection_error(events, candidates, message)
-        if detection is not None:
-            return detection
-    except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired):
-        return RuntimeError(message + ' Protection history could not be read. Select Help -> SAVE SUPPORT REPORT.')
-    return RuntimeError(message + ' No matching detection was found. Select Help -> SAVE SUPPORT REPORT.')
+        return _defender_detection_error(events, candidates, message)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.TimeoutExpired):
+        return None
 
 
 def install_core(
@@ -446,8 +481,11 @@ def install_core(
             error = RuntimeError('Close DOOM Eternal before repairing its connection files. Detected: {value_0}'.format(value_0=f'{detected}'))
             error.processes = processes
             raise error
-        recover_interrupted(root, state_dir)
-        return _install_core_pair(root, state_dir, consent, local_artifact, force_repair, journal)
+        try:
+            recover_interrupted(root, state_dir)
+            return _install_core_pair(root, state_dir, consent, local_artifact, force_repair, journal)
+        except OSError as error:
+            raise _core_file_error(Path(error.filename or root / "sentinel_core.dll"), error) from error
 
 
 def _core_artifact_matches(path, record):
@@ -467,7 +505,7 @@ def _owned_core_partial(root, existing, manifest):
         previous = {item['path']: item for item in
                     read_manifest(existing if existing.exists() else manifest, require_compatible=False)['artifacts']}
         return all(_core_artifact_matches(root / name, previous[name]) for name in ('sentinel_core.dll', 'msimg32.dll'))
-    except (OSError, ValueError, KeyError, TypeError):
+    except (FileNotFoundError, ValueError, KeyError, TypeError):
         return False
 
 
@@ -501,10 +539,7 @@ def _publish_core_pair(contents, manifest, root, state_dir, journal, owned_parti
     from .launcher_core_install import NAMES
     incoming = {name: contents[name] for name in NAMES[:2]}
     incoming[NAMES[2]] = manifest.read_bytes()
-    try:
-        backup = _replace_core_pair(root, state_dir, incoming, journal)
-    except OSError as error:
-        raise _core_file_error(Path(error.filename) if error.filename else root / "sentinel_core.dll", error) from error
+    backup = _replace_core_pair(root, state_dir, incoming, journal)
     return GameLinkResult(state="repaired" if owned_partial else "installed", message='Game connection files {value_0} installed.'.format(value_0=f"{value['version']}"),
                           path=str(root / "sentinel_core.dll"), sha256=hashlib.sha256(contents["sentinel_core.dll"]).hexdigest(),
                           ownership="launcher_installed", backup_path=str(backup))
@@ -1164,9 +1199,11 @@ def _installation_failure(result: AdapterResult, error: Exception, step: str, ev
 
 
 def _injector_failure_message(error: Exception, step: str) -> str:
+    from .install_journal import InstallationRecoveryRequired
+
     if is_windows_path_error(error):
         return player_text("launcher.failures", "windows_path_too_long")
-    if isinstance(error, InjectorRecoveryRequired):
+    if isinstance(error, InjectorRecoveryRequired | InstallationRecoveryRequired):
         return str(error)
     return 'Installation failed at {value_0}: {value_1}: {value_2}'.format(value_0=f'{step}', value_1=f'{type(error).__name__}', value_2=f'{error}')
 
@@ -1432,18 +1469,27 @@ def _cleanup_injector_hold(root: Path) -> None:
     directory.rmdir()
 
 
-def _recover_injector_resources(root: Path) -> bool:
+def _resume_injector_hold(root, record, evidence):
+    from .installation_adapters import check_injector_processes, require_hold_stopped
+
+    if record is not None and record["phase"] is InjectorHoldPhase.INJECTING:
+        require_hold_stopped(root, evidence)
+        InjectorResourceHold(root, record).finish_injector()
+    elif evidence is not None:
+        check_injector_processes(evidence)
+
+
+def _recover_injector_resources(root: Path, evidence=None) -> bool:
     directory = root / INJECTOR_HOLD
     _check_injector_path(root / "base")
     _check_injector_path(directory)
     if not directory.exists():
         return False
-    if not any(directory.iterdir()):
+    record = _read_injector_hold(root) if any(directory.iterdir()) else None
+    _resume_injector_hold(root, record, evidence)
+    if record is None:
         directory.rmdir()
         return True
-    record = _read_injector_hold(root)
-    if record["phase"] is InjectorHoldPhase.INJECTING:
-        raise InjectorRecoveryRequired()
     if record["phase"] in {InjectorHoldPhase.HOLDING, InjectorHoldPhase.PREPARED}:
         _restore_injector_inputs(root, record)
     if record["phase"] is not InjectorHoldPhase.COMPLETE:
@@ -1454,11 +1500,13 @@ def _recover_injector_resources(root: Path) -> bool:
     return True
 
 
-def recover_injector_resources(game_root: Path) -> bool:
+def recover_injector_resources(game_root: Path, *, evidence=None) -> bool:
     from .launcher_core_install import game_write_lock
+    if not (game_root / INJECTOR_HOLD).exists():
+        return False
     with game_write_lock(game_root):
         require_doom_closed('recovering injector resources')
-        return _recover_injector_resources(game_root.resolve())
+        return _recover_injector_resources(game_root.resolve(), evidence)
 
 
 @dataclass
@@ -1479,8 +1527,8 @@ def _finish_injector_hold(root, record, failure, event_sink):
     if record["phase"] is InjectorHoldPhase.INJECTING:
         if failure is None:
             raise InjectorRecoveryRequired()
-        failure.details = {**getattr(failure, "details", {}), "recovery_required": True,
-                           "recovery_error": player_text('launcher.setup', 'protection_stopped')}
+        failure.details = {"recovery_error": player_text('launcher.setup', 'protection_stopped'),
+                           **getattr(failure, "details", {}), "recovery_required": True}
         return
     if record["phase"] is InjectorHoldPhase.PREPARED:
         record["phase"] = InjectorHoldPhase.RESTORING

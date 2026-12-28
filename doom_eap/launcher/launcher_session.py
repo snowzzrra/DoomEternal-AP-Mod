@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 import zipfile
 from ctypes import wintypes
 from dataclasses import asdict
@@ -317,14 +318,19 @@ class APSessionOwner:
         self._health = health or dict
         self._marker_lock = None
         self._process = None
+        self._bound_process = None
+        self._loading_since = None
         self.status = {"state": "not_prepared", "ready": False}
         self.namespace = ""
         self._control = None
         self._config_identity = None
 
     def _probe(self, *arguments: str) -> dict:
-        result = subprocess.run([str(self._runtime / "sentinel_probe.exe"), *arguments], capture_output=True,
-                                timeout=6, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        try:
+            result = subprocess.run([str(self._runtime / "sentinel_probe.exe"), *arguments], capture_output=True,
+                                    timeout=30, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError(player_text("launcher.failures", "ap_save_prep_failed")) from error
         try:
             value = json.loads(result.stdout)
         except (ValueError, UnicodeError) as error:
@@ -445,20 +451,47 @@ class APSessionOwner:
             raise RuntimeError('Runtime package lacks its verified vanilla-protection helper')
         return root, helper, manifest, contents
 
-    def _native_marker_files(self, native_dirs, marker, ownership):
-        if all(not path.exists() or (path.is_dir() and all(
-                file.name == marker and file.is_file() and file.read_bytes() == ownership
-                for file in path.iterdir())) for path in native_dirs):
+    @staticmethod
+    def _matches_marker(file, expected):
+        if expected is None:
             return False
-        return True
+        info = file.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            return False
+        with file.open("rb") as stream:
+            return stream.read(len(expected) + 1) == expected
+
+    def _native_marker_files(self, directory, marker, records):
+        try:
+            info = directory.lstat()
+        except FileNotFoundError:
+            return True
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            return False
+        names = set()
+        for file in directory.iterdir():
+            if not self._matches_marker(file, records.get(file.name)):
+                return False
+            names.add(file.name)
+        return not names or marker in names
 
     def _native_marker_only(self, native_exists, contract, checkpoint, namespace, snapshot, native_dirs):
-        if native_exists and not contract.exists() and not checkpoint.exists():
+        if not contract.exists() and not checkpoint.exists():
             marker = f"sentinel-owner-{namespace}.txt"
             ownership = (f"sentinel-native-session-v1\nnamespace_id={namespace}\nseed_hex={snapshot.seed_name.encode('utf-8').hex()}\n"
                          f"team={snapshot.team}\nslot={snapshot.slot}\ngeneration_fingerprint={snapshot.slot_data['native_generation_fingerprint']}\n"
                          "provenance=synthetic-fixture\n").encode()
-            native_exists = self._native_marker_files(native_dirs, marker, ownership)
+            records = {marker: ownership}
+            # an empty native catalog can only select AUTOSAVE0
+            for campaign in ("GAME", "DLC1", "DLC2"):
+                record = (f"sentinel-native-selection-v1\nnamespace_id={namespace}\n"
+                          f"campaign={campaign}-\nname=AUTOSAVE0\n").encode("ascii")
+                if len(record) <= 256:
+                    records[f"sentinel-selection-{campaign}.txt"] = record
+            steam, local = native_dirs
+            native_exists = not (self._native_marker_files(steam, marker, records)
+                                 and self._native_marker_files(local, marker, {marker: ownership}))
         return native_exists
 
     def _campaign_native_state(self, campaign_root, namespace, remote, local, snapshot):
@@ -609,6 +642,7 @@ class APSessionOwner:
                 if intent == "recover":
                     self.verify_backup(str(recovery_basename), namespace=namespace)
                 backup, protection = self._protect_vanilla_saves(helper, namespace, account, remote, local, campaign_root)
+                self._require_game_closed()
                 control, text, control_hash = self._prelaunch_control(protection, descriptor, root)
             except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
                 if not getattr(error, 'code', None):
@@ -621,6 +655,16 @@ class APSessionOwner:
                            "control_sha256": control_hash, "intent": intent, "build_id": self._build,
                            "backup_directory": str(backup), **checkpoint_status}
             return dict(self.status)
+
+    def _require_game_closed(self):
+        processes = self.game_processes()
+        if processes != ():
+            code = "game_running" if processes else "process_identity_unknown"
+            self.status = {"state": "not_prepared", "ready": False}
+            error = RuntimeError(player_text("launcher.failures", code))
+            error.code = code
+            error.processes = processes
+            raise error
 
     def _prepare_checkpoint(self, snapshot, config, descriptor):
         archive = self.backup_local_files(snapshot, config)
@@ -940,15 +984,40 @@ class APSessionOwner:
         self.status.pop("reason", None)
         self.status.update(state=state, ready=ready, **details)
 
-    def _observe_core(self, process):
+    def _session_health(self):
         health = self._health()
+        if os.name == "nt" and health.get("bound_process"):
+            self._bound_process = health["bound_process"]
+        return health
+
+    def _core_active(self):
+        health = self._session_health()
+        if health.get("core_connected"):
+            return True
+        if os.name != "nt" or self._bound_process is None:
+            return False
+        try:
+            return prelaunch_owner_state(*self._bound_process) != "ended"
+        except OSError:
+            return True
+
+    def _waiting_for_core(self, health):
+        reason = health.get("refusal_reason")
+        if reason or health.get("last_handshake") == "accepted":
+            self._loading_since = None
+        if reason:
+            self._admission_status("admission_refused", reason=reason)
+        elif self._loading_since is not None and time.monotonic() - self._loading_since >= 180:
+            self._admission_status("awaiting_admission", reason="mod_not_started")
+        else:
+            self._admission_status("awaiting_admission", reason="game_loading")
+
+    def _observe_core(self, process):
+        health = self._session_health()
         if not health.get("core_connected"):
-            reason = health.get("refusal_reason")
-            if reason:
-                self._admission_status("admission_refused", reason=reason)
-            else:
-                self._admission_status("awaiting_admission", reason="game_loading")
+            self._waiting_for_core(health)
             return
+        self._loading_since = None
         identity = health["pid"], health["process_created"]
         if os.name == "nt" and identity != (process["pid"], process["created"]):
             self._admission_status("process_changed")
@@ -958,6 +1027,7 @@ class APSessionOwner:
                          instance_id=health["instance_id"], state=state, fault=health.get("admission_fault"))
         self.status.update(pid=identity[0], process_created=identity[1], admission=admission)
         if state == "refused":
+            self._observe_checkpoint(False)
             self._admission_status("admission_refused", reason="save_refused")
         elif state == "admitted":
             self._admission_status("admitted", ready=True)
@@ -988,7 +1058,9 @@ class APSessionOwner:
         if self._process is not None and self._process != identity:
             self._admission_status("process_changed")
             return
-        self._process = identity
+        if self._process is None:
+            self._process = identity
+            self._loading_since = time.monotonic()
         self._observe_core(process)
 
     def observe(self, processes=_UNSET) -> dict:
@@ -1002,9 +1074,9 @@ class APSessionOwner:
                 self._admission_status("process_unknown")
             elif processes:
                 self._observe_process(processes)
-            elif self._health().get("core_connected"):
+            elif self._core_active():
                 self._admission_status("process_unknown")
-            elif self._process is not None:
+            elif self._process is not None or self._bound_process is not None:
                 exited = self._control, self._control_bytes
             if exited is None:
                 return dict(self.status)
@@ -1014,10 +1086,18 @@ class APSessionOwner:
         from .launcher_core_install import game_write_lock
 
         with game_write_lock(control.parent), self._lock:
-            if self._control == control and self._control_bytes == marker:
-                if self.game_processes() == () and not self._health().get("core_connected"):
-                    self._retire(())
-                    self.status.update(state="game_exited", ready=False)
+            if self._control != control or self._control_bytes != marker:
+                return dict(self.status)
+            binding = self._bound_process
+            try:
+                self._retire(self.game_processes())
+            except PlayerError:
+                return dict(self.status)
+            self.status.update(state="game_exited", ready=False)
+            if binding:
+                digest = hashlib.sha256(marker).hexdigest()
+                logging.getLogger(__name__).info("AP_RUN_SPENT control=%s pid=%s created=%s", digest, *binding)
+                self.status.update(reason="bound_process_exited", spent_control=digest)
             return dict(self.status)
 
     def _observe_checkpoint(self, admitted):
@@ -1054,12 +1134,14 @@ class APSessionOwner:
             if self._control is None:
                 return False
             processes = self.game_processes() if processes is _UNSET else processes
-            if processes != () or self._health().get("core_connected"):
+            if processes != () or self._core_active():
                 raise PlayerError('launcher.ui', 'close_doom_eternal_before_closing_this_launcher')
             if self._control.exists() and self._control.read_bytes() == self._control_bytes:
                 self._control.unlink()
             self._control = None
             self._process = None
+            self._bound_process = None
+            self._loading_since = None
             if self._marker_lock:
                 self._marker_lock.close()
                 self._marker_lock = None

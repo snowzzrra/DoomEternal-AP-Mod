@@ -189,6 +189,8 @@ class SessionChanged(LauncherEvent):
     recovery_reason: str
     new_save_available: bool
     game_loading: bool = False
+    mod_not_started: bool = False
+    files_preserved: bool = False
 
 
 @dataclass(frozen=True, eq=False)
@@ -271,6 +273,14 @@ def is_game_loading(session: Mapping[str, Any]) -> bool:
     return session.get("state") == "awaiting_admission" and session.get("reason") == "game_loading"
 
 
+def _recovery_state(session):
+    if session.get("state") == "admission_refused" and session.get("reason") == "save_refused":
+        return "refused"
+    if session.get("state") == "awaiting_recovery":
+        return "none"
+    return session.get("recovery_state", "none")
+
+
 def _session_event(context, kind, data, session) -> SessionChanged:
     state = session.get("state")
     resume_verified = session.get("intent") not in {"resume", "recover"} or session.get("resume_verified") is True
@@ -282,11 +292,12 @@ def _session_event(context, kind, data, session) -> SessionChanged:
         confirmed=confirmed,
         blocked=state in {"process_unknown", "process_ambiguous", "process_changed",
                           "admission_refused", "save_interrupted", "recovery_blocked"},
-        recovery_state="refused" if state == "admission_refused" and session.get("reason") == "save_refused"
-            else session.get("recovery_state", "none"),
+        recovery_state=_recovery_state(session),
         recovery_reason=session.get("recovery_reason", session.get("checkpoint_state", "")),
         new_save_available=session.get("new_save_available") is True,
-        game_loading=is_game_loading(session))
+        game_loading=is_game_loading(session),
+        mod_not_started=state == "awaiting_admission" and session.get("reason") == "mod_not_started",
+        files_preserved=bool(session.get("preservation_path")))
 
 
 def adapt_event(event: Mapping[str, Any], *, origin=EventOrigin.APPLICATION,

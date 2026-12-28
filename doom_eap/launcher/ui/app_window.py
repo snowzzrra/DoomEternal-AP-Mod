@@ -146,6 +146,7 @@ class LauncherUI(QMainWindow):
         self._setup_complete_room = None
         self._setup_complete_dialog = None
         self._early_dialog = None
+        self._session_message = ""
         self._play_presenter = PlayPresenter(
             windows=os.name == 'nt', installer_wait_seconds=LinuxModManagerAdapter.TIMEOUT_SECONDS,
         )
@@ -1409,6 +1410,15 @@ class LauncherUI(QMainWindow):
             yes.setEnabled(game_closed)
             dialog.setInformativeText("" if game_closed else player_text('launcher.setup', 'confirm_game_open'))
 
+    def _show_early_failure(self):
+        failure = self.controller.last_setup_failure or {}
+        if self._early_dialog is None or failure.get("recovery_action") == "wait":
+            return
+        if failure.get("user_message"):
+            title = failure.get("user_title") or player_text("launcher.ui", "game_setup_failed")
+            self._early_dialog.setWindowTitle(title)
+            self._early_dialog.setText(failure["user_message"])
+
     def _on_doom_started_too_early(self, _event):
         self._setup_complete_room = None
         if self._setup_complete_dialog is not None:
@@ -1421,6 +1431,8 @@ class LauncherUI(QMainWindow):
         dialog.setModal(False)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self._early_dialog = dialog
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        self._show_early_failure()
         dialog.finished.connect(lambda: setattr(self, "_early_dialog", None))
         dialog.show()
 
@@ -1920,6 +1932,9 @@ class LauncherUI(QMainWindow):
             key = "core_connected"
         elif event.get("last_handshake") == "failed":
             key = "connection_refused"
+        elif not event.get("meathook_ok") or event.get("session", {}).get("reason") == "mod_not_started":
+            self._native_health_presentation = None
+            return
         else:
             key = "waiting_for_core"
         status = key, event.get("refusal_reason")
@@ -1988,6 +2003,8 @@ class LauncherUI(QMainWindow):
         handler = self._EVENT_HANDLERS.get(kind)
         if handler:
             getattr(self, handler)(event)
+        if kind in {"room_install_state", "setup_failed"}:
+            self._show_early_failure()
 
     def _on_deathlink_progress(self, event):
         status = event.get('status', 'unavailable')
@@ -2068,14 +2085,15 @@ class LauncherUI(QMainWindow):
             self._prepare(force=True)
         else:
             self._append_log(str(event.get("message", "")))
-            self._set_setup_state('game_link_update_needed', player_text('launcher.ui', 'connection_repair_failed'))
+            self._set_setup_state('game_link_update_needed',
+                                  event.get("user_message") or player_text('launcher.ui', 'connection_repair_failed'))
         return
 
     def _on_ui_repair_result(self, event):
         self.help_view.core_auto_update.setChecked(bool(self.controller.config.get("core_auto_update", True)))
         self._append_log(str(event.get("message", "")))
         message = (player_text("launcher.ui", "setup_complete") if event.get("success", False)
-                   else self._operation_failure("repair", event))
+                   else event.get("user_message") or self._operation_failure("repair", event))
         self.help_view.doctor_action.setText(message)
 
     def _on_log(self, event):
@@ -2639,6 +2657,16 @@ class LauncherUI(QMainWindow):
             self._rendered_setup = self._setup_render_state(model)
         self._render_setup_details(model)
 
+    def _render_session_message(self, message):
+        previous = self._session_message
+        self._session_message = message
+        if message:
+            self.session_setup_detail.setText(message)
+            return True
+        if previous and self.session_setup_detail.text() == previous:
+            self.session_setup_detail.setText(self._setup_copy)
+        return False
+
     def _render_setup_details(self, model) -> None:
         if self._installation_request is not None or self._manual_installation_generation is not None:
             return
@@ -2648,9 +2676,7 @@ class LauncherUI(QMainWindow):
             self.hero_detail.setText(message)
             return
         view = model.progress
-        if model.recovery_message:
-            self.session_setup_detail.setText(model.recovery_message)
-            self.hero_detail.setText(model.recovery_message)
+        if self._render_session_message(model.recovery_message):
             return
         active = view is not None and self._setup_state in {"checking", "installing", "updating"}
         self.setup_elapsed.setVisible(active)

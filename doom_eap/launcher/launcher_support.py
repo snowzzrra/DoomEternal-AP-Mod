@@ -836,6 +836,17 @@ def _summary_status_lines(game, checks, core, core_known, install, core_module, 
         lines.append(f"{verdict} {name}: {detail}".rstrip(": "))
 
 
+def _core_startup_line(startup):
+    records = startup.get("records", ())
+    row = records[0] if records else {}
+    parts = []
+    if row.get("without_room"):
+        parts.append(player_text("launcher.support", "without_room"))
+    parts.extend(row[key] for key in ("tcp_startup", "client_discovery") if row.get(key))
+    result = " | ".join(parts) or player_text("launcher.support", "not_checked")
+    return player_text("launcher.support", "core_startup", result=result)
+
+
 def _support_summary(payload, install, members, notes):
     from .launcher_doctor import _setup_failure_summary
 
@@ -858,6 +869,7 @@ def _support_summary(payload, install, members, notes):
     transport = link.get("transport", {})
     lines.extend(f"{key} = {value}" for key, value in transport.items())
     _summary_status_lines(game, checks, core, core_known, install, core_module, staged, receipt, game_connected, health, ap_connected, session, delivery, delivery_state, lines)
+    lines.append(_core_startup_line(payload.get("native_startup", {})))
     lines.append(_setup_failure_summary(payload, support))
     _summary_warnings(members, lines)
     _summary_inventory(members, notes, lines)
@@ -1234,6 +1246,20 @@ def _support_report_document(report, support_diagnostics):
     return sanitize_support_bundle(document), compiled_positions
 
 
+def _startup_session(support, session):
+    campaign = support.get("campaign_inspection", {})
+    result = dict(session)
+    namespace = campaign.get("namespace_id")
+    if namespace:
+        result["namespace_id"] = namespace
+    if not result.get("pid"):
+        records = support.get("native_diagnostics", {}).get("records", ())
+        if records:
+            last = records[-1]
+            result.update(pid=last.get("pid"), process_created=last.get("process_created"))
+    return result
+
+
 def _native_startup_summary(native_startup):
     return {
         **native_startup,
@@ -1298,7 +1324,8 @@ def write_support_bundle(
     darklord_logs, darklord = _darklord_diagnostics(config, session)
     tails.update(darklord_logs)
     payload["darklord_telemetry"] = sanitize_support_value(darklord)
-    native_startup = sanitize_support_value(_native_startup_diagnostics(config, session, install))
+    startup_session = _startup_session(support, session)
+    native_startup = sanitize_support_value(_native_startup_diagnostics(config, startup_session, install))
     payload["native_startup"] = _native_startup_summary(native_startup)
     payload["windows_crash_evidence"] = _windows_crash_evidence()
     safe_logs = _bound_support_text('\n'.join(_sanitize_support_text(str(line)) for line in logs))

@@ -37,6 +37,7 @@ def _authentication_observer(tcp, authenticate):
             raise
         if listener:
             listener.handshake = ("accepted", None)
+            listener.bound_process = scope["pid"], scope["process_created"]
         return scope
 
     return observed
@@ -62,6 +63,24 @@ def _admission_observer(tcp, read):
     return observed
 
 
+def _saved_binding(listener):
+    from doom_eap.runtime import sentinel_protocol_generated as codec
+
+    # a restarted bridge can inherit a run that already authenticated
+    keys = ("run_id", "namespace", "control_sha256", "core_build_id")
+    prefix = b"".join(bytes.fromhex(listener.identity[key]) for key in keys)
+    try:
+        listener.lock.seek(0)
+        record = listener.lock.read(256)
+        if record.startswith(prefix):
+            scope = codec.decode("scope", record[len(prefix):])
+            if scope["generation"] == 0:
+                return scope["pid"], scope["process_created"]
+    except (OSError, ValueError):
+        return None
+    return None
+
+
 def _bridge_snapshot(tcp, sample):
     listener = tcp._listener
     if listener is None or not listener.server.is_serving():
@@ -71,6 +90,11 @@ def _bridge_snapshot(tcp, sample):
                   last_handshake=result, refusal_reason=refusal)
     peer = tcp.live_peer()
     if peer is None or peer.loop.time() - peer.last >= 3:
+        if not hasattr(listener, "bound_process"):
+            listener.bound_process = _saved_binding(listener)
+        if listener.bound_process:
+            # only a live peer supplies an instance id
+            fields["pid"], fields["process_created"] = listener.bound_process
         return fields
     fields.update(pid=peer.scope["pid"], process_created=peer.scope["process_created"],
                   instance_id=bytes(peer.scope["instance_id"]).hex())
@@ -120,6 +144,13 @@ def _connected(event, listening, matches):
     return bool(listening and matches and event.get("pid") and event.get("instance_id"))
 
 
+def _bound_process(handshake):
+    pid, created = handshake.get("pid"), handshake.get("process_created")
+    if type(pid) is int and type(created) is int and 0 < pid < 2**32 and 0 < created < 2**64:
+        return pid, created
+    return None
+
+
 def connection_health(event, session, active):
     stamp = event.get("timestamp_ms", 0)
     current = active and 0 <= time.time_ns() // 1_000_000 - stamp < 3000
@@ -130,6 +161,7 @@ def connection_health(event, session, active):
     details = ("pid", "process_created", "instance_id", "admission_state", "admission_fault", "native_safe")
     return {
         "transport": "tcp", "listener_open": listening, "core_connected": connected,
+        "bound_process": _bound_process(handshake),
         "last_handshake": handshake.get("last_handshake", "pending"),
         "refusal_reason": handshake.get("refusal_reason"),
         "native_state": "ready" if connected else "not_ready", "timestamp_ms": stamp,

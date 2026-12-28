@@ -111,20 +111,26 @@ class InstallationService:
         exists = journal.load()
         self._check_confirmation(journal, exists, manual, transaction_id)
         self._check_identity(plan, journal, exists)
+        if not exists or journal.phase in {InstallPhase.COMPLETE, InstallPhase.ROLLED_BACK}:
+            recover_injector_resources(plan.game_root)
         if self._committed(plan, journal, exists, manual, retry):
             return True
-        if exists and not self._resolve_external(journal, retry):
+        if exists and not self._resolve_external(journal, manual):
             self._recover_local(plan, journal)
         if not exists or journal.phase in {InstallPhase.ROLLED_BACK, InstallPhase.COMPLETE}:
-            if manual:
-                raise InstallationRecoveryRequired('installation is not awaiting confirmation', reason_code='installer_unconfirmed')
-            if exists:
-                try:
-                    journal.cleanup()
-                except (OSError, InstallationRecoveryRequired):
-                    journal.archive()
-            journal.begin(plan.identity)
+            self._begin(plan, journal, exists, manual)
         return False
+
+    @staticmethod
+    def _begin(plan, journal, exists, manual):
+        if manual:
+            raise InstallationRecoveryRequired('installation is not awaiting confirmation', reason_code='installer_unconfirmed')
+        if exists:
+            try:
+                journal.cleanup()
+            except (OSError, InstallationRecoveryRequired):
+                journal.archive()
+        journal.begin(plan.identity)
 
     @staticmethod
     def _committed(plan, journal, exists, manual, retry):
@@ -149,7 +155,7 @@ class InstallationService:
             raise InstallationRecoveryRequired('stale installation confirmation', reason_code='installer_unconfirmed')
 
     @staticmethod
-    def _resolve_external(journal, retry):
+    def _resolve_external(journal, manual):
         if journal.document["evidence"].get("recovery_phase") == InstallPhase.ROLLING_BACK.value:
             return
         if journal.phase not in {InstallPhase.INJECTING, InstallPhase.RECOVERY_REQUIRED}:
@@ -157,7 +163,7 @@ class InstallationService:
         external = journal.phase is InstallPhase.INJECTING or journal.document["evidence"].get("external_uncertain")
         if not external:
             raise InstallationRecoveryRequired('external execution or recovery needs explicit inspection', reason_code='recovery_inspection_required')
-        if not retry:
+        if manual:
             raise InstallationRecoveryRequired('injector result is unknown; re-run installation', reason_code='installer_unconfirmed')
         recover_external_execution(journal)
         journal.transition(InstallPhase.PREPARED, external_uncertain=False)
@@ -171,9 +177,9 @@ class InstallationService:
             InstallPhase.PREPARED,
             InstallPhase.ROLLING_BACK,
         }:
-            require_injector_stopped(journal)
+            if not recover_injector_resources(plan.game_root, evidence=journal.document["evidence"]):
+                require_injector_stopped(journal)
             recover_interrupted(plan.game_root, journal.document["evidence"].get("core_state_dir", plan.state_dir))
-            recover_injector_resources(plan.game_root)
             journal.rollback()
 
     @staticmethod
@@ -208,7 +214,7 @@ class InstallationService:
             actions.check()
             if outcome.adapter.details.get("recovery_required"):
                 journal.transition(InstallPhase.RECOVERY_REQUIRED, external_uncertain=True)
-                raise InstallationRecoveryRequired('injector may still be running', reason_code='installer_unconfirmed')
+                raise self._unconfirmed_injector(outcome.adapter.details)
             if not self._confirmed(outcome, actions, manual):
                 return pending_outcome(outcome)
             if manual:
@@ -219,6 +225,15 @@ class InstallationService:
             outcome = self._confirmed_outcome(outcome, manual)
             journal.transition(InstallPhase.CONFIRMED, outcome=asdict(outcome), injector_outcome=asdict(outcome))
         return self._finish(plan, journal, actions, outcome)
+
+    @staticmethod
+    def _unconfirmed_injector(details):
+        key = "close_installer" if details.get("injector_state") == "running" else "check_installer"
+        return InstallationRecoveryRequired(
+            details.get("recovery_error", "injector may still be running"),
+            reason_code="installer_unconfirmed",
+            player_message=player_text("launcher.setup", key),
+        )
 
     @staticmethod
     def _retry_injector(journal, actions, outcome, retry):
