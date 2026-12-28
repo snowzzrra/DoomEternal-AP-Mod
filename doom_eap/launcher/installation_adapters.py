@@ -496,10 +496,20 @@ def _residual_prompt(stdout, stderr):
         ('old doom eternal backups detected', "old_backups"),
         ('reset backups now?', "reset_backups"),
         ("eternalmodmanager", "modmanager"),
+        ("not found or corrupted! verify game files", "verify_files"),
     ):
         if marker in output:
             return prompt
     return None
+
+
+def _restorable_settings(data: bytes) -> list[str]:
+    # the injector copies a backup once per record, so repeated records rewrite gigabytes
+    lines = list(dict.fromkeys(data.decode("utf-8").splitlines()))
+    if b"\r" not in data:
+        return lines
+    # backups listed in CRLF lines weren't restored, so the game files need a full check
+    return [':HAS_CHECKED_RESOURCES=0' if line.startswith(':HAS_CHECKED_RESOURCES=') else line for line in lines]
 
 
 class LinuxModManagerAdapter:
@@ -570,8 +580,7 @@ class LinuxModManagerAdapter:
             )
             return
 
-        content = config.read_text(encoding="utf-8")
-        lines = content.splitlines()
+        lines = _restorable_settings(config.read_bytes())
         has_auto_update, has_auto_launch = False, False
         new_lines = []
         for line in lines:

@@ -1318,6 +1318,12 @@ def _injector_settings_lines(game_root: Path, coherent: bool) -> list[str] | Non
     return kept if kept != lines else None
 
 
+def _settings_bytes(lines: list[str]) -> bytes:
+    # the Windows injector only matches CRLF lines, and the Linux one only restores backups from LF lines
+    newline = "\r\n" if sys.platform == "win32" else "\n"
+    return "".join(line + newline for line in lines).encode("utf-8")
+
+
 def _injector_mapping_changes(game_root: Path) -> dict[Path, bytes]:
     base = game_root / "base"
     mapping = base / "idRehash.map"
@@ -1328,7 +1334,7 @@ def _injector_mapping_changes(game_root: Path) -> dict[Path, bytes]:
         changes[mapping] = cleaned.encode("utf-8")
     lines = _injector_settings_lines(game_root, coherent)
     if lines is not None:
-        changes[game_root / 'EternalModInjector Settings.txt'] = ("\r\n".join(lines) + "\r\n").encode("utf-8")
+        changes[game_root / 'EternalModInjector Settings.txt'] = _settings_bytes(lines)
     return changes
 
 
@@ -1980,8 +1986,7 @@ def configure_windows_injector_settings(game_root: Path, *, journal=None) -> Pat
 
 
 def _write_installer_settings(path, content, *, journal=None):
-    # EternalModInjector reads settings with FINDSTR /B /E, which never matches LF-only lines
-    data = content.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")
+    data = _settings_bytes(content.splitlines())
     if journal is None:
         _atomic_write_bytes(path, data)
     else:
