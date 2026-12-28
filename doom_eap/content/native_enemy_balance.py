@@ -449,10 +449,21 @@ def _population_allows_species(species, mobile, population):
     return ((ROLES[species] != 'heavy' and (not mobile or species not in {'super_tentacle', 'turret'})) or population['heavy'] > 0) and (ROLES[species] != 'superheavy' or population['superheavy'] > 0)
 
 
+def _special_limits_allow(species, population, special_limits):
+    if species in SPECIAL_SPECIES and population['species'].get(species, 0) <= 0:
+        return False
+    if species in {'marauder', 'archvile', 'spirit'}:
+        return special_limits[species] > 0
+    return species not in {'buff_pod', 'zombie_t1_screecher'} or special_limits['archvile'] > 0
+
+
 def _compatible(source, candidates, population, special_limits, *, mobile=False):
-    eligible = _compatible_eligible(candidates, source)
-    return [species for species in eligible if
-        _population_allows_species(species, mobile, population) and (species not in SPECIAL_SPECIES or population['species'].get(species, 0) > 0) and (species not in {'marauder', 'archvile', 'spirit'} or special_limits[species] > 0) and (species not in {'buff_pod', 'zombie_t1_screecher'} or special_limits['archvile'] > 0)]
+    eligible = [species for species in _compatible_eligible(candidates, source)
+                if _population_allows_species(species, mobile, population)
+                and _special_limits_allow(species, population, special_limits)]
+    if population['combined_special'] > 0:
+        return eligible
+    return [species for species in eligible if species not in SPECIAL_SPECIES] or eligible
 
 
 def _draw_bodies_mobile(candidates, catalog, counts, population, renewable, settings, sources, supplies):
