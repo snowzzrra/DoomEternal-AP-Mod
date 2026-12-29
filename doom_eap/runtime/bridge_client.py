@@ -874,6 +874,7 @@ class DoomEternalContext(CommonContext):
         self.last_tracker_error = None
         self.last_heartbeat_timestamp = None
         self.item_state_ready = False
+        self.receipt_history_extended = False
         self._item_state_error: str | None = None
         self._slot_validation_task = None
         self._pending_slot_packages = []
@@ -1326,6 +1327,10 @@ async def _receive_server(ctx, address, server_url, reconnect_hint, socket):
     ctx.disconnected_intentionally = False
     async for data in ctx.server.socket:
         for msg in APCommonClient.decode(data):
+            # the server's item numbers don't match a longer local list, so ask for the full list
+            if msg["cmd"] == "ReceivedItems" and msg["index"] and ctx.receipt_history_extended:
+                await ctx.send_msgs([{"cmd": "Sync"}])
+                continue
             await APCommonClient.process_server_cmd(ctx, msg)
     APCommonClient.logger.warning("Disconnected from multiworld server%s", reconnect_hint())
 

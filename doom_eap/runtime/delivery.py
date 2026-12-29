@@ -1097,10 +1097,15 @@ class RoomDelivery:
         # a restored server can list the same items in another order or miss the latest ones
         from doom_eap.runtime.inventory import continue_receipt_history
 
+        received = self.bridge.items_received
         recorded = []
         while page := await self.ledger.receipts(self.key, len(recorded), 256):
             recorded.extend(page)
-        self.bridge.items_received = continue_receipt_history(recorded, self.bridge.items_received)
+        if not self.current() or self.bridge.items_received is not received:
+            raise StaleBinding("Received items changed while the saved history was read")
+        history = continue_receipt_history(recorded, received)
+        self.bridge.receipt_history_extended = len(history) != len(received)
+        self.bridge.items_received = history
 
     async def _ingest_history(self):
         room = await self.ledger.room(self.key)
@@ -1116,7 +1121,7 @@ class RoomDelivery:
             await asyncio.sleep(0)
         self.checked_history = history
         boundary = (await self.ledger.room(self.key)).receipt_boundary
-        if not self.current():
+        if not self.current() or self.bridge.items_received is not history:
             return
         self.bridge.receipt_session.restore_boundary(boundary)
         self._project_receipt_history(boundary)
