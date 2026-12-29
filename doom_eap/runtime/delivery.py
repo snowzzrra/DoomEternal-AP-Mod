@@ -164,8 +164,8 @@ class DeliveryCoordinator:
             raise StaleBinding("Delivery writer is not active")
         if effect:
             self._require_context(room)
-        if room.blocked_reason is not None:
-            raise Conflict(room.blocked_reason)
+            if room.blocked_reason is not None:
+                raise Conflict(room.blocked_reason)
 
     def _require_context(self, room):
         if self.context is None or room.active_context_id != self.context.context_id:
@@ -1093,15 +1093,28 @@ class RoomDelivery:
             from doom_eap.runtime.bridge_config import logger
             logger.warning("Receipt ingestion pending: %s", error)
 
+    async def _continue_history(self):
+        # a restored server can list the same items in another order or miss the latest ones
+        from doom_eap.runtime.inventory import continue_receipt_history
+
+        recorded = []
+        while page := await self.ledger.receipts(self.key, len(recorded), 256):
+            recorded.extend(page)
+        self.bridge.items_received = continue_receipt_history(recorded, self.bridge.items_received)
+
     async def _ingest_history(self):
         room = await self.ledger.room(self.key)
+        start = room.receipt_boundary
+        # each full list from the server is a new list object
+        if self.bridge.items_received and self.bridge.items_received is not getattr(self, "checked_history", None):
+            await self._continue_history()
+            start = 0
         history = self.bridge.items_received
-        start = 0 if not getattr(self, "history_checked", False) else room.receipt_boundary
         for offset in range(start, len(history), 256):
             receipts = tuple(NetworkReceipt(item.item, item.location, item.player, item.flags) for item in history[offset:offset + 256])
             await self.coordinator.ingest(offset, receipts)
             await asyncio.sleep(0)
-        self.history_checked = True
+        self.checked_history = history
         boundary = (await self.ledger.room(self.key)).receipt_boundary
         if not self.current():
             return

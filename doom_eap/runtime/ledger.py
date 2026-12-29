@@ -764,9 +764,14 @@ class Ledger:
                 evidence=b"",
             )
             self._event(room, "receipt_received", receipt_index=index, new_state=ReceiptState.RECEIVED)
-        new_boundary = max(boundary, start + len(items))
-        if new_boundary != boundary:
-            self._update("rooms", room, {"receipt_boundary": new_boundary}, row["revision"])
+        changes = {}
+        if start + len(items) > boundary:
+            changes["receipt_boundary"] = start + len(items)
+        if row["blocked_reason"] is not None:
+            changes["blocked_reason"] = None
+            self._event(room, "history_restored")
+        if changes:
+            self._update("rooms", room, changes, row["revision"])
         return self._commit(room)
 
     @staticmethod
@@ -1667,7 +1672,7 @@ class Ledger:
             WHERE e.seed=? AND e.team=? AND e.slot=? AND e.generation_fp=? AND e.sequence>? AND e.sequence<=?
             AND c.receipt_index IS NOT NULL
             UNION SELECT ap_index FROM receipts WHERE {ledger_schema._ROOM_WHERE} AND EXISTS
-                (SELECT 1 FROM events WHERE {ledger_schema._ROOM_WHERE} AND sequence>? AND sequence<=? AND kind='history_conflict')"""
+                (SELECT 1 FROM events WHERE {ledger_schema._ROOM_WHERE} AND sequence>? AND sequence<=? AND kind IN ('history_conflict', 'history_restored'))"""
 
     def _item(self, room, receipt, blocked_reason, watermark):
         from doom_eap.runtime import ledger_schema

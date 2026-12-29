@@ -326,6 +326,23 @@ def receipt_item_ids(received_items) -> tuple[int, ...]:
     return tuple(receipt.item for receipt in received_items)
 
 
+def continue_receipt_history(recorded, received):
+    """List the recorded receipts first, then everything else the server sent."""
+    from NetUtils import NetworkItem
+
+    def origin(receipt):
+        return receipt.item, receipt.location, receipt.player
+
+    known = Counter(map(origin, recorded))
+    history = [NetworkItem(item.item, item.location, item.player, item.flags) for item in recorded]
+    for receipt in received:
+        if known[origin(receipt)]:
+            known[origin(receipt)] -= 1
+        else:
+            history.append(receipt)
+    return history
+
+
 def progressive_receipt_stage(item_ids, item_id, item_index, excluded_indices, definition, *, starting_count=0):
     """Resolve a stage for the caller's validated nonnegative receipt index."""
     effective_count = sum(
