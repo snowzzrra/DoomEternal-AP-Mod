@@ -410,7 +410,7 @@ def _defender_detection_error(events, candidates, message):
 def _security_block(error):
     number = getattr(error, "cause_errno", None) or getattr(error, "errno", None)
     winerror = getattr(error, "cause_winerror", None) or getattr(error, "winerror", None)
-    return number == 22 or winerror == 225
+    return (os.name == "nt" and number == 22) or winerror == 225
 
 
 def _core_file_error(path: Path, error: Exception) -> RuntimeError:
@@ -1485,13 +1485,27 @@ def _resume_injector_hold(root, record, evidence):
         check_injector_processes(evidence)
 
 
+def _discard_unstarted_hold(root: Path) -> bool:
+    """Remove copies of unchanged files left before the journal was written."""
+    directory = root / INJECTOR_HOLD
+    originals = {f"input-{index}.before": root / name for index, name in enumerate(INJECTOR_INPUTS)}
+    leftovers = list(directory.iterdir())
+    for path in leftovers:
+        if path.suffix != ".tmp" and (path.name not in originals
+                                      or _injector_file_hash(path) != _injector_file_hash(originals[path.name])):
+            return False
+    for path in leftovers:
+        path.unlink()
+    return True
+
+
 def _recover_injector_resources(root: Path, evidence=None) -> bool:
     directory = root / INJECTOR_HOLD
     _check_injector_path(root / "base")
     _check_injector_path(directory)
     if not directory.exists():
         return False
-    record = _read_injector_hold(root) if any(directory.iterdir()) else None
+    record = None if _discard_unstarted_hold(root) else _read_injector_hold(root)
     _resume_injector_hold(root, record, evidence)
     if record is None:
         directory.rmdir()

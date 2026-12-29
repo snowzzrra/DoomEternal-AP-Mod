@@ -89,6 +89,9 @@ class CoreRuntime:
     def cached(self, *, errors=None):
         result = []
         for path in self.root.glob("*/distribution.json"):
+            # a download in progress uses a temporary folder here
+            if not re.fullmatch(r"[0-9a-f]{64}", path.parent.name):
+                continue
             try:
                 manifest, _ = verify_runtime(path, bootstrap_from_archive=True)
                 if manifest["channel"] == "stable":

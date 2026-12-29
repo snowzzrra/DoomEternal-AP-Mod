@@ -68,7 +68,8 @@ def restore(root, backup):
         current = _read(root / name)
         accepted = (record["original"][name], record["incoming"][name])
         digest = hashlib.sha256(current).hexdigest() if current is not None else None
-        if digest not in accepted:
+        # antivirus can remove the new file before setup finishes
+        if digest is not None and digest not in accepted:
             raise RuntimeError('Recovery stopped because a file could not be identified. Existing files were kept. Select Help -> SAVE SUPPORT REPORT.')
         original = _read(backup / "original" / name)
         if (hashlib.sha256(original).hexdigest() if original is not None else None) != record["original"][name]:

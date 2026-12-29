@@ -213,7 +213,12 @@ def recover_external_execution(journal):
 
 
 def require_injector_stopped(journal):
-    check_injector_processes(journal.document["evidence"])
+    evidence = journal.document["evidence"]
+    started = (journal.document.get("phase_times") or {}).get("INJECTING")
+    if isinstance(started, int | float) and _hold_predates_boot(started):
+        # another program can use the same process number after a restart
+        evidence = {key: value for key, value in evidence.items() if key not in {"injector_pid", "injector_group"}}
+    check_injector_processes(evidence)
 
 
 def _inspect_injector(evidence, known_pids, timeout):
