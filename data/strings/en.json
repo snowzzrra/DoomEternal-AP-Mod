@@ -524,7 +524,7 @@
   "launcher.save.steam_sync": "Steam may still be syncing this room's save. Close DOOM Eternal, wait for Steam to finish syncing, then try again.",
   "launcher.save.checkpoint_damaged": "The checkpoint files may be damaged. Check the backups in AP SAVE and save a support report from Help.",
   "launcher.save.copy_kept": "A copy of the previous files was kept.",
-  "launcher.save.mod_not_started": "The mod didn't start with DOOM Eternal. Close the game and open it from Steam. If this happens again, keep the game open and save a support report from Help.",
+  "launcher.save.mod_not_started": "The mod hasn't connected to DOOM Eternal yet. If the game is still loading, wait for the main menu. If you're already there, close the game and open it from Steam. If this happens again, keep the game open and save a support report from Help.",
   "launcher.save.restart_ready": "Previous save backed up to {path}. Reconnect to this room to prepare the new save.",
   "launcher.save.setup_failed": "Save setup failed. Do not load the save yet. Select Help -> SAVE SUPPORT REPORT.",
   "launcher.save.unverified": "Files preserved. No complete checkpoint could be verified: {reason}.",
