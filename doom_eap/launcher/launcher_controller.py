@@ -218,6 +218,7 @@ class LauncherController:
         )
         self._tcp_health = {}
         self._last_game_running: bool = False
+        self._observation_error = ""
         self._game_lifecycle_sample: bool | None = None
         self._game_lifecycle_sample_lock = threading.Lock()
         self._game_lifecycle_stop = threading.Event()
@@ -1370,10 +1371,20 @@ class LauncherController:
             with self._game_lifecycle_sample_lock:
                 self._game_lifecycle_sample = current_running
             self._cleanup_after_exit(current_running)
-            status = owner.observe(processes)
+            try:
+                status = owner.observe(processes)
+            except OSError as error:
+                self._log_observation_failure(error)
+                self._game_lifecycle_stop.wait(1.0)
+                continue
             self._warn_if_game_started_early(identities, previous, status)
             self._observe_game_lifecycle(current_running, status)
             self._game_lifecycle_stop.wait(1.0)
+
+    def _log_observation_failure(self, error):
+        if str(error) != self._observation_error:
+            self._observation_error = str(error)
+            logger.warning("DOOM_SESSION_OBSERVATION_FAILED %s", error)
 
     def _cleanup_after_exit(self, running):
         if running is None:
