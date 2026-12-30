@@ -14,7 +14,7 @@
     "sha256": "d705e0ffcd6445e4c32b150cd3094276df07f62a008e682085364408a5f913ad",
     "size": 18714002
   },
-  "room_resource_input_fingerprint": "50922b06a37c51a8dec8be9f78099537ef1b1e8d5ebc39ea748206d5684666d1",
+  "room_resource_input_fingerprint": "61461ef6eb4a0d3bcae862b0b11882d524a544fdd604d28172d7c7252ac55fa8",
   "schema_version": 1,
   "source_hashes": {
     "content/catalog/actorpopulation/default_iconofsin-282d6be564ae.decl": "77c53e5b6b92d5f242bc219957fab4860f6d7e57ddba35e0d202350859ad1903",
@@ -222,9 +222,9 @@
     "data/scripted_location_contracts.json": "9c29f77d5267fd9be3718b05acc7078ec8f7f55019cf5f38c6f4b5f01c791ef2",
     "data/snapshots/ice_logic_decl_patch.json": "930096474b7e67c4011575c4e04d47ee8607adb09c8f7dc99113b4df69db5fb8",
     "data/start_inventory_catalog.json": "3feb6d6c4706c34d4309f0fcaf6edcac53d691cebed65ec3338aab64287049bb",
-    "data/strings/en.json": "a31ab87deadc4a3a4e80875efcd3e217fe7f790bb31d7686dec7cce4c2c1dd19",
+    "data/strings/en.json": "4482f1d28acbd43a1cff73fecb6b56be416578f39cfec4117aefc85ae52dd462",
     "data/strings/languages.json": "554056781083fe115c1d914862a460a0504e2c38063e6ecbc62d99eee709bbca",
-    "data/strings/pt-BR.json": "fff8af058de25dd393e75ad6122e04b7336e1a40152fff7950b34e51e680e043",
+    "data/strings/pt-BR.json": "30b7d13335d93a00a85462ca712155a8349772d3dad29d0edfc7d3488d805604",
     "doom_eap/content/__init__.py": "b8dbf0cbfa7f820a23cbfb4f86902a7bacf21ed8ec714ccafd76391caff5c77a",
     "doom_eap/content/arena_checks.py": "b3150faa20f9eb6870488915d25cfcbb8221235994648ccb06ad69836482f20a",
     "doom_eap/content/automap_visual_registry.py": "2aa7167dab3502763f45dbeb3a4ac0fb242fa43561f422535ac45388695865e1",
@@ -456,7 +456,7 @@
   },
   "source_state": {
     "apworld": {
-      "base_commit_sha": "6680f81bbfd9b7410c4579a33372e6b9fad330e4",
+      "base_commit_sha": "f4e5b724f902d73896bbbe2ed4dbad678d448851",
       "source_state": {
         "byte_contract": "exact_file_bytes",
         "fingerprint": "ab13c8b04d6bf2813dd4f4d67373a610f820b6f515a8fffceb315c17e502a0f5",
@@ -464,10 +464,10 @@
       }
     },
     "mod": {
-      "base_commit_sha": "a9a1feaa67c3549ecef116b08035a614751e3506",
+      "base_commit_sha": "e906697b285de790b59813f49e1b8803f5211d0b",
       "source_state": {
         "byte_contract": "exact_file_bytes",
-        "fingerprint": "b3989e8fae0259d0c176207fc86f6591e65ab1ccb4ccfc517f88814886a6c6da",
+        "fingerprint": "feffde0c88c3793053e517095c817a7bddae6cf59f83ccce2a17d865483aa137",
         "kind": "working_tree_snapshot"
       }
     }
